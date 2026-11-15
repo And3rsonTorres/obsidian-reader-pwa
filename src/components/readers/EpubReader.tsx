@@ -1,0 +1,328 @@
+'use client';
+
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  ChevronLeft, 
+  ChevronRight, 
+  Type, 
+  Highlighter, 
+  Plus, 
+  Bookmark, 
+  List, 
+  Check, 
+  Copy,
+  Sparkles
+} from 'lucide-react';
+import { Book, BookHighlight } from '@/types/book';
+import { ParsedEpub, EpubChapter } from '@/lib/parsers/epubParser';
+
+interface EpubReaderProps {
+  book: Book;
+  parsedEpub: ParsedEpub | null;
+  highlights: BookHighlight[];
+  onAddHighlight: (highlight: Omit<BookHighlight, 'id' | 'createdAt'>) => void;
+  onSaveQuoteToNote: (quote: string, chapterTitle: string) => void;
+  onUpdateProgress: (progress: number) => void;
+}
+
+export const EpubReader: React.FC<EpubReaderProps> = ({
+  book,
+  parsedEpub,
+  highlights,
+  onAddHighlight,
+  onSaveQuoteToNote,
+  onUpdateProgress
+}) => {
+  const [currentChapterIndex, setCurrentChapterIndex] = useState(0);
+  const [fontSize, setFontSize] = useState(18);
+  const [fontFamily, setFontFamily] = useState<'serif' | 'sans' | 'mono'>('serif');
+  const [lineHeight, setLineHeight] = useState(1.8);
+  const [marginWidth, setMarginWidth] = useState<'narrow' | 'medium' | 'wide'>('medium');
+  const [showTypographySettings, setShowTypographySettings] = useState(false);
+  const [selectedText, setSelectedText] = useState('');
+  const [selectionPosition, setSelectionPosition] = useState<{ x: number; y: number } | null>(null);
+
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  const chapters = parsedEpub?.chapters || [];
+  const currentChapter: EpubChapter | undefined = chapters[currentChapterIndex];
+
+  // Update progress based on chapter
+  useEffect(() => {
+    if (chapters.length > 0) {
+      const progress = (currentChapterIndex + 1) / chapters.length;
+      onUpdateProgress(progress);
+    }
+  }, [currentChapterIndex, chapters.length, onUpdateProgress]);
+
+  // Handle text selection for highlights & Obsidian quotes
+  const handleMouseUp = () => {
+    const selection = window.getSelection();
+    if (selection && selection.toString().trim().length > 0) {
+      const text = selection.toString().trim();
+      const range = selection.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      setSelectedText(text);
+      setSelectionPosition({
+        x: rect.left + rect.width / 2,
+        y: rect.top - 10
+      });
+    } else {
+      setSelectedText('');
+      setSelectionPosition(null);
+    }
+  };
+
+  const createHighlight = (color: 'purple' | 'yellow' | 'green' | 'blue' | 'red') => {
+    if (!selectedText) return;
+    onAddHighlight({
+      bookId: book.id,
+      chapterIndex: currentChapterIndex,
+      text: selectedText,
+      color,
+      tags: [book.title.replace(/\s+/g, '-').toLowerCase()]
+    });
+    setSelectedText('');
+    setSelectionPosition(null);
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const handleExportQuote = () => {
+    if (!selectedText) return;
+    onSaveQuoteToNote(selectedText, currentChapter?.title || `Chapter ${currentChapterIndex + 1}`);
+    setSelectedText('');
+    setSelectionPosition(null);
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const getContainerMaxWidth = () => {
+    switch (marginWidth) {
+      case 'narrow': return 'max-w-2xl';
+      case 'medium': return 'max-w-3xl';
+      case 'wide': return 'max-w-4xl';
+    }
+  };
+
+  const getFontFamilyClass = () => {
+    switch (fontFamily) {
+      case 'serif': return 'font-serif';
+      case 'sans': return 'font-sans';
+      case 'mono': return 'font-mono';
+    }
+  };
+
+  // Keyboard navigation
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        if (currentChapterIndex < chapters.length - 1) {
+          setCurrentChapterIndex(prev => prev + 1);
+          contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        if (currentChapterIndex > 0) {
+          setCurrentChapterIndex(prev => prev - 1);
+          contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [currentChapterIndex, chapters.length]);
+
+  return (
+    <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] select-none relative">
+      {/* Top Header / Reading Controls */}
+      <div className="px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
+        <div className="flex items-center gap-2 truncate">
+          <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40">
+            EPUB
+          </span>
+          <span className="font-semibold text-[var(--text-normal)] truncate">{book.title}</span>
+          <span className="text-[var(--text-faint)] truncate hidden sm:inline">• {currentChapter?.title}</span>
+        </div>
+
+        {/* Right tools */}
+        <div className="flex items-center gap-2">
+          {/* Typography Settings Menu */}
+          <button
+            onClick={() => setShowTypographySettings(!showTypographySettings)}
+            className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
+            title="Appearance & Typography"
+          >
+            <Type className="w-4 h-4" />
+          </button>
+
+          {/* Chapter counter */}
+          <span className="font-mono text-[11px] text-[var(--text-faint)]">
+            {currentChapterIndex + 1} / {Math.max(1, chapters.length)}
+          </span>
+        </div>
+      </div>
+
+      {/* Typography Drawer Dropdown */}
+      {showTypographySettings && (
+        <div className="absolute top-12 right-6 w-72 bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-xl shadow-xl p-4 z-40 space-y-3 text-xs animate-in fade-in zoom-in-95">
+          <div className="font-semibold text-[var(--text-normal)] pb-1 border-b border-[var(--border-subtle)]">
+            Reading Settings
+          </div>
+
+          {/* Font Size */}
+          <div className="flex items-center justify-between">
+            <span className="text-[var(--text-muted)]">Font Size</span>
+            <div className="flex items-center gap-2">
+              <button 
+                onClick={() => setFontSize(prev => Math.max(12, prev - 2))}
+                className="w-6 h-6 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] flex items-center justify-center font-bold"
+              >
+                -
+              </button>
+              <span className="font-mono w-6 text-center">{fontSize}</span>
+              <button 
+                onClick={() => setFontSize(prev => Math.min(32, prev + 2))}
+                className="w-6 h-6 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] flex items-center justify-center font-bold"
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          {/* Font Family */}
+          <div className="flex items-center justify-between">
+            <span className="text-[var(--text-muted)]">Font</span>
+            <div className="flex rounded bg-[var(--bg-tertiary)] p-0.5">
+              {(['serif', 'sans', 'mono'] as const).map(f => (
+                <button
+                  key={f}
+                  onClick={() => setFontFamily(f)}
+                  className={`px-2 py-0.5 rounded capitalize ${fontFamily === f ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)]'}`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Margins */}
+          <div className="flex items-center justify-between">
+            <span className="text-[var(--text-muted)]">Margins</span>
+            <div className="flex rounded bg-[var(--bg-tertiary)] p-0.5">
+              {(['narrow', 'medium', 'wide'] as const).map(m => (
+                <button
+                  key={m}
+                  onClick={() => setMarginWidth(m)}
+                  className={`px-2 py-0.5 rounded capitalize ${marginWidth === m ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)]'}`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Selection Tooltip for Highlight / Quote */}
+      {selectionPosition && selectedText && (
+        <div 
+          className="fixed transform -translate-x-1/2 -translate-y-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg shadow-xl p-1.5 flex items-center gap-1.5 z-50 animate-in fade-in zoom-in-95"
+          style={{ left: `${selectionPosition.x}px`, top: `${selectionPosition.y}px` }}
+        >
+          {/* Highlight colors */}
+          <button 
+            onClick={() => createHighlight('purple')}
+            title="Highlight Purple"
+            className="w-5 h-5 rounded-full bg-purple-500 hover:scale-110 transition-transform"
+          />
+          <button 
+            onClick={() => createHighlight('yellow')}
+            title="Highlight Yellow"
+            className="w-5 h-5 rounded-full bg-amber-400 hover:scale-110 transition-transform"
+          />
+          <button 
+            onClick={() => createHighlight('green')}
+            title="Highlight Green"
+            className="w-5 h-5 rounded-full bg-emerald-500 hover:scale-110 transition-transform"
+          />
+          <div className="w-px h-4 bg-[var(--border-subtle)] mx-1" />
+          {/* Export to note */}
+          <button
+            onClick={handleExportQuote}
+            className="flex items-center gap-1 px-2 py-1 rounded bg-[var(--accent)] hover:opacity-90 text-white text-xs font-medium"
+            title="Copy as Obsidian Quote into Note"
+          >
+            <Plus className="w-3 h-3" />
+            <span>Quote to Note</span>
+          </button>
+        </div>
+      )}
+
+      {/* Main Chapter Content Scroll Area */}
+      <div 
+        ref={contentRef}
+        onMouseUp={handleMouseUp}
+        className="flex-1 overflow-y-auto px-6 py-12 flex justify-center"
+      >
+        <div 
+          className={`w-full ${getContainerMaxWidth()} select-text ${getFontFamilyClass()} transition-all`}
+          style={{ fontSize: `${fontSize}px`, lineHeight }}
+        >
+          {currentChapter ? (
+            <div>
+              <h2 className="text-2xl font-bold mb-8 pb-3 border-b border-[var(--border-subtle)] text-[var(--text-normal)] font-sans">
+                {currentChapter.title}
+              </h2>
+              <div 
+                className="prose-reader text-[var(--text-normal)] space-y-4"
+                dangerouslySetInnerHTML={{ __html: currentChapter.htmlContent }}
+              />
+            </div>
+          ) : (
+            <div className="py-20 text-center text-[var(--text-muted)] font-sans">
+              <p className="text-base font-semibold">No chapter content available.</p>
+              <p className="text-xs text-[var(--text-faint)] mt-1">Import an EPUB file to begin reading.</p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Chapter Pagination Bar */}
+      <div className="px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
+        <button
+          onClick={() => {
+            if (currentChapterIndex > 0) {
+              setCurrentChapterIndex(prev => prev - 1);
+              contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          }}
+          disabled={currentChapterIndex === 0}
+          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+        >
+          <ChevronLeft className="w-4 h-4" />
+          <span>Previous Chapter</span>
+        </button>
+
+        <div className="w-48 bg-[var(--bg-primary)] h-1 rounded-full overflow-hidden hidden sm:block">
+          <div 
+            className="bg-[var(--accent)] h-full transition-all"
+            style={{ width: `${((currentChapterIndex + 1) / Math.max(1, chapters.length)) * 100}%` }}
+          />
+        </div>
+
+        <button
+          onClick={() => {
+            if (currentChapterIndex < chapters.length - 1) {
+              setCurrentChapterIndex(prev => prev + 1);
+              contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          }}
+          disabled={currentChapterIndex >= chapters.length - 1}
+          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+        >
+          <span>Next Chapter</span>
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+};

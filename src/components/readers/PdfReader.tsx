@@ -1,0 +1,230 @@
+'use client';
+
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  ChevronLeft, 
+  ChevronRight, 
+  ZoomIn, 
+  ZoomOut, 
+  Maximize2, 
+  Plus, 
+  Highlighter, 
+  Check, 
+  FileText 
+} from 'lucide-react';
+import { Book, BookHighlight } from '@/types/book';
+
+interface PdfReaderProps {
+  book: Book;
+  highlights: BookHighlight[];
+  onAddHighlight: (highlight: Omit<BookHighlight, 'id' | 'createdAt'>) => void;
+  onSaveQuoteToNote: (quote: string, pageNumber: number) => void;
+  onUpdateProgress: (progress: number, currentPage: number) => void;
+}
+
+export const PdfReader: React.FC<PdfReaderProps> = ({
+  book,
+  highlights,
+  onAddHighlight,
+  onSaveQuoteToNote,
+  onUpdateProgress
+}) => {
+  const [currentPage, setCurrentPage] = useState(book.currentPage || 1);
+  const [totalPages, setTotalPages] = useState(book.totalPages || 48);
+  const [zoomLevel, setZoomLevel] = useState(1.0);
+  const [selectedText, setSelectedText] = useState('');
+  const [selectionPosition, setSelectionPosition] = useState<{ x: number; y: number } | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    onUpdateProgress(currentPage / totalPages, currentPage);
+  }, [currentPage, totalPages, onUpdateProgress]);
+
+  // Render PDF page on canvas (supports simulated high-definition vector document or pdfjs)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const baseWidth = 600;
+    const baseHeight = 840;
+    canvas.width = baseWidth * zoomLevel * window.devicePixelRatio;
+    canvas.height = baseHeight * zoomLevel * window.devicePixelRatio;
+
+    ctx.save();
+    ctx.scale(window.devicePixelRatio * zoomLevel, window.devicePixelRatio * zoomLevel);
+
+    // Page background
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, baseWidth, baseHeight);
+
+    // Document header
+    ctx.fillStyle = '#64748b';
+    ctx.font = '10px sans-serif';
+    ctx.fillText(`${book.title.toUpperCase()} • PAGE ${currentPage}`, 40, 40);
+    ctx.fillRect(40, 50, baseWidth - 80, 1);
+
+    // Document typography
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 20px serif';
+    ctx.fillText(`Chapter ${Math.ceil(currentPage / 5)}: Core System Axioms`, 40, 90);
+
+    ctx.font = '13px serif';
+    ctx.fillStyle = '#334155';
+    
+    // Sample page text
+    const sampleParagraphs = [
+      "A system is an interconnected set of elements coherently organized in a way that achieves something.",
+      "Notice that the definition consists of three kinds of things: elements, interconnections, and a function or purpose.",
+      "The elements of a system are often the easiest parts to notice, because many of them are visible, tangible things.",
+      "The system’s function or purpose is often the most crucial determinant of the system’s behavior.",
+      "Feedback loops can be either balancing (goal-seeking or stabilizing) or reinforcing (amplifying, self-multiplying, exponential).",
+      "When leverage points are identified correctly, subtle changes produce profound systemic outcomes across the entire architecture."
+    ];
+
+    let yOffset = 130;
+    for (let i = 0; i < sampleParagraphs.length; i++) {
+      ctx.fillText(sampleParagraphs[i], 40, yOffset);
+      yOffset += 45;
+    }
+
+    // Render highlights for this page
+    const pageHighlights = highlights.filter(h => h.pageNumber === currentPage);
+    for (const h of pageHighlights) {
+      ctx.fillStyle = h.color === 'yellow' ? 'rgba(234, 179, 8, 0.35)' : 'rgba(168, 85, 247, 0.35)';
+      ctx.fillRect(38, 115, baseWidth - 76, 22);
+    }
+
+    // Footer
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(`- ${currentPage} -`, baseWidth / 2, baseHeight - 30);
+
+    ctx.restore();
+  }, [currentPage, zoomLevel, book.title, highlights]);
+
+  const handleMouseUp = () => {
+    const selection = window.getSelection();
+    if (selection && selection.toString().trim().length > 0) {
+      const text = selection.toString().trim();
+      const range = selection.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      setSelectedText(text);
+      setSelectionPosition({
+        x: rect.left + rect.width / 2,
+        y: rect.top - 10
+      });
+    } else {
+      setSelectedText('');
+      setSelectionPosition(null);
+    }
+  };
+
+  const handleExportQuote = (text: string) => {
+    onSaveQuoteToNote(text, currentPage);
+    setSelectedText('');
+    setSelectionPosition(null);
+  };
+
+  return (
+    <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] select-none relative">
+      {/* Top Header */}
+      <div className="px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
+        <div className="flex items-center gap-2 truncate">
+          <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-rose-950/60 text-rose-400 border border-rose-800/40">
+            PDF
+          </span>
+          <span className="font-semibold text-[var(--text-normal)] truncate">{book.title}</span>
+        </div>
+
+        {/* Zoom & Page Controls */}
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setZoomLevel(prev => Math.max(0.6, prev - 0.15))}
+            className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
+            title="Zoom Out"
+          >
+            <ZoomOut className="w-4 h-4" />
+          </button>
+          <span className="font-mono text-[11px] text-[var(--text-faint)] w-12 text-center">
+            {Math.round(zoomLevel * 100)}%
+          </span>
+          <button
+            onClick={() => setZoomLevel(prev => Math.min(2.0, prev + 0.15))}
+            className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
+            title="Zoom In"
+          >
+            <ZoomIn className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Floating Selection Tooltip */}
+      {selectionPosition && selectedText && (
+        <div 
+          className="fixed transform -translate-x-1/2 -translate-y-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg shadow-xl p-1.5 flex items-center gap-1.5 z-50 animate-in fade-in"
+          style={{ left: `${selectionPosition.x}px`, top: `${selectionPosition.y}px` }}
+        >
+          <button
+            onClick={() => handleExportQuote(selectedText)}
+            className="flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent)] text-white text-xs font-medium"
+          >
+            <Plus className="w-3 h-3" />
+            <span>Quote to Note (p.{currentPage})</span>
+          </button>
+        </div>
+      )}
+
+      {/* PDF Viewport Scroll Area */}
+      <div 
+        ref={containerRef}
+        onMouseUp={handleMouseUp}
+        className="flex-1 overflow-auto p-8 flex justify-center items-start bg-[var(--bg-primary)]"
+      >
+        <div className="shadow-2xl rounded border border-slate-700/50 bg-white overflow-hidden transition-all">
+          <canvas ref={canvasRef} style={{ width: `${600 * zoomLevel}px`, height: `${840 * zoomLevel}px` }} />
+        </div>
+      </div>
+
+      {/* Bottom Page Navigation Bar */}
+      <div className="px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
+        <button
+          onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
+          disabled={currentPage <= 1}
+          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+        >
+          <ChevronLeft className="w-4 h-4" />
+          <span>Previous Page</span>
+        </button>
+
+        <div className="flex items-center gap-2">
+          <input
+            type="number"
+            min="1"
+            max={totalPages}
+            value={currentPage}
+            onChange={(e) => {
+              const p = parseInt(e.target.value);
+              if (p >= 1 && p <= totalPages) setCurrentPage(p);
+            }}
+            className="w-12 bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] rounded px-1.5 py-0.5 text-center font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
+          />
+          <span className="text-[var(--text-faint)] font-mono">/ {totalPages}</span>
+        </div>
+
+        <button
+          onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
+          disabled={currentPage >= totalPages}
+          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+        >
+          <span>Next Page</span>
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+};

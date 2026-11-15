@@ -1,0 +1,133 @@
+import { get, set, del, keys } from 'idb-keyval';
+import { Book, BookHighlight } from '@/types/book';
+import { VaultNote } from '@/types/vault';
+import { AudiobookTranscript } from '@/types/transcript';
+import { WorkspaceSettings } from '@/types/workspace';
+
+const KEYS = {
+  BOOKS_LIST: 'obsidian_books_list',
+  BOOK_PREFIX: 'obsidian_book_',
+  NOTES_LIST: 'obsidian_notes_list',
+  NOTE_PREFIX: 'obsidian_note_',
+  HIGHLIGHTS_PREFIX: 'obsidian_highlights_',
+  TRANSCRIPT_PREFIX: 'obsidian_transcript_',
+  SETTINGS: 'obsidian_settings',
+  VAULT_HANDLE: 'obsidian_vault_dir_handle'
+};
+
+export const defaultSettings: WorkspaceSettings = {
+  theme: 'obsidian-dark',
+  accentColor: '#7c3aed',
+  fontSize: 16,
+  fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+  lineHeight: 1.6,
+  ttsVoiceIndex: 0,
+  ttsRate: 1.0,
+  ttsPitch: 1.0,
+  autoScrollTranscript: true,
+  graphForces: {
+    repulsion: 150,
+    linkDistance: 80,
+    gravity: 0.05
+  }
+};
+
+// Books
+export async function getBooks(): Promise<Book[]> {
+  const books = await get<Book[]>(KEYS.BOOKS_LIST);
+  return books || [];
+}
+
+export async function saveBook(book: Book): Promise<void> {
+  const books = await getBooks();
+  const existingIdx = books.findIndex(b => b.id === book.id);
+  if (existingIdx >= 0) {
+    books[existingIdx] = book;
+  } else {
+    books.unshift(book);
+  }
+  await set(KEYS.BOOKS_LIST, books);
+}
+
+export async function saveBookContent(bookId: string, buffer: ArrayBuffer): Promise<void> {
+  await set(`${KEYS.BOOK_PREFIX}${bookId}`, buffer);
+}
+
+export async function getBookContent(bookId: string): Promise<ArrayBuffer | undefined> {
+  return await get<ArrayBuffer>(`${KEYS.BOOK_PREFIX}${bookId}`);
+}
+
+export async function deleteBook(bookId: string): Promise<void> {
+  const books = await getBooks();
+  const filtered = books.filter(b => b.id !== bookId);
+  await set(KEYS.BOOKS_LIST, filtered);
+  await del(`${KEYS.BOOK_PREFIX}${bookId}`);
+  await del(`${KEYS.HIGHLIGHTS_PREFIX}${bookId}`);
+  await del(`${KEYS.TRANSCRIPT_PREFIX}${bookId}`);
+}
+
+// Highlights
+export async function getHighlights(bookId: string): Promise<BookHighlight[]> {
+  const highlights = await get<BookHighlight[]>(`${KEYS.HIGHLIGHTS_PREFIX}${bookId}`);
+  return highlights || [];
+}
+
+export async function saveHighlight(highlight: BookHighlight): Promise<void> {
+  const list = await getHighlights(highlight.bookId);
+  list.push(highlight);
+  await set(`${KEYS.HIGHLIGHTS_PREFIX}${highlight.bookId}`, list);
+}
+
+export async function deleteHighlight(bookId: string, highlightId: string): Promise<void> {
+  const list = await getHighlights(bookId);
+  const filtered = list.filter(h => h.id !== highlightId);
+  await set(`${KEYS.HIGHLIGHTS_PREFIX}${bookId}`, filtered);
+}
+
+// Transcripts
+export async function getTranscript(bookId: string): Promise<AudiobookTranscript | undefined> {
+  return await get<AudiobookTranscript>(`${KEYS.TRANSCRIPT_PREFIX}${bookId}`);
+}
+
+export async function saveTranscript(transcript: AudiobookTranscript): Promise<void> {
+  await set(`${KEYS.TRANSCRIPT_PREFIX}${transcript.bookId}`, transcript);
+}
+
+// Notes
+export async function getNotes(): Promise<VaultNote[]> {
+  const notes = await get<VaultNote[]>(KEYS.NOTES_LIST);
+  return notes || [];
+}
+
+export async function saveNote(note: VaultNote): Promise<void> {
+  const notes = await getNotes();
+  const existingIdx = notes.findIndex(n => n.id === note.id);
+  if (existingIdx >= 0) {
+    notes[existingIdx] = note;
+  } else {
+    notes.unshift(note);
+  }
+  await set(KEYS.NOTES_LIST, notes);
+}
+
+export async function deleteNote(noteId: string): Promise<void> {
+  const notes = await getNotes();
+  const filtered = notes.filter(n => n.id !== noteId);
+  await set(KEYS.NOTES_LIST, filtered);
+}
+
+// Settings
+export async function getSettings(): Promise<WorkspaceSettings> {
+  const settings = await get<WorkspaceSettings>(KEYS.SETTINGS);
+  return { ...defaultSettings, ...(settings || {}) };
+}
+
+export async function saveSettings(settings: WorkspaceSettings): Promise<void> {
+  await set(KEYS.SETTINGS, settings);
+}
+
+// Clear all
+export async function clearAllData(): Promise<void> {
+  await set(KEYS.BOOKS_LIST, []);
+  await set(KEYS.NOTES_LIST, []);
+}
