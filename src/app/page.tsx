@@ -27,7 +27,9 @@ import {
   Maximize2,
   Minimize2,
   Trash2,
-  Smartphone
+  Smartphone,
+  Layers,
+  Palette
 } from 'lucide-react';
 
 // Types
@@ -118,6 +120,7 @@ import { SettingsModal } from '@/components/modals/SettingsModal';
 import { SpotlightSearchModal } from '@/components/modals/SpotlightSearchModal';
 import { DeviceSyncModal } from '@/components/modals/DeviceSyncModal';
 import { MetadataEnrichModal } from '@/components/modals/MetadataEnrichModal';
+import { BookDetailsDrawer } from '@/components/modals/BookDetailsDrawer';
 
 // Custom Book Cover Artwork Component with Graceful Fallback & Prioritization
 const BookCoverImage: React.FC<{ book: Book; index: number }> = ({ book, index }) => {
@@ -201,6 +204,8 @@ export default function Home() {
   const [syncInitialCode, setSyncInitialCode] = useState('');
   const [isMetadataModalOpen, setIsMetadataModalOpen] = useState(false);
   const [metadataTargetBook, setMetadataTargetBook] = useState<Book | null>(null);
+  const [isDetailsDrawerOpen, setIsDetailsDrawerOpen] = useState(false);
+  const [drawerBook, setDrawerBook] = useState<Book | null>(null);
 
   // FSA Local Folder Handle
   const [dirHandle, setDirHandle] = useState<FileSystemDirectoryHandle | null>(null);
@@ -1119,6 +1124,20 @@ export default function Home() {
                       <Headphones className="w-3 h-3" />
                       <span>Audiobook & Transcripts</span>
                     </button>
+
+                    <button
+                      onClick={() => {
+                        if (selectedBook) {
+                          setDrawerBook(selectedBook);
+                          setIsDetailsDrawerOpen(true);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 text-amber-300 hover:text-amber-200 bg-amber-950/40 hover:bg-amber-900/40 border border-amber-800/40 shadow-sm"
+                      title="View Synopsis, Executive Takeaways & Flashcards"
+                    >
+                      <Sparkles className="w-3 h-3 text-amber-400" />
+                      <span>Takeaways & Details</span>
+                    </button>
                   </>
                 )}
 
@@ -1468,13 +1487,24 @@ export default function Home() {
                                   <button
                                     onClick={(e) => {
                                       e.stopPropagation();
+                                      setDrawerBook(book);
+                                      setIsDetailsDrawerOpen(true);
+                                    }}
+                                    className="p-1 rounded text-amber-400/90 hover:text-amber-300 hover:bg-amber-950/40 transition-colors ml-1"
+                                    title="View Synopsis & Executive Takeaways"
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                                  </button>
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
                                       setMetadataTargetBook(book);
                                       setIsMetadataModalOpen(true);
                                     }}
-                                    className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 transition-colors ml-1"
-                                    title="Enrich Metadata & Cover Artwork"
+                                    className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 transition-colors"
+                                    title="Edit Metadata & Cover Artwork"
                                   >
-                                    <Sparkles className="w-3.5 h-3.5" />
+                                    <Palette className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
                               </div>
@@ -2127,6 +2157,40 @@ export default function Home() {
           setIsMetadataModalOpen(false);
           setMetadataTargetBook(null);
           handleSelectBook(ep);
+        }}
+      />
+
+      {/* Book Details, Synopsis & Executive Takeaways Slide-over Drawer */}
+      <BookDetailsDrawer
+        isOpen={isDetailsDrawerOpen}
+        onClose={() => {
+          setIsDetailsDrawerOpen(false);
+          setDrawerBook(null);
+        }}
+        book={drawerBook}
+        highlights={highlights}
+        geminiApiKey={settings.geminiApiKey}
+        onSaveBook={async (updated) => {
+          await saveBook(updated);
+          setBooks(prev => prev.map(b => b.id === updated.id ? updated : b));
+          if (selectedBook?.id === updated.id) {
+            setSelectedBook(updated);
+          }
+        }}
+        onExportNote={async (note) => {
+          await dbSaveNote(note);
+          setNotes(prev => [note, ...prev.filter(n => n.id !== note.id)]);
+          setSelectedNote(note);
+        }}
+        onAddFlashcards={async (newCards) => {
+          for (const card of newCards) {
+            await dbSaveFlashcard(card);
+          }
+          setCards(prev => [...newCards, ...prev]);
+        }}
+        onOpenReader={(b) => {
+          handleSelectBook(b);
+          setActiveView(b.format === 'markdown' ? 'note-editor' : 'reader');
         }}
       />
     </div>

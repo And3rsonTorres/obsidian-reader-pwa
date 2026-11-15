@@ -45,6 +45,9 @@ export interface Book {
   totalAudioDuration?: number;
   playbackSpeed?: number;
   description?: string;
+  summary?: string;
+  keyTakeaways?: string[];
+  literatureNoteId?: string;
   tags: string[];
   // Raw file or storage key
   fileBlob?: Blob;

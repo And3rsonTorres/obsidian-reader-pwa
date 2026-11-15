@@ -17,7 +17,8 @@ import {
   ShieldCheck,
   AlertCircle,
   Smartphone,
-  KeyRound
+  KeyRound,
+  Sparkles
 } from 'lucide-react';
 import { WorkspaceSettings } from '@/types/workspace';
 
@@ -47,6 +48,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [tursoUrl, setTursoUrl] = useState(settings.tursoUrl || '');
   const [tursoToken, setTursoToken] = useState(settings.tursoAuthToken || '');
   const [passphrase, setPassphrase] = useState(settings.encryptionPassphrase || '');
+  const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey || '');
   const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error' | 'loading' | null; message: string }>({ type: null, message: '' });
 
   if (!isOpen) return null;
@@ -245,6 +247,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Pull & Decrypt from Turso</span>
                 </button>
+              </div>
+            </div>
+          </div>
+
+          {/* AI & EXECUTIVE SUMMARIZATION ENGINE */}
+          <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-400" />
+                <span className="font-bold text-sm text-[var(--text-normal)]">AI Executive Summarizer</span>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-800/40">
+                Google Gemini / Local AI
+              </span>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+              Obsidian Reader uses on-device Built-in AI (<code className="text-zinc-300 font-mono">window.ai</code>) and offline heuristic synthesis by default. Provide an optional free Google Gemini API key to unlock deep chapter-by-chapter summaries and conceptual breakdowns.
+            </p>
+            <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-2">
+              <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block">
+                Gemini API Key (Optional)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  value={geminiApiKey}
+                  onChange={(e) => {
+                    setGeminiApiKey(e.target.value);
+                    onUpdateSettings({ ...settings, geminiApiKey: e.target.value });
+                  }}
+                  placeholder="AIzaSy..."
+                  className="flex-1 bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
+                />
+                {geminiApiKey && (
+                  <span className="text-[10px] text-emerald-400 font-mono flex items-center gap-1 shrink-0">
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Saved</span>
+                  </span>
+                )}
               </div>
             </div>
           </div>

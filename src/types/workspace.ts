@@ -33,4 +33,6 @@ export interface WorkspaceSettings {
   tursoAuthToken?: string;
   encryptionPassphrase?: string;
   lastTursoSync?: number;
+  // AI & Summarization Engine
+  geminiApiKey?: string;
 }
