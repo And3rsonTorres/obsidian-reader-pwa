@@ -5,6 +5,8 @@ import {
   ChevronLeft, 
   ChevronRight, 
   Maximize, 
+  Maximize2,
+  Minimize2,
   Columns, 
   Square, 
   ZoomIn, 
@@ -18,12 +20,16 @@ interface ComicReaderProps {
   book: Book;
   comicData: ComicBook | null;
   onUpdateProgress: (progress: number, page: number) => void;
+  isImmersiveMode?: boolean;
+  onToggleImmersiveMode?: () => void;
 }
 
 export const ComicReader: React.FC<ComicReaderProps> = ({
   book,
   comicData,
-  onUpdateProgress
+  onUpdateProgress,
+  isImmersiveMode = false,
+  onToggleImmersiveMode
 }) => {
   const [currentPage, setCurrentPage] = useState(book.currentPage || 1);
   const [totalPages, setTotalPages] = useState(comicData?.totalPages || book.totalPages || 24);
@@ -76,6 +82,21 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
           >
             {isDoublePage ? <Columns className="w-4 h-4" /> : <Square className="w-4 h-4" />}
           </button>
+
+          {/* Zen Read-Only Mode Toggle */}
+          {onToggleImmersiveMode && (
+            <button
+              onClick={onToggleImmersiveMode}
+              className={`p-1.5 rounded transition-colors ${
+                isImmersiveMode 
+                  ? 'bg-cyan-950/60 text-cyan-300 border border-cyan-500/50' 
+                  : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-cyan-400'
+              }`}
+              title={isImmersiveMode ? "Exit Zen Read-Only Mode (Esc)" : "Enter Zen Read-Only Mode"}
+            >
+              {isImmersiveMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+          )}
 
           <span className="font-mono text-[11px] text-[var(--text-faint)]">
             Page {currentPage} {isDoublePage && currentPage + 1 <= totalPages ? `- ${currentPage + 1}` : ''} of {totalPages}

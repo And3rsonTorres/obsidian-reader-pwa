@@ -12,7 +12,9 @@ import {
   Check, 
   Copy,
   Sparkles,
-  Headphones
+  Headphones,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { ParsedEpub, EpubChapter } from '@/lib/parsers/epubParser';
@@ -27,6 +29,8 @@ interface EpubReaderProps {
   isWhispersyncActive?: boolean;
   onToggleWhispersync?: () => void;
   whispersyncTime?: number;
+  isImmersiveMode?: boolean;
+  onToggleImmersiveMode?: () => void;
 }
 
 export const EpubReader: React.FC<EpubReaderProps> = ({
@@ -38,7 +42,9 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   onUpdateProgress,
   isWhispersyncActive,
   onToggleWhispersync,
-  whispersyncTime
+  whispersyncTime,
+  isImmersiveMode = false,
+  onToggleImmersiveMode
 }) => {
   const [currentChapterIndex, setCurrentChapterIndex] = useState(0);
   const [fontSize, setFontSize] = useState(18);
@@ -176,6 +182,21 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
           >
             <Type className="w-4 h-4" />
           </button>
+
+          {/* Zen Read-Only Mode Toggle */}
+          {onToggleImmersiveMode && (
+            <button
+              onClick={onToggleImmersiveMode}
+              className={`p-1.5 rounded transition-colors ${
+                isImmersiveMode 
+                  ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/50' 
+                  : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-emerald-400'
+              }`}
+              title={isImmersiveMode ? "Exit Zen Read-Only Mode (Esc)" : "Enter Zen Read-Only Mode"}
+            >
+              {isImmersiveMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+          )}
 
           {/* Chapter counter */}
           <span className="font-mono text-[11px] text-[var(--text-faint)]">

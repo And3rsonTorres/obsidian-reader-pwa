@@ -14,7 +14,8 @@ import {
   HardDrive,
   Flame,
   Brain,
-  Lightbulb
+  Lightbulb,
+  Maximize2
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -42,6 +43,7 @@ interface CommandPaletteProps {
   onLoadDemoData: () => void;
   onConnectLocalFolder: () => void;
   onOpenSpotlightSearch?: () => void;
+  onToggleImmersiveReading?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -57,7 +59,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onStartTour,
   onLoadDemoData,
   onConnectLocalFolder,
-  onOpenSpotlightSearch
+  onOpenSpotlightSearch,
+  onToggleImmersiveReading
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -65,6 +68,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   // Define static commands
   const staticCommands: CommandItem[] = [
+    {
+      id: 'cmd-zen-immersive',
+      title: 'Toggle Zen Read-Only Mode (Distraction-Free, No Split Screen)',
+      category: 'Commands',
+      icon: <Maximize2 className="w-4 h-4 text-emerald-400" />,
+      action: () => { onClose(); if (onToggleImmersiveReading) onToggleImmersiveReading(); }
+    },
     {
       id: 'cmd-spotlight',
       title: 'Global Spotlight Full-Text Search (Ctrl+Shift+F)',

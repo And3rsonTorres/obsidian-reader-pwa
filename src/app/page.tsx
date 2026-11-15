@@ -23,7 +23,9 @@ import {
   Flame,
   Database,
   Brain,
-  Lightbulb
+  Lightbulb,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 
 // Types
@@ -132,9 +134,10 @@ export default function Home() {
   const [activeView, setActiveView] = useState<ActiveView>('library');
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('books');
 
-  // Sidebar Toggles
+  // Sidebar Toggles & Immersive Reading Mode
   const [isLeftSidebarOpen, setIsLeftSidebarOpen] = useState(true);
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(false);
+  const [isImmersiveReading, setIsImmersiveReading] = useState(false);
 
   // Modals & Tour
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
@@ -403,6 +406,52 @@ export default function Home() {
       }
     }
   }, [activeView]);
+
+  // Toggle Zen Immersive Read-Only Mode (Content-First, No Split Screen)
+  const toggleImmersiveReading = useCallback((enable?: boolean) => {
+    setIsImmersiveReading(prev => {
+      const nextState = typeof enable === 'boolean' ? enable : !prev;
+      if (nextState) {
+        // Enforce single read-only reader view (strictly NO split screen)
+        setPrimaryHub('reader');
+        if (activeView === 'split-reader-note') {
+          setActiveView('reader');
+        } else if (activeView !== 'reader' && activeView !== 'audio-transcripts') {
+          if (!selectedBook && books.length > 0) {
+            setSelectedBook(books[0]);
+          }
+          setActiveView('reader');
+        }
+        setIsLeftSidebarOpen(false);
+        setIsRightSidebarOpen(false);
+
+        // Web Fullscreen API invocation with safe fallback
+        if (typeof document !== 'undefined' && document.documentElement && !document.fullscreenElement) {
+          try {
+            document.documentElement.requestFullscreen().catch(() => {});
+          } catch {}
+        }
+      } else {
+        if (typeof document !== 'undefined' && document.fullscreenElement) {
+          try {
+            document.exitFullscreen().catch(() => {});
+          } catch {}
+        }
+      }
+      return nextState;
+    });
+  }, [activeView, selectedBook, books]);
+
+  // Synchronize browser Fullscreen change events
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      if (typeof document !== 'undefined' && !document.fullscreenElement && isImmersiveReading) {
+        setIsImmersiveReading(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, [isImmersiveReading]);
 
   // Note Selection Handler
   const handleSelectNote = useCallback((note: VaultNote) => {
@@ -697,7 +746,13 @@ export default function Home() {
   // Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+      if (e.key === 'Escape' && isImmersiveReading) {
+        e.preventDefault();
+        toggleImmersiveReading(false);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        toggleImmersiveReading();
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setIsSpotlightOpen(prev => !prev);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
@@ -729,7 +784,7 @@ export default function Home() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleCreateNote]);
+  }, [handleCreateNote, isImmersiveReading, toggleImmersiveReading]);
 
   // Build Graph Data
   const graphData = useMemo(() => buildGraphData(books, notes), [books, notes]);
@@ -750,22 +805,24 @@ export default function Home() {
       {/* Primary Workspace Row */}
       <div className="flex-1 flex overflow-hidden">
         {/* Obsidian Left Ribbon Bar */}
-        <RibbonBar
-          primaryHub={primaryHub}
-          setPrimaryHub={setPrimaryHub}
-          activeView={activeView}
-          setActiveView={setActiveView}
-          onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
-          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
-          onOpenImportModal={() => setIsImportModalOpen(true)}
-          onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
-          onStartTour={() => setIsTourOpen(true)}
-          onLoadDemoData={handleLoadDemoData}
-          hasBooksOrNotes={books.length > 0 || notes.length > 0}
-        />
+        {!isImmersiveReading && (
+          <RibbonBar
+            primaryHub={primaryHub}
+            setPrimaryHub={setPrimaryHub}
+            activeView={activeView}
+            setActiveView={setActiveView}
+            onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
+            onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+            onOpenImportModal={() => setIsImportModalOpen(true)}
+            onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
+            onStartTour={() => setIsTourOpen(true)}
+            onLoadDemoData={handleLoadDemoData}
+            hasBooksOrNotes={books.length > 0 || notes.length > 0}
+          />
+        )}
 
         {/* Left Collapsible Sidebar */}
-        {isLeftSidebarOpen && (
+        {!isImmersiveReading && isLeftSidebarOpen && (
           <LeftSidebar
             books={books}
             notes={notes}
@@ -786,7 +843,8 @@ export default function Home() {
         {/* Central Panes */}
         <main className="flex-1 flex flex-col h-full bg-[var(--surface-pane)] overflow-hidden relative">
           {/* Top Bar for Hub Sub-Views & Sidebar Toggles */}
-          <div className="h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] flex items-center justify-between px-3 text-xs select-none z-10 shrink-0">
+          {!isImmersiveReading && (
+            <div className="h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] flex items-center justify-between px-3 text-xs select-none z-10 shrink-0">
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setIsLeftSidebarOpen(!isLeftSidebarOpen)}
@@ -933,6 +991,15 @@ export default function Home() {
 
             <div className="flex items-center gap-2">
               <button
+                onClick={() => toggleImmersiveReading(true)}
+                className="flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[11px] font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/40 border border-emerald-800/40 transition-all shadow-sm"
+                title="Enter Read-Only Zen Mode (Distraction-Free, No Split Screen)"
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span className="hidden md:inline font-sans">Zen Read-Only</span>
+              </button>
+
+              <button
                 onClick={() => setIsSpotlightOpen(true)}
                 className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] text-[var(--text-muted)] hover:text-purple-300 hover:bg-[var(--bg-tertiary)] border border-transparent hover:border-[var(--border-subtle)] transition-all"
                 title="Global Spotlight Search (Ctrl+Shift+F)"
@@ -954,6 +1021,31 @@ export default function Home() {
               </button>
             </div>
           </div>
+          )}
+
+          {/* Floating Zen Read-Only Controls (Active during immersive reading) */}
+          {isImmersiveReading && (
+            <div className="fixed top-4 right-6 z-50 flex items-center gap-2 bg-[var(--bg-secondary)]/90 backdrop-blur-md border border-[var(--border-subtle)] px-3 py-1.5 rounded-full shadow-2xl opacity-40 hover:opacity-100 transition-all duration-300 group">
+              <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] group-hover:text-[var(--text-normal)]">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="font-semibold text-[11px] uppercase tracking-wider text-emerald-400">Zen Read-Only</span>
+                {selectedBook && (
+                  <span className="hidden sm:inline text-xs text-[var(--text-faint)] border-l border-[var(--border-subtle)] pl-2 max-w-[200px] truncate">
+                    {selectedBook.title}
+                  </span>
+                )}
+              </div>
+              <div className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
+              <button
+                onClick={() => toggleImmersiveReading(false)}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors shadow-sm"
+                title="Exit Read-Only Mode (Esc)"
+              >
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline font-sans">Exit (Esc)</span>
+              </button>
+            </div>
+          )}
 
           {/* VIEW RENDERER */}
           <div className="flex-1 overflow-hidden relative">
@@ -1088,6 +1180,8 @@ export default function Home() {
                     isWhispersyncActive={isWhispersyncActive}
                     onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
                     whispersyncTime={audioPlayback.currentTime}
+                    isImmersiveMode={isImmersiveReading}
+                    onToggleImmersiveMode={() => toggleImmersiveReading()}
                   />
                 )}
                 {selectedBook.format === 'pdf' && (
@@ -1097,6 +1191,8 @@ export default function Home() {
                     onAddHighlight={handleAddHighlight}
                     onSaveQuoteToNote={handleSaveQuoteToNote}
                     onUpdateProgress={handleUpdateBookProgress}
+                    isImmersiveMode={isImmersiveReading}
+                    onToggleImmersiveMode={() => toggleImmersiveReading()}
                   />
                 )}
                 {selectedBook.format === 'cbz' && (
@@ -1104,6 +1200,8 @@ export default function Home() {
                     book={selectedBook}
                     comicData={null}
                     onUpdateProgress={handleUpdateBookProgress}
+                    isImmersiveMode={isImmersiveReading}
+                    onToggleImmersiveMode={() => toggleImmersiveReading()}
                   />
                 )}
                 {selectedBook.format === 'audio' && (
@@ -1326,7 +1424,7 @@ export default function Home() {
         </main>
 
         {/* Right Context Sidebar */}
-        {isRightSidebarOpen && (
+        {!isImmersiveReading && isRightSidebarOpen && (
           <RightSidebar
             currentNote={selectedNote}
             currentBook={selectedBook}
@@ -1356,20 +1454,22 @@ export default function Home() {
       </div>
 
       {/* Obsidian Bottom Status Bar */}
-      <StatusBar
-        currentBook={selectedBook}
-        currentNote={selectedNote}
-        hasFsaConnected={!!dirHandle}
-        hasTursoConnected={isTursoConnected}
-        audioState={audioPlayback.book ? {
-          isPlaying: audioPlayback.isPlaying,
-          currentTime: audioPlayback.currentTime,
-          duration: audioPlayback.duration,
-          bookTitle: audioPlayback.book.title
-        } : undefined}
-        onStartTour={() => setIsTourOpen(true)}
-        onLoadDemoData={handleLoadDemoData}
-      />
+      {!isImmersiveReading && (
+        <StatusBar
+          currentBook={selectedBook}
+          currentNote={selectedNote}
+          hasFsaConnected={!!dirHandle}
+          hasTursoConnected={isTursoConnected}
+          audioState={audioPlayback.book ? {
+            isPlaying: audioPlayback.isPlaying,
+            currentTime: audioPlayback.currentTime,
+            duration: audioPlayback.duration,
+            bookTitle: audioPlayback.book.title
+          } : undefined}
+          onStartTour={() => setIsTourOpen(true)}
+          onLoadDemoData={handleLoadDemoData}
+        />
+      )}
 
       {/* MODALS */}
       <CommandPalette
@@ -1386,6 +1486,7 @@ export default function Home() {
         onLoadDemoData={handleLoadDemoData}
         onConnectLocalFolder={handleConnectLocalFolder}
         onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
+        onToggleImmersiveReading={() => toggleImmersiveReading()}
       />
 
       <ImportModal

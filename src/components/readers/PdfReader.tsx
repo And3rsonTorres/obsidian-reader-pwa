@@ -6,7 +6,8 @@ import {
   ChevronRight, 
   ZoomIn, 
   ZoomOut, 
-  Maximize2, 
+  Maximize2,
+  Minimize2,
   Plus, 
   Highlighter, 
   Check, 
@@ -20,6 +21,8 @@ interface PdfReaderProps {
   onAddHighlight: (highlight: Omit<BookHighlight, 'id' | 'createdAt'>) => void;
   onSaveQuoteToNote: (quote: string, pageNumber: number) => void;
   onUpdateProgress: (progress: number, currentPage: number) => void;
+  isImmersiveMode?: boolean;
+  onToggleImmersiveMode?: () => void;
 }
 
 export const PdfReader: React.FC<PdfReaderProps> = ({
@@ -27,7 +30,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   highlights,
   onAddHighlight,
   onSaveQuoteToNote,
-  onUpdateProgress
+  onUpdateProgress,
+  isImmersiveMode = false,
+  onToggleImmersiveMode
 }) => {
   const [currentPage, setCurrentPage] = useState(book.currentPage || 1);
   const [totalPages, setTotalPages] = useState(book.totalPages || 48);
@@ -160,6 +165,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           >
             <ZoomIn className="w-4 h-4" />
           </button>
+
+          {/* Zen Read-Only Mode Toggle */}
+          {onToggleImmersiveMode && (
+            <button
+              onClick={onToggleImmersiveMode}
+              className={`p-1.5 rounded transition-colors ${
+                isImmersiveMode 
+                  ? 'bg-rose-950/60 text-rose-300 border border-rose-500/50' 
+                  : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-rose-400'
+              }`}
+              title={isImmersiveMode ? "Exit Zen Read-Only Mode (Esc)" : "Enter Zen Read-Only Mode"}
+            >
+              {isImmersiveMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+          )}
         </div>
       </div>
 

@@ -159,6 +159,15 @@ body {
 .prose-reader p {
   margin-bottom: 1.25em;
   line-height: 1.75;
+  text-wrap: pretty;
+}
+.prose-reader h1,
+.prose-reader h2,
+.prose-reader h3,
+.prose-reader h4,
+.prose-reader h5,
+.prose-reader h6 {
+  text-wrap: balance;
 }
 
 /* Highlight tags inside reader */
