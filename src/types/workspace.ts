@@ -5,7 +5,9 @@ export type ActiveView =
   | 'split-reader-note' 
   | 'graph' 
   | 'audio-transcripts'
-  | 'habits';
+  | 'habits'
+  | 'flashcards'
+  | 'inspirations';
 
 export type SidebarTab = 'books' | 'explorer' | 'search' | 'bookmarks' | 'tags' | 'outline';
 

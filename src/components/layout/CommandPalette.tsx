@@ -12,7 +12,9 @@ import {
   Upload, 
   HelpCircle,
   HardDrive,
-  Flame
+  Flame,
+  Brain,
+  Lightbulb
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -95,6 +97,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       category: 'Commands',
       icon: <Flame className="w-4 h-4 text-amber-400" />,
       action: () => { setActiveView('habits'); onClose(); }
+    },
+    {
+      id: 'cmd-flashcards',
+      title: 'Open Spaced Repetition Flashcards (SM-2)',
+      category: 'Commands',
+      icon: <Brain className="w-4 h-4 text-indigo-400" />,
+      action: () => { setActiveView('flashcards'); onClose(); }
+    },
+    {
+      id: 'cmd-inspirations',
+      title: 'Open Headway Daily Wisdom & Micro-Actions',
+      category: 'Commands',
+      icon: <Lightbulb className="w-4 h-4 text-amber-300" />,
+      action: () => { setActiveView('inspirations'); onClose(); }
     },
     {
       id: 'cmd-import',

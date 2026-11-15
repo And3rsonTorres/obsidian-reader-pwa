@@ -22,6 +22,7 @@ interface HabitMeterProps {
   onUpdateGoal: (newGoal: HabitGoal) => void;
   onLogMinutes: (minutes: number) => void;
   onGenerateDailyNote: () => void;
+  onOpenStreakCard?: () => void;
 }
 
 export const HabitMeter: React.FC<HabitMeterProps> = ({
@@ -29,7 +30,8 @@ export const HabitMeter: React.FC<HabitMeterProps> = ({
   goal,
   onUpdateGoal,
   onLogMinutes,
-  onGenerateDailyNote
+  onGenerateDailyNote,
+  onOpenStreakCard
 }) => {
   const [isTimerRunning, setIsTimerRunning] = useState(false);
   const [timerSeconds, setTimerSeconds] = useState(0);
@@ -90,13 +92,25 @@ export const HabitMeter: React.FC<HabitMeterProps> = ({
           </div>
         </div>
 
-        <button
-          onClick={onGenerateDailyNote}
-          className="px-3.5 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white font-medium flex items-center gap-1.5 shadow-sm transition-all"
-        >
-          <FileText className="w-3.5 h-3.5" />
-          <span>Export to Daily Note</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {onOpenStreakCard && (
+            <button
+              onClick={onOpenStreakCard}
+              className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-amber-600 to-rose-600 hover:opacity-90 text-white font-medium flex items-center gap-1.5 shadow-sm transition-all"
+            >
+              <Flame className="w-3.5 h-3.5" />
+              <span>Share Streak Card</span>
+            </button>
+          )}
+
+          <button
+            onClick={onGenerateDailyNote}
+            className="px-3.5 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white font-medium flex items-center gap-1.5 shadow-sm transition-all"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Export to Daily Note</span>
+          </button>
+        </div>
       </div>
 
       {/* Primary 3-Card Summary Grid */}

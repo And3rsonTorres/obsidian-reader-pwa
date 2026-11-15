@@ -3,6 +3,7 @@ import { Book, BookHighlight } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { AudiobookTranscript } from '@/types/transcript';
 import { WorkspaceSettings } from '@/types/workspace';
+import { Flashcard } from '@/types/flashcard';
 
 const KEYS = {
   BOOKS_LIST: 'obsidian_books_list',
@@ -126,8 +127,36 @@ export async function saveSettings(settings: WorkspaceSettings): Promise<void> {
   await set(KEYS.SETTINGS, settings);
 }
 
+// Flashcards
+export async function getFlashcards(): Promise<Flashcard[]> {
+  const cards = await get<Flashcard[]>('obsidian_flashcards');
+  return cards || [];
+}
+
+export async function saveFlashcard(card: Flashcard): Promise<void> {
+  const cards = await getFlashcards();
+  const idx = cards.findIndex(c => c.id === card.id);
+  if (idx >= 0) {
+    cards[idx] = card;
+  } else {
+    cards.push(card);
+  }
+  await set('obsidian_flashcards', cards);
+}
+
+export async function saveFlashcards(cards: Flashcard[]): Promise<void> {
+  await set('obsidian_flashcards', cards);
+}
+
+export async function deleteFlashcard(cardId: string): Promise<void> {
+  const cards = await getFlashcards();
+  const filtered = cards.filter(c => c.id !== cardId);
+  await set('obsidian_flashcards', filtered);
+}
+
 // Clear all
 export async function clearAllData(): Promise<void> {
   await set(KEYS.BOOKS_LIST, []);
   await set(KEYS.NOTES_LIST, []);
+  await set('obsidian_flashcards', []);
 }

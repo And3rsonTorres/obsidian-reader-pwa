@@ -21,15 +21,18 @@ import {
   PanelRightOpen,
   FolderOpen,
   Flame,
-  Database
+  Database,
+  Brain,
+  Lightbulb
 } from 'lucide-react';
 
 // Types
 import { Book, BookHighlight } from '@/types/book';
 import { VaultNote, GraphNode } from '@/types/vault';
-import { AudiobookTranscript } from '@/types/transcript';
+import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { ActiveView, SidebarTab, WorkspaceSettings } from '@/types/workspace';
 import { HabitGoal, HabitStats, HabitDayLog } from '@/types/habit';
+import { Flashcard, FlashcardGrade, HeadwayInspiration } from '@/types/flashcard';
 
 // Storage, Crypto & Turso Database
 import { 
@@ -43,6 +46,10 @@ import {
   saveHighlight as dbSaveHighlight,
   getTranscript,
   saveTranscript as dbSaveTranscript,
+  getFlashcards,
+  saveFlashcards as dbSaveFlashcards,
+  saveFlashcard as dbSaveFlashcard,
+  deleteFlashcard as dbDeleteFlashcard,
   getSettings,
   saveSettings as dbSaveSettings,
   clearAllData as dbClearAllData,
@@ -71,6 +78,8 @@ import {
   syncHabitsToTurso, 
   fetchHabitsFromTurso 
 } from '@/lib/turso/tursoClient';
+import { calculateNextReview, isCardDue, createFlashcardFromHighlight } from '@/lib/spacedRepetition/sm2';
+import { HEADWAY_INSPIRATIONS } from '@/lib/inspirations/headwayInspirations';
 
 // Components
 import { RibbonBar } from '@/components/layout/RibbonBar';
@@ -80,7 +89,7 @@ import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { GuidedTour } from '@/components/layout/GuidedTour';
 
-// Readers, Editors & Habit Meter
+// Readers, Editors, Habit Meter, Flashcards & Inspirations
 import { EpubReader } from '@/components/readers/EpubReader';
 import { PdfReader } from '@/components/readers/PdfReader';
 import { AudioBookPlayer } from '@/components/readers/AudioBookPlayer';
@@ -88,6 +97,9 @@ import { ComicReader } from '@/components/readers/ComicReader';
 import { MarkdownEditor } from '@/components/notes/MarkdownEditor';
 import { KnowledgeGraphView } from '@/components/notes/KnowledgeGraphView';
 import { HabitMeter } from '@/components/habits/HabitMeter';
+import { StreakInfographicCard } from '@/components/habits/StreakInfographicCard';
+import { FlashcardDeck } from '@/components/spacedRepetition/FlashcardDeck';
+import { DailyInspirations } from '@/components/inspirations/DailyInspirations';
 
 // Modals
 import { ImportModal } from '@/components/modals/ImportModal';
@@ -102,6 +114,9 @@ export default function Home() {
   const [settings, setSettings] = useState<WorkspaceSettings>(defaultSettings);
   const [habitLogs, setHabitLogs] = useState<Record<string, HabitDayLog>>({});
   const [habitGoal, setHabitGoal] = useState<HabitGoal>(defaultGoal);
+  const [cards, setCards] = useState<Flashcard[]>([]);
+  const [isStreakModalOpen, setIsStreakModalOpen] = useState(false);
+  const [isWhispersyncActive, setIsWhispersyncActive] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
 
@@ -151,11 +166,50 @@ export default function Home() {
       const storedNotes = await getNotes();
       const storedHabits = await getHabitLogs();
       const storedGoal = await getHabitGoal();
+      const storedCards = await getFlashcards();
 
       setBooks(storedBooks);
       setNotes(storedNotes);
       setHabitLogs(storedHabits);
       setHabitGoal(storedGoal);
+
+      if (storedCards.length === 0) {
+        const todayStr = new Date().toISOString().split('T')[0];
+        const initialCards: Flashcard[] = [
+          {
+            id: 'card-init-1',
+            bookTitle: 'Atomic Habits',
+            sourceQuote: 'You do not rise to the level of your goals. You fall to the level of your systems.',
+            front: 'What is the relationship between goals and systems according to Atomic Habits?',
+            back: 'You do not rise to the level of your goals. You fall to the level of your systems. Focus on building compounding daily rituals rather than obsessive target outcomes.',
+            citation: 'Chapter 1: The Surprising Power of Atomic Habits',
+            interval: 1,
+            repetitions: 0,
+            easeFactor: 2.5,
+            nextReviewDate: todayStr,
+            createdAt: Date.now(),
+            tags: ['habits', 'systems', 'productivity']
+          },
+          {
+            id: 'card-init-2',
+            bookTitle: 'Building a Second Brain',
+            sourceQuote: 'Your mind is for having ideas, not holding them.',
+            front: 'What is the primary purpose of externalizing personal knowledge in PKM (Obsidian)?',
+            back: 'Externalizing ideas frees cognitive working memory for creative synthesis and associative thinking rather than anxious retention.',
+            citation: 'Introduction: The Second Brain Method',
+            interval: 1,
+            repetitions: 0,
+            easeFactor: 2.5,
+            nextReviewDate: todayStr,
+            createdAt: Date.now(),
+            tags: ['pkm', 'obsidian', 'knowledge']
+          }
+        ];
+        await dbSaveFlashcards(initialCards);
+        setCards(initialCards);
+      } else {
+        setCards(storedCards);
+      }
 
       if (storedBooks.length > 0) {
         setSelectedBook(storedBooks[0]);
@@ -489,6 +543,86 @@ export default function Home() {
     }
   }, []);
 
+  // Spaced Repetition (SM-2) Handlers
+  const handleReviewCard = useCallback(async (cardId: string, grade: FlashcardGrade) => {
+    const card = cards.find(c => c.id === cardId);
+    if (!card) return;
+
+    const updated = calculateNextReview(card, grade);
+    const newCards = cards.map(c => c.id === cardId ? updated : c);
+    setCards(newCards);
+    await dbSaveFlashcards(newCards);
+
+    // Reviewing flashcards logs active habit study time (1 min per card review)
+    await logReadingSession(1, 0, `Flashcards: ${card.bookTitle || 'General'}`);
+    const updatedHabits = await getHabitLogs();
+    setHabitLogs(updatedHabits);
+  }, [cards]);
+
+  const handleCreateSampleCards = useCallback(async () => {
+    const generated: Flashcard[] = highlights.map(h => {
+      const book = books.find(b => b.id === h.bookId);
+      return createFlashcardFromHighlight(h.text, book?.title || 'Unknown Book', `Highlight from ${book?.title || 'Book'}`);
+    });
+
+    if (generated.length === 0) {
+      generated.push(
+        createFlashcardFromHighlight(
+          "Habits are the compound interest of self-improvement.",
+          "Atomic Habits",
+          "Chapter 1: The Fundamentals"
+        ),
+        createFlashcardFromHighlight(
+          "Attention residue is the cost of rapid context switching.",
+          "Deep Work",
+          "Rule 1: Work Deeply"
+        )
+      );
+    }
+
+    const merged = [...cards, ...generated];
+    setCards(merged);
+    await dbSaveFlashcards(merged);
+  }, [highlights, books, cards]);
+
+  // Headway Daily Inspiration Handlers
+  const handleAddInspirationToDeck = useCallback(async (inspiration: HeadwayInspiration) => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const newCard: Flashcard = {
+      id: `card-insp-${Date.now()}`,
+      bookTitle: inspiration.bookTitle,
+      sourceQuote: inspiration.quote,
+      citation: `${inspiration.author} • ${inspiration.category}`,
+      front: `[${inspiration.bookTitle}] ${inspiration.headline}`,
+      back: `${inspiration.insight}\n\nActionable Step: ${inspiration.actionableStep}`,
+      repetitions: 0,
+      interval: 1,
+      easeFactor: 2.5,
+      nextReviewDate: todayStr,
+      createdAt: Date.now(),
+      tags: [inspiration.category.toLowerCase(), 'headway', 'wisdom']
+    };
+
+    const newCards = [...cards, newCard];
+    setCards(newCards);
+    await dbSaveFlashcard(newCard);
+  }, [cards]);
+
+  // Live Speech Recognition Transcript Append Handler
+  const handleAppendTranscriptCue = useCallback(async (cue: TranscriptCue) => {
+    if (!selectedBook) return;
+    const currentTranscript = transcripts[selectedBook.id] || {
+      bookId: selectedBook.id,
+      cues: []
+    };
+    const updated: AudiobookTranscript = {
+      ...currentTranscript,
+      cues: [...currentTranscript.cues, cue]
+    };
+    await dbSaveTranscript(updated);
+    setTranscripts(prev => ({ ...prev, [selectedBook.id]: updated }));
+  }, [selectedBook, transcripts]);
+
   // Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -592,6 +726,8 @@ export default function Home() {
                 {activeView === 'graph' && 'Obsidian Knowledge Graph'}
                 {activeView === 'audio-transcripts' && (selectedBook?.title || 'Audiobook Transcripts')}
                 {activeView === 'habits' && 'Reading Habit Meter & Streaks'}
+                {activeView === 'flashcards' && 'Spaced Repetition Deck (SM-2)'}
+                {activeView === 'inspirations' && 'Headway Daily Wisdom & Micro-Actions'}
               </div>
             </div>
 
@@ -753,6 +889,9 @@ export default function Home() {
                     onAddHighlight={handleAddHighlight}
                     onSaveQuoteToNote={handleSaveQuoteToNote}
                     onUpdateProgress={handleUpdateBookProgress}
+                    isWhispersyncActive={isWhispersyncActive}
+                    onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
+                    whispersyncTime={audioPlayback.currentTime}
                   />
                 )}
                 {selectedBook.format === 'pdf' && (
@@ -776,6 +915,7 @@ export default function Home() {
                     book={selectedBook}
                     transcript={transcripts[selectedBook.id] || null}
                     onExtractQuoteToNote={handleSaveQuoteToNote}
+                    onAppendTranscriptCue={handleAppendTranscriptCue}
                     onUpdateProgress={(time, dur) => {
                       setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
                       handleUpdateBookProgress(time / (dur || 1), time);
@@ -798,12 +938,16 @@ export default function Home() {
                         onAddHighlight={handleAddHighlight}
                         onSaveQuoteToNote={handleSaveQuoteToNote}
                         onUpdateProgress={handleUpdateBookProgress}
+                        isWhispersyncActive={isWhispersyncActive}
+                        onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
+                        whispersyncTime={audioPlayback.currentTime}
                       />
                     ) : selectedBook.format === 'audio' ? (
                       <AudioBookPlayer
                         book={selectedBook}
                         transcript={transcripts[selectedBook.id] || null}
                         onExtractQuoteToNote={handleSaveQuoteToNote}
+                        onAppendTranscriptCue={handleAppendTranscriptCue}
                         onUpdateProgress={(time, dur) => {
                           setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
                           handleUpdateBookProgress(time / (dur || 1), time);
@@ -908,6 +1052,7 @@ export default function Home() {
                     book={selectedBook}
                     transcript={transcripts[selectedBook.id] || null}
                     onExtractQuoteToNote={handleSaveQuoteToNote}
+                    onAppendTranscriptCue={handleAppendTranscriptCue}
                     onUpdateProgress={(time, dur) => {
                       setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
                       handleUpdateBookProgress(time / (dur || 1), time);
@@ -956,6 +1101,28 @@ export default function Home() {
                     setHabitLogs(logs);
                   }}
                   onGenerateDailyNote={handleGenerateDailyReadingNote}
+                  onOpenStreakCard={() => setIsStreakModalOpen(true)}
+                />
+              </div>
+            )}
+
+            {/* 8. SPACED REPETITION FLASHCARDS (SM-2) */}
+            {activeView === 'flashcards' && (
+              <div className="h-full overflow-y-auto">
+                <FlashcardDeck
+                  cards={cards}
+                  onReviewCard={handleReviewCard}
+                  onCreateSampleCards={handleCreateSampleCards}
+                />
+              </div>
+            )}
+
+            {/* 9. HEADWAY DAILY INSPIRATIONS & WISDOM */}
+            {activeView === 'inspirations' && (
+              <div className="h-full overflow-y-auto">
+                <DailyInspirations
+                  onAddCardToDeck={handleAddInspirationToDeck}
+                  onSaveQuoteToNote={(quote, source) => handleSaveQuoteToNote(quote, source)}
                 />
               </div>
             )}
@@ -1063,6 +1230,14 @@ export default function Home() {
         onClose={() => setIsTourOpen(false)}
         onLoadDemoData={handleLoadDemoData}
         onOpenImportModal={() => setIsImportModalOpen(true)}
+      />
+
+      {/* Streak Infographic Card Modal */}
+      <StreakInfographicCard
+        stats={habitStats}
+        goal={habitGoal}
+        isOpen={isStreakModalOpen}
+        onClose={() => setIsStreakModalOpen(false)}
       />
     </div>
   );

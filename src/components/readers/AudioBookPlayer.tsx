@@ -16,7 +16,9 @@ import {
   Highlighter,
   ChevronRight,
   List,
-  Sparkles
+  Sparkles,
+  Mic,
+  MicOff
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
@@ -27,13 +29,15 @@ interface AudioBookPlayerProps {
   transcript: AudiobookTranscript | null;
   onExtractQuoteToNote: (quote: string, timestamp: number) => void;
   onUpdateProgress: (time: number, duration: number) => void;
+  onAppendTranscriptCue?: (cue: TranscriptCue) => void;
 }
 
 export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   book,
   transcript,
   onExtractQuoteToNote,
-  onUpdateProgress
+  onUpdateProgress,
+  onAppendTranscriptCue
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(book.currentAudioTime || 0);
@@ -44,11 +48,14 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   const [activeCueId, setActiveCueId] = useState<string | null>(null);
   const [selectedQuote, setSelectedQuote] = useState<{ text: string; time: number } | null>(null);
   const [isTtsActive, setIsTtsActive] = useState(false);
+  const [isLiveTranscribing, setIsLiveTranscribing] = useState(false);
   const [copiedSuccess, setCopiedSuccess] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
   const sleepTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const recognitionRef = useRef<any>(null);
+  const isLiveTranscribingRef = useRef(false);
 
   // Initialize simulated audio or real audio
   useEffect(() => {
@@ -144,6 +151,90 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
     }
   };
 
+  // Web Speech API: in-browser live speech recognition
+  const handleToggleLiveTranscribe = () => {
+    const SpeechRecognition = typeof window !== 'undefined' && 
+      ((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+
+    if (!SpeechRecognition) {
+      alert("Web Speech Recognition is not supported in this browser engine. Please test in Google Chrome, Chromium, or Safari.");
+      return;
+    }
+
+    if (isLiveTranscribing) {
+      isLiveTranscribingRef.current = false;
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch (e) {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+      setIsLiveTranscribing(false);
+    } else {
+      try {
+        const recognition = new SpeechRecognition();
+        recognition.continuous = true;
+        recognition.interimResults = false;
+        recognition.lang = 'en-US';
+
+        recognition.onresult = (event: any) => {
+          const lastIdx = event.results.length - 1;
+          const result = event.results[lastIdx];
+          if (result && result.isFinal) {
+            const transcriptText = result[0]?.transcript?.trim();
+            if (transcriptText) {
+              const startT = Math.max(0, Math.floor(currentTime - 2));
+              const endT = Math.ceil(currentTime + 2);
+              const newCue: TranscriptCue = {
+                id: `cue-${Date.now()}`,
+                startTime: startT,
+                endTime: endT,
+                text: transcriptText,
+              };
+              if (onAppendTranscriptCue) {
+                onAppendTranscriptCue(newCue);
+              }
+            }
+          }
+        };
+
+        recognition.onend = () => {
+          if (isLiveTranscribingRef.current) {
+            try {
+              recognition.start();
+            } catch (err) {
+              console.warn("Speech recognition restart notice:", err);
+            }
+          }
+        };
+
+        recognition.onerror = (e: any) => {
+          console.warn("Speech recognition error:", e);
+        };
+
+        recognition.start();
+        recognitionRef.current = recognition;
+        isLiveTranscribingRef.current = true;
+        setIsLiveTranscribing(true);
+      } catch (err) {
+        console.error("Failed to start speech recognition:", err);
+      }
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      isLiveTranscribingRef.current = false;
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch (e) {}
+      }
+    };
+  }, []);
+
   return (
     <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] select-none">
       {/* Top Header */}
@@ -163,19 +254,36 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
           <p className="text-xs text-[var(--text-muted)]">{book.author}</p>
         </div>
 
-        {/* TTS Toggle */}
-        <button
-          onClick={handleToggleTts}
-          title="Toggle browser Speech Synthesis voice reading"
-          className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border transition-colors ${
-            isTtsActive
-              ? 'bg-amber-600 text-white border-amber-500'
-              : 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
-          }`}
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>{isTtsActive ? "Speaking (TTS)" : "Read with TTS"}</span>
-        </button>
+        {/* Action Controls: TTS and Live Speech Recognition */}
+        <div className="flex items-center gap-2">
+          {/* Live Speech Recognition Auto-Transcribe */}
+          <button
+            onClick={handleToggleLiveTranscribe}
+            title="Toggle Web Speech live auto-transcription engine"
+            className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border transition-all ${
+              isLiveTranscribing
+                ? 'bg-rose-600 text-white border-rose-400 animate-pulse shadow-lg shadow-rose-950/50'
+                : 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
+            }`}
+          >
+            {isLiveTranscribing ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+            <span>{isLiveTranscribing ? "Transcribing (Live)" : "Live Transcribe"}</span>
+          </button>
+
+          {/* TTS Toggle */}
+          <button
+            onClick={handleToggleTts}
+            title="Toggle browser Speech Synthesis voice reading"
+            className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border transition-colors ${
+              isTtsActive
+                ? 'bg-amber-600 text-white border-amber-500'
+                : 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{isTtsActive ? "Speaking (TTS)" : "Read with TTS"}</span>
+          </button>
+        </div>
       </div>
 
       {/* Main Content: Split between Waves/Chapters and Interactive Synced Transcript */}
@@ -363,8 +471,19 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
                 <FileText className="w-10 h-10 text-[var(--text-faint)] mb-2" />
                 <p className="font-sans font-medium">No transcript available for this audio file.</p>
                 <p className="font-sans text-xs text-[var(--text-faint)] mt-1 max-w-sm">
-                  You can import a .VTT, .SRT, or .LRC sidecar transcript file via the Import dialog.
+                  Import a .VTT, .SRT, or .LRC sidecar transcript file, or start real-time speech-to-text recognition directly from the player!
                 </p>
+                <button
+                  onClick={handleToggleLiveTranscribe}
+                  className={`mt-4 px-4 py-2 rounded-lg text-xs font-sans font-medium flex items-center gap-2 border transition-all ${
+                    isLiveTranscribing
+                      ? 'bg-rose-600 text-white border-rose-400 animate-pulse'
+                      : 'bg-purple-600 hover:bg-purple-500 text-white border-purple-400 shadow-md'
+                  }`}
+                >
+                  <Mic className="w-4 h-4" />
+                  <span>{isLiveTranscribing ? "Listening & Transcribing Live..." : "Start Live In-Browser Transcription"}</span>
+                </button>
               </div>
             ) : (
               transcript.cues.map((cue) => {

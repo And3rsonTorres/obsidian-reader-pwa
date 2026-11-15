@@ -11,7 +11,8 @@ import {
   List, 
   Check, 
   Copy,
-  Sparkles
+  Sparkles,
+  Headphones
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { ParsedEpub, EpubChapter } from '@/lib/parsers/epubParser';
@@ -23,6 +24,9 @@ interface EpubReaderProps {
   onAddHighlight: (highlight: Omit<BookHighlight, 'id' | 'createdAt'>) => void;
   onSaveQuoteToNote: (quote: string, chapterTitle: string) => void;
   onUpdateProgress: (progress: number) => void;
+  isWhispersyncActive?: boolean;
+  onToggleWhispersync?: () => void;
+  whispersyncTime?: number;
 }
 
 export const EpubReader: React.FC<EpubReaderProps> = ({
@@ -31,7 +35,10 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   highlights,
   onAddHighlight,
   onSaveQuoteToNote,
-  onUpdateProgress
+  onUpdateProgress,
+  isWhispersyncActive,
+  onToggleWhispersync,
+  whispersyncTime
 }) => {
   const [currentChapterIndex, setCurrentChapterIndex] = useState(0);
   const [fontSize, setFontSize] = useState(18);
@@ -145,6 +152,22 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
 
         {/* Right tools */}
         <div className="flex items-center gap-2">
+          {/* Whispersync Dual-Track Toggle */}
+          {onToggleWhispersync && (
+            <button
+              onClick={onToggleWhispersync}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                isWhispersyncActive
+                  ? 'bg-purple-950/60 text-purple-300 border-purple-500/50 shadow-sm animate-pulse-subtle'
+                  : 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
+              }`}
+              title="Toggle Whispersync: synchronized audio narration and text tracking"
+            >
+              <Headphones className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden sm:inline">Whispersync</span>
+            </button>
+          )}
+
           {/* Typography Settings Menu */}
           <button
             onClick={() => setShowTypographySettings(!showTypographySettings)}

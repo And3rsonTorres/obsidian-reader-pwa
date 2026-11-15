@@ -13,7 +13,9 @@ import {
   FolderPlus,
   Download,
   Sparkles,
-  Flame
+  Flame,
+  Brain,
+  Lightbulb
 } from 'lucide-react';
 import { ActiveView } from '@/types/workspace';
 
@@ -172,6 +174,34 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
           }`}
         >
           <Flame className="w-4 h-4" />
+        </button>
+
+        {/* Spaced Repetition Flashcards */}
+        <button
+          id="tour-ribbon-flashcards"
+          onClick={() => setActiveView('flashcards')}
+          title="Spaced Repetition Flashcards (SM-2)"
+          className={`p-2.5 rounded-md transition-colors ${
+            activeView === 'flashcards'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-[var(--text-muted)] hover:text-indigo-400 hover:bg-[var(--bg-tertiary)]'
+          }`}
+        >
+          <Brain className="w-4 h-4" />
+        </button>
+
+        {/* Daily Inspirations & Wisdom */}
+        <button
+          id="tour-ribbon-inspirations"
+          onClick={() => setActiveView('inspirations')}
+          title="Headway Daily Book Wisdom & Micro-Actions"
+          className={`p-2.5 rounded-md transition-colors ${
+            activeView === 'inspirations'
+              ? 'bg-amber-500 text-white shadow-sm'
+              : 'text-[var(--text-muted)] hover:text-amber-300 hover:bg-[var(--bg-tertiary)]'
+          }`}
+        >
+          <Lightbulb className="w-4 h-4" />
         </button>
 
         <div className="w-6 h-px bg-[var(--border-subtle)] my-1" />
