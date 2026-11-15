@@ -12,7 +12,8 @@ import {
   Settings, 
   FolderPlus,
   Download,
-  Sparkles
+  Sparkles,
+  Flame
 } from 'lucide-react';
 import { ActiveView } from '@/types/workspace';
 
@@ -157,6 +158,20 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
           }`}
         >
           <Headphones className="w-4 h-4" />
+        </button>
+
+        {/* Habit Meter & Streaks */}
+        <button
+          id="tour-ribbon-habits"
+          onClick={() => setActiveView('habits')}
+          title="Reading Habit Meter & Streaks"
+          className={`p-2.5 rounded-md transition-colors ${
+            activeView === 'habits'
+              ? 'bg-amber-600 text-white shadow-sm'
+              : 'text-[var(--text-muted)] hover:text-amber-400 hover:bg-[var(--bg-tertiary)]'
+          }`}
+        >
+          <Flame className="w-4 h-4" />
         </button>
 
         <div className="w-6 h-px bg-[var(--border-subtle)] my-1" />

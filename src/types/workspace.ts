@@ -4,7 +4,8 @@ export type ActiveView =
   | 'note-editor' 
   | 'split-reader-note' 
   | 'graph' 
-  | 'audio-transcripts';
+  | 'audio-transcripts'
+  | 'habits';
 
 export type SidebarTab = 'books' | 'explorer' | 'search' | 'bookmarks' | 'tags' | 'outline';
 
@@ -23,4 +24,9 @@ export interface WorkspaceSettings {
     linkDistance: number;
     gravity: number;
   };
+  // Turso Edge Database & Client-Side Encryption
+  tursoUrl?: string;
+  tursoAuthToken?: string;
+  encryptionPassphrase?: string;
+  lastTursoSync?: number;
 }

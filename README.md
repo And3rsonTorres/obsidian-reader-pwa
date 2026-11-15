@@ -1,12 +1,25 @@
 # Obsidian Reader PWA ◈
 
-An advanced, local-first Progressive Web App (PWA) reader for **EPUB, PDF, Audiobooks with synchronized transcripts, Comics (CBZ/CBR), and Markdown**, featuring an authentic **Obsidian-like dark workspace**, split-pane layout, bi-directional `[[wikilinks]]`, and an interactive **2D Force-Directed Knowledge Graph**.
+An advanced, local-first Progressive Web App (PWA) reader for **EPUB, PDF, Audiobooks with synchronized transcripts, Comics (CBZ/CBR), and Markdown**, featuring an authentic **Obsidian-like dark workspace**, split-pane layout, bi-directional `[[wikilinks]]`, an interactive **2D Force-Directed Knowledge Graph**, and **Turso Edge Database synchronization with Zero-Knowledge Client-Side Encryption (AES-GCM-256)**.
 
 ---
 
 ## ✨ Key Features
 
-### 📖 1. Comprehensive Multi-Format Readers
+### 🔒 1. Turso Edge Database & Zero-Knowledge Encryption
+- **Turso (LibSQL) Cloud Sync:** Edge-distributed SQLite synchronization over HTTP/WebSockets via `@libsql/client/web`.
+- **Client-Side AES-256-GCM Encryption:** All notes, book records, highlights, and habit logs are encrypted in the browser using Web Crypto (`AES-256-GCM` + `PBKDF2` with 100,000 iterations).
+- **Zero-Knowledge Architecture:** The remote Turso database stores only encrypted ciphertext, IVs, and salts. Only the client with the master passphrase can decrypt the data.
+- **Bi-Directional Push & Pull:** One-click "Encrypt & Push to Turso" and "Pull & Decrypt from Turso" with real-time status badges in the Obsidian status bar.
+
+### 🔥 2. Reading Habit Meter & Streak Tracker
+- **Daily Target Milestone:** Configurable reading goals (e.g. 20 min/day or 15 pages/day) with an animated circular progress ring.
+- **Streak & Volume Counters:** Real-time current streak (days in a row), all-time longest streak, and total hours read.
+- **Obsidian 30-Day Heatmap:** Visual activity calendar grid showing reading density and goal milestones.
+- **Deep Reading Sprint Timer:** Built-in focus timer (Pomodoro / reading sprint) that automatically logs session minutes to your daily habit record.
+- **One-Click Daily Note Export:** Automatically generates an Obsidian daily note (`Daily Reading Log - YYYY-MM-DD.md`) containing reading summaries, streak achievements, and quotes!
+
+### 📖 3. Comprehensive Multi-Format Readers
 - **EPUB Engine:** Reflowable chapters with customizable typography (Serif, Sans, Monospace), font sizing, line height, margins, chapter table of contents, and dark mode reading.
 - **PDF Engine:** Vector canvas rendering, text selection, zoom controls (50%–200%), page thumbnail navigation, and highlight overlays.
 - **Audiobook & Synced Transcripts:**
@@ -19,7 +32,7 @@ An advanced, local-first Progressive Web App (PWA) reader for **EPUB, PDF, Audio
 - **Comics & Manga (CBZ/CBR):** ZIP image sequence extraction with natural page sorting, single-page and double-page spread modes, and keyboard navigation.
 - **Markdown & Text:** Instant rendering of `.md`, `.txt`, and `.fb2` files with task lists, callouts, and math.
 
-### 🧠 2. Obsidian PKM & Knowledge Graph
+### 🧠 4. Obsidian PKM & Knowledge Graph
 - **Dockable Split Workspace:** Read on the left pane while capturing literature notes in the right markdown editor side-by-side (`Ctrl+3`).
 - **Bi-Directional Linking:** Full support for `[[wikilinks]]` with live autocomplete.
 - **Obsidian Callouts & Tags:** Support for `> [!NOTE]`, `> [!QUOTE]`, `> [!TIP]`, and `#tags`.
@@ -27,9 +40,9 @@ An advanced, local-first Progressive Web App (PWA) reader for **EPUB, PDF, Audio
   - Visualizes connections between Books (sky blue), Notes (purple), Tags (emerald), and Quotes.
   - Physics simulation with repulsion, spring tension, and gravity.
   - Node dragging, zoom, pan, hover neighbor highlights, and direct click-to-open.
-- **Command Palette (`Ctrl+P` / `Ctrl+K`):** Fast keyboard switcher for commands, books, and notes.
+- **Command Palette (`Ctrl+P` / `Ctrl+K`):** Fast keyboard switcher for commands, books, notes, and the habit meter.
 
-### 💾 3. Hybrid Local-First & PWA Architecture
+### 💾 5. Hybrid Local-First & PWA Architecture
 - **File System Access API (Desktop):** Link a real directory or existing Obsidian vault on your computer to read and save `.md` notes straight to your disk.
 - **IndexedDB & OPFS Fallback:** Seamless offline persistence on mobile devices with zero file permission prompts.
 - **100% Offline PWA:** Service Worker caching and Web App Manifest conforming to the modern Web Install API (`navigator.install()` with `beforeinstallprompt` fallback).

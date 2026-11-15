@@ -19,7 +19,9 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
-  FolderOpen
+  FolderOpen,
+  Flame,
+  Database
 } from 'lucide-react';
 
 // Types
@@ -27,8 +29,9 @@ import { Book, BookHighlight } from '@/types/book';
 import { VaultNote, GraphNode } from '@/types/vault';
 import { AudiobookTranscript } from '@/types/transcript';
 import { ActiveView, SidebarTab, WorkspaceSettings } from '@/types/workspace';
+import { HabitGoal, HabitStats, HabitDayLog } from '@/types/habit';
 
-// Storage & Data
+// Storage, Crypto & Turso Database
 import { 
   getBooks, 
   saveBook, 
@@ -49,6 +52,25 @@ import { pickVaultDirectory, readMarkdownFilesFromDir, writeMarkdownFileToDir } 
 import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT } from '@/lib/demoData';
 import { buildGraphData } from '@/lib/graph/graphBuilder';
 import { parseEpub } from '@/lib/parsers/epubParser';
+import { 
+  getHabitLogs, 
+  getHabitGoal, 
+  saveHabitGoal, 
+  logReadingSession, 
+  computeHabitStats, 
+  generateDailyReadingMarkdownNote,
+  defaultGoal 
+} from '@/lib/habits/habitTracker';
+import { 
+  getTursoClient, 
+  initTursoSchema, 
+  syncNotesToTurso, 
+  fetchNotesFromTurso, 
+  syncBooksToTurso, 
+  fetchBooksFromTurso, 
+  syncHabitsToTurso, 
+  fetchHabitsFromTurso 
+} from '@/lib/turso/tursoClient';
 
 // Components
 import { RibbonBar } from '@/components/layout/RibbonBar';
@@ -58,13 +80,14 @@ import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { GuidedTour } from '@/components/layout/GuidedTour';
 
-// Readers & Editors
+// Readers, Editors & Habit Meter
 import { EpubReader } from '@/components/readers/EpubReader';
 import { PdfReader } from '@/components/readers/PdfReader';
 import { AudioBookPlayer } from '@/components/readers/AudioBookPlayer';
 import { ComicReader } from '@/components/readers/ComicReader';
 import { MarkdownEditor } from '@/components/notes/MarkdownEditor';
 import { KnowledgeGraphView } from '@/components/notes/KnowledgeGraphView';
+import { HabitMeter } from '@/components/habits/HabitMeter';
 
 // Modals
 import { ImportModal } from '@/components/modals/ImportModal';
@@ -77,7 +100,10 @@ export default function Home() {
   const [highlights, setHighlights] = useState<BookHighlight[]>([]);
   const [transcripts, setTranscripts] = useState<Record<string, AudiobookTranscript>>({});
   const [settings, setSettings] = useState<WorkspaceSettings>(defaultSettings);
+  const [habitLogs, setHabitLogs] = useState<Record<string, HabitDayLog>>({});
+  const [habitGoal, setHabitGoal] = useState<HabitGoal>(defaultGoal);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [isTursoConnected, setIsTursoConnected] = useState(false);
 
   // Active Selections
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
@@ -117,14 +143,20 @@ export default function Home() {
       const storedSettings = await getSettings();
       setSettings(storedSettings);
       document.documentElement.setAttribute('data-theme', storedSettings.theme);
+      if (storedSettings.tursoUrl && storedSettings.tursoAuthToken && storedSettings.encryptionPassphrase) {
+        setIsTursoConnected(true);
+      }
 
       const storedBooks = await getBooks();
       const storedNotes = await getNotes();
+      const storedHabits = await getHabitLogs();
+      const storedGoal = await getHabitGoal();
 
       setBooks(storedBooks);
       setNotes(storedNotes);
+      setHabitLogs(storedHabits);
+      setHabitGoal(storedGoal);
 
-      // If user has books, select the first one; if notes exist, select the first
       if (storedBooks.length > 0) {
         setSelectedBook(storedBooks[0]);
         const bookHighlights = await getHighlights(storedBooks[0].id);
@@ -139,6 +171,24 @@ export default function Home() {
     init();
   }, []);
 
+  // Compute Habit Stats on client mount
+  const [habitStats, setHabitStats] = useState<HabitStats>(() => ({
+    currentStreak: 0,
+    longestStreak: 0,
+    totalMinutesAllTime: 0,
+    totalDaysRead: 0,
+    todayMinutes: 0,
+    todayPages: 0,
+    todayCompleted: false,
+    history: {}
+  }));
+
+  useEffect(() => {
+    if (isLoaded) {
+      setHabitStats(computeHabitStats(habitLogs, habitGoal));
+    }
+  }, [habitLogs, habitGoal, isLoaded]);
+
   // Update highlights whenever selectedBook changes
   useEffect(() => {
     if (selectedBook) {
@@ -149,7 +199,7 @@ export default function Home() {
     }
   }, [selectedBook]);
 
-  // Load Demo Data (Requested feature: clean slate by default, with easy demo loader!)
+  // Load Demo Data
   const handleLoadDemoData = useCallback(async () => {
     for (const b of DEMO_BOOKS) {
       await saveBook(b);
@@ -158,6 +208,17 @@ export default function Home() {
       await dbSaveNote(n);
     }
     await dbSaveTranscript(DEMO_TRANSCRIPT);
+
+    // Seed habit logs with initial active streak
+    const today = new Date();
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(today);
+      d.setDate(d.getDate() - i);
+      const dateKey = d.toISOString().split('T')[0];
+      await logReadingSession(25, 12, 'Atomic Habits & Feedback Loops');
+    }
+    const updatedHabits = await getHabitLogs();
+    setHabitLogs(updatedHabits);
 
     setBooks(DEMO_BOOKS);
     setNotes(DEMO_NOTES);
@@ -173,6 +234,7 @@ export default function Home() {
     setBooks([]);
     setNotes([]);
     setHighlights([]);
+    setHabitLogs({});
     setSelectedBook(null);
     setSelectedNote(null);
     setActiveView('library');
@@ -323,7 +385,7 @@ export default function Home() {
     setIsRightSidebarOpen(true);
   }, [selectedBook, selectedNote, handleSaveNote]);
 
-  // Update Book Progress
+  // Update Book Progress & Habit minutes
   const handleUpdateBookProgress = useCallback(async (progress: number, pageOrTime?: number) => {
     if (!selectedBook) return;
     const updated: Book = {
@@ -335,6 +397,11 @@ export default function Home() {
     };
     await saveBook(updated);
     setBooks(prev => prev.map(b => b.id === updated.id ? updated : b));
+
+    // Log progress towards habit meter
+    await logReadingSession(1, 1, selectedBook.title);
+    const logs = await getHabitLogs();
+    setHabitLogs(logs);
   }, [selectedBook]);
 
   // Export Vault to ZIP
@@ -352,7 +419,77 @@ export default function Home() {
     URL.revokeObjectURL(url);
   }, [notes]);
 
-  // Keyboard Shortcuts (Ctrl+P, Ctrl+G, Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+N)
+  // Generate Daily Reading Note from Habit Meter
+  const handleGenerateDailyReadingNote = useCallback(async () => {
+    const markdownContent = generateDailyReadingMarkdownNote(habitStats, habitGoal);
+    const todayKey = new Date().toISOString().split('T')[0];
+    const dailyNote: VaultNote = {
+      id: `Daily Reading Log - ${todayKey}.md`,
+      title: `Daily Reading Log - ${todayKey}`,
+      path: `Daily Reading Log - ${todayKey}.md`,
+      content: markdownContent,
+      tags: ['reading-log', 'habits', 'daily-notes'],
+      links: ['Knowledge Graph', 'Habit Meter'],
+      backlinks: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+    await handleSaveNote(dailyNote);
+    setSelectedNote(dailyNote);
+    setActiveView('note-editor');
+  }, [habitStats, habitGoal, handleSaveNote]);
+
+  // Turso Encrypted Push Sync
+  const handleSyncTurso = useCallback(async (url: string, token: string, passphrase: string) => {
+    try {
+      const client = getTursoClient(url, token);
+      await initTursoSchema(client);
+      const noteCount = await syncNotesToTurso(client, notes, passphrase);
+      const bookCount = await syncBooksToTurso(client, books, passphrase);
+      const habitCount = await syncHabitsToTurso(client, Object.values(habitLogs), passphrase);
+
+      setIsTursoConnected(true);
+      return {
+        success: true,
+        message: `Successfully encrypted and pushed ${noteCount} notes, ${bookCount} books, and ${habitCount} habit logs to Turso!`
+      };
+    } catch (err: any) {
+      console.error('Turso sync error:', err);
+      return { success: false, message: `Turso sync error: ${err.message || 'Check database URL and token'}` };
+    }
+  }, [notes, books, habitLogs]);
+
+  // Turso Encrypted Pull Sync
+  const handlePullTurso = useCallback(async (url: string, token: string, passphrase: string) => {
+    try {
+      const client = getTursoClient(url, token);
+      await initTursoSchema(client);
+      const pulledNotes = await fetchNotesFromTurso(client, passphrase);
+      const pulledBooks = await fetchBooksFromTurso(client, passphrase);
+      const pulledHabits = await fetchHabitsFromTurso(client, passphrase);
+
+      for (const n of pulledNotes) await dbSaveNote(n);
+      for (const b of pulledBooks) await saveBook(b);
+
+      setNotes(pulledNotes);
+      setBooks(pulledBooks);
+
+      const habitMap: Record<string, HabitDayLog> = {};
+      for (const h of pulledHabits) habitMap[h.date] = h;
+      setHabitLogs(habitMap);
+
+      setIsTursoConnected(true);
+      return {
+        success: true,
+        message: `Decrypted ${pulledNotes.length} notes, ${pulledBooks.length} books, and ${pulledHabits.length} habit logs from Turso.`
+      };
+    } catch (err: any) {
+      console.error('Turso pull error:', err);
+      return { success: false, message: `Turso pull error: ${err.message || 'Incorrect passphrase or database credentials'}` };
+    }
+  }, []);
+
+  // Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
@@ -454,11 +591,11 @@ export default function Home() {
                 {activeView === 'split-reader-note' && 'Split View: Reader & Literature Notes'}
                 {activeView === 'graph' && 'Obsidian Knowledge Graph'}
                 {activeView === 'audio-transcripts' && (selectedBook?.title || 'Audiobook Transcripts')}
+                {activeView === 'habits' && 'Reading Habit Meter & Streaks'}
               </div>
             </div>
 
             <div className="flex items-center gap-2">
-              {/* Quick Split View Toggle */}
               <button
                 onClick={() => setActiveView(activeView === 'split-reader-note' ? 'reader' : 'split-reader-note')}
                 className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] transition-colors ${
@@ -492,7 +629,6 @@ export default function Home() {
             {activeView === 'library' && (
               <div className="h-full overflow-y-auto p-8">
                 {books.length === 0 && notes.length === 0 ? (
-                  /* Clean slate welcome hero card */
                   <div className="max-w-2xl mx-auto py-12 text-center space-y-6">
                     <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-900 mx-auto flex items-center justify-center shadow-xl shadow-purple-950/50">
                       <span className="text-white text-2xl font-bold">◈</span>
@@ -503,7 +639,7 @@ export default function Home() {
                         Obsidian Reader PWA
                       </h1>
                       <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto mt-2 leading-relaxed">
-                        A local-first multi-format reading system with synchronized audio transcripts, linked Markdown vault notes, and interactive Knowledge Graph.
+                        A local-first multi-format reading system with Turso zero-knowledge encryption, habit streaks, synced transcripts, and interactive Knowledge Graph.
                       </p>
                     </div>
 
@@ -514,7 +650,7 @@ export default function Home() {
                       >
                         <Sparkles className="w-5 h-5 text-purple-400 mb-2 group-hover:scale-110 transition-transform" />
                         <div className="font-semibold text-xs text-white">Load Interactive Examples</div>
-                        <div className="text-[11px] text-[var(--text-faint)] mt-1">EPUB, PDF, Audiobook + Transcripts, Manga & Graph</div>
+                        <div className="text-[11px] text-[var(--text-faint)] mt-1">EPUB, PDF, Audiobook + Transcripts, Habit Meter & Graph</div>
                       </button>
 
                       <button
@@ -526,37 +662,26 @@ export default function Home() {
                         <div className="text-[11px] text-[var(--text-faint)] mt-1">Add .epub, .pdf, .mp3, .cbz, or local folder</div>
                       </button>
                     </div>
-
-                    <div className="pt-4 flex items-center justify-center gap-4 text-xs text-[var(--text-faint)]">
-                      <button 
-                        onClick={() => setIsTourOpen(true)}
-                        className="flex items-center gap-1.5 hover:text-[var(--text-normal)] underline underline-offset-4"
-                      >
-                        <HelpCircle className="w-3.5 h-3.5 text-yellow-400" />
-                        <span>Take Guided Tour</span>
-                      </button>
-                      <span>•</span>
-                      <button 
-                        onClick={handleConnectLocalFolder}
-                        className="flex items-center gap-1.5 hover:text-[var(--text-normal)] underline underline-offset-4"
-                      >
-                        <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Link Obsidian Vault</span>
-                      </button>
-                    </div>
                   </div>
                 ) : (
-                  /* Library Grid */
                   <div className="space-y-6 max-w-6xl mx-auto">
                     <div className="flex items-center justify-between pb-4 border-b border-[var(--border-subtle)]">
                       <div>
                         <h1 className="text-xl font-bold text-[var(--text-normal)]">Your Reading Vault</h1>
                         <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                          {books.length} Books & Media • {notes.length} Obsidian Notes
+                          {books.length} Books & Media • {notes.length} Obsidian Notes • 🔥 {habitStats.currentStreak} Day Streak
                         </p>
                       </div>
 
                       <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => setActiveView('habits')}
+                          className="px-3 py-1.5 rounded-lg bg-amber-950/40 border border-amber-800/40 text-amber-300 text-xs font-medium flex items-center gap-1.5 hover:bg-amber-900/40"
+                        >
+                          <Flame className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Habit Meter ({habitStats.todayMinutes}m)</span>
+                        </button>
+
                         <button
                           onClick={() => setIsImportModalOpen(true)}
                           className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white text-xs font-medium flex items-center gap-1.5 shadow-sm"
@@ -660,10 +785,9 @@ export default function Home() {
               </div>
             )}
 
-            {/* 3. SPLIT WORKSPACE VIEW (READER LEFT + OBSIDIAN NOTE RIGHT) */}
+            {/* 3. SPLIT WORKSPACE VIEW */}
             {activeView === 'split-reader-note' && (
               <div className="h-full flex overflow-hidden">
-                {/* Left Pane: Reader */}
                 <div className="w-1/2 h-full border-r border-[var(--border-subtle)]">
                   {selectedBook ? (
                     selectedBook.format === 'epub' ? (
@@ -701,7 +825,6 @@ export default function Home() {
                   )}
                 </div>
 
-                {/* Right Pane: Markdown Note Editor */}
                 <div className="w-1/2 h-full">
                   {selectedNote ? (
                     <MarkdownEditor
@@ -748,7 +871,6 @@ export default function Home() {
                   <div className="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--text-muted)]">
                     <FileText className="w-10 h-10 text-[var(--text-faint)] mb-2" />
                     <p className="font-semibold text-sm">No Note Selected</p>
-                    <p className="text-[var(--text-faint)] mt-1">Select an existing note or create a new one.</p>
                     <button
                       onClick={handleCreateNote}
                       className="mt-4 px-4 py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-medium shadow-sm"
@@ -795,7 +917,6 @@ export default function Home() {
                   <div className="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--text-muted)]">
                     <Headphones className="w-10 h-10 text-amber-400/60 mb-2" />
                     <p className="font-semibold text-sm">Select an Audiobook</p>
-                    <p className="text-[var(--text-faint)] mt-1">Pick an audiobook from your library to view its synced transcripts.</p>
                     {books.some(b => b.format === 'audio') ? (
                       <button
                         onClick={() => {
@@ -816,6 +937,26 @@ export default function Home() {
                     )}
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* 7. READING HABIT METER & STREAK TRACKER */}
+            {activeView === 'habits' && (
+              <div className="h-full overflow-y-auto">
+                <HabitMeter
+                  stats={habitStats}
+                  goal={habitGoal}
+                  onUpdateGoal={async (newGoal) => {
+                    setHabitGoal(newGoal);
+                    await saveHabitGoal(newGoal);
+                  }}
+                  onLogMinutes={async (mins) => {
+                    await logReadingSession(mins, 0, selectedBook?.title);
+                    const logs = await getHabitLogs();
+                    setHabitLogs(logs);
+                  }}
+                  onGenerateDailyNote={handleGenerateDailyReadingNote}
+                />
               </div>
             )}
           </div>
@@ -856,6 +997,7 @@ export default function Home() {
         currentBook={selectedBook}
         currentNote={selectedNote}
         hasFsaConnected={!!dirHandle}
+        hasTursoConnected={isTursoConnected}
         audioState={audioPlayback.book ? {
           isPlaying: audioPlayback.isPlaying,
           currentTime: audioPlayback.currentTime,
@@ -912,6 +1054,8 @@ export default function Home() {
         }}
         onClearAllData={handleClearAll}
         onExportVaultZip={handleExportVaultZip}
+        onSyncTurso={handleSyncTurso}
+        onPullTurso={handlePullTurso}
       />
 
       <GuidedTour

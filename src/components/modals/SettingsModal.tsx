@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { 
   X, 
   Palette, 
@@ -10,7 +10,12 @@ import {
   Check, 
   Moon, 
   Sun,
-  HardDrive
+  HardDrive,
+  Database,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  AlertCircle
 } from 'lucide-react';
 import { WorkspaceSettings } from '@/types/workspace';
 
@@ -21,6 +26,8 @@ interface SettingsModalProps {
   onUpdateSettings: (newSettings: WorkspaceSettings) => void;
   onClearAllData: () => void;
   onExportVaultZip: () => void;
+  onSyncTurso?: (url: string, token: string, passphrase: string) => Promise<{ success: boolean; message: string }>;
+  onPullTurso?: (url: string, token: string, passphrase: string) => Promise<{ success: boolean; message: string }>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -29,8 +36,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onUpdateSettings,
   onClearAllData,
-  onExportVaultZip
+  onExportVaultZip,
+  onSyncTurso,
+  onPullTurso
 }) => {
+  const [tursoUrl, setTursoUrl] = useState(settings.tursoUrl || '');
+  const [tursoToken, setTursoToken] = useState(settings.tursoAuthToken || '');
+  const [passphrase, setPassphrase] = useState(settings.encryptionPassphrase || '');
+  const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error' | 'loading' | null; message: string }>({ type: null, message: '' });
+
   if (!isOpen) return null;
 
   const themes: { id: WorkspaceSettings['theme']; label: string; bg: string; accent: string }[] = [
@@ -47,6 +61,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onUpdateSettings({ ...settings, theme: themeId });
   };
 
+  const handleSaveTursoConfig = () => {
+    onUpdateSettings({
+      ...settings,
+      tursoUrl,
+      tursoAuthToken: tursoToken,
+      encryptionPassphrase: passphrase
+    });
+  };
+
+  const handleTriggerSync = async () => {
+    if (!tursoUrl || !tursoToken || !passphrase) {
+      setSyncStatus({ type: 'error', message: 'Please provide Turso URL, Auth Token, and Encryption Passphrase' });
+      return;
+    }
+    handleSaveTursoConfig();
+    if (onSyncTurso) {
+      setSyncStatus({ type: 'loading', message: 'Encrypting vault & syncing to Turso...' });
+      const res = await onSyncTurso(tursoUrl, tursoToken, passphrase);
+      setSyncStatus({ type: res.success ? 'success' : 'error', message: res.message });
+    }
+  };
+
+  const handleTriggerPull = async () => {
+    if (!tursoUrl || !tursoToken || !passphrase) {
+      setSyncStatus({ type: 'error', message: 'Please provide Turso URL, Auth Token, and Encryption Passphrase' });
+      return;
+    }
+    handleSaveTursoConfig();
+    if (onPullTurso) {
+      setSyncStatus({ type: 'loading', message: 'Pulling from Turso & decrypting client-side...' });
+      const res = await onPullTurso(tursoUrl, tursoToken, passphrase);
+      setSyncStatus({ type: res.success ? 'success' : 'error', message: res.message });
+    }
+  };
+
   return (
     <div 
       className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4"
@@ -56,13 +105,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         role="dialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95"
+        className="w-full max-w-xl bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
           <div className="flex items-center gap-2">
             <Palette className="w-4 h-4 text-purple-400" />
-            <h2 className="text-base font-bold text-[var(--text-normal)]">Preferences & Vault Settings</h2>
+            <h2 className="text-base font-bold text-[var(--text-normal)]">Preferences & Database Settings</h2>
           </div>
           <button
             onClick={onClose}
@@ -106,10 +155,100 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          {/* TURSO EDGE DATABASE & ZERO-KNOWLEDGE ENCRYPTION */}
+          <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Database className="w-4 h-4 text-cyan-400" />
+                <span className="font-bold text-sm text-[var(--text-normal)]">Turso Edge Database & Encryption</span>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950/60 text-cyan-300 border border-cyan-800/40">
+                AES-GCM-256 E2EE
+              </span>
+            </div>
+
+            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+              All books, literature notes, highlights, and habit logs are encrypted client-side using authenticated <strong>AES-256-GCM</strong> with PBKDF2 before syncing to Turso. The remote database stores only zero-knowledge ciphertext.
+            </p>
+
+            <div className="space-y-2 p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)]">
+              <div>
+                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                  Turso Database URL
+                </label>
+                <input
+                  type="text"
+                  value={tursoUrl}
+                  onChange={(e) => setTursoUrl(e.target.value)}
+                  placeholder="libsql://your-database-name.turso.io"
+                  className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                  Turso Auth Token
+                </label>
+                <input
+                  type="password"
+                  value={tursoToken}
+                  onChange={(e) => setTursoToken(e.target.value)}
+                  placeholder="eyJhbGciOi..."
+                  className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1 flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-purple-400" />
+                  <span>Vault Encryption Passphrase</span>
+                </label>
+                <input
+                  type="password"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder="Your secret passphrase (never leaves browser)"
+                  className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+
+              {syncStatus.message && (
+                <div className={`p-2 rounded-lg text-xs flex items-center gap-2 ${
+                  syncStatus.type === 'success' ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/40' :
+                  syncStatus.type === 'error' ? 'bg-rose-950/60 text-rose-300 border border-rose-800/40' :
+                  'bg-purple-950/60 text-purple-300 border border-purple-800/40'
+                }`}>
+                  {syncStatus.type === 'success' && <ShieldCheck className="w-4 h-4 text-emerald-400" />}
+                  {syncStatus.type === 'error' && <AlertCircle className="w-4 h-4 text-rose-400" />}
+                  {syncStatus.type === 'loading' && <RefreshCw className="w-4 h-4 animate-spin text-purple-400" />}
+                  <span>{syncStatus.message}</span>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 pt-2">
+                <button
+                  onClick={handleTriggerSync}
+                  className="flex-1 py-2 px-3 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white font-medium text-xs flex items-center justify-center gap-1.5 shadow-sm"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Encrypt & Push to Turso</span>
+                </button>
+
+                <button
+                  onClick={handleTriggerPull}
+                  className="flex-1 py-2 px-3 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-[var(--text-normal)] font-medium text-xs flex items-center justify-center gap-1.5 border border-[var(--border-subtle)]"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Pull & Decrypt from Turso</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* STORAGE & DATA */}
           <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
             <div className="font-semibold text-xs text-[var(--text-faint)] uppercase tracking-wider">
-              Vault & Storage Management
+              Backup & Reset
             </div>
 
             <div className="flex flex-col gap-2">

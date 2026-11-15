@@ -11,7 +11,8 @@ import {
   Settings, 
   Upload, 
   HelpCircle,
-  HardDrive
+  HardDrive,
+  Flame
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -87,6 +88,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       category: 'Commands',
       icon: <BookOpen className="w-4 h-4 text-emerald-400" />,
       action: () => { setActiveView('library'); onClose(); }
+    },
+    {
+      id: 'cmd-habits',
+      title: 'Open Reading Habit Meter & Heatmap',
+      category: 'Commands',
+      icon: <Flame className="w-4 h-4 text-amber-400" />,
+      action: () => { setActiveView('habits'); onClose(); }
     },
     {
       id: 'cmd-import',

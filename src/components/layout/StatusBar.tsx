@@ -3,13 +3,14 @@
 import React from 'react';
 import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
-import { HardDrive, Wifi, Sparkles, HelpCircle, Headphones, CheckCircle2 } from 'lucide-react';
+import { HardDrive, Wifi, Sparkles, HelpCircle, Headphones, CheckCircle2, Database } from 'lucide-react';
 import { formatTime } from '@/lib/parsers/audioParser';
 
 interface StatusBarProps {
   currentBook: Book | null;
   currentNote: VaultNote | null;
   hasFsaConnected: boolean;
+  hasTursoConnected?: boolean;
   audioState?: {
     isPlaying: boolean;
     currentTime: number;
@@ -24,6 +25,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   currentBook,
   currentNote,
   hasFsaConnected,
+  hasTursoConnected,
   audioState,
   onStartTour,
   onLoadDemoData
@@ -74,6 +76,15 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
       {/* Right items */}
       <div className="flex items-center gap-3">
+        {/* Turso E2EE Database Connection */}
+        <div 
+          className="flex items-center gap-1" 
+          title={hasTursoConnected ? "Turso Edge DB synced with AES-GCM-256 client encryption" : "Turso DB not configured"}
+        >
+          <Database className={`w-3 h-3 ${hasTursoConnected ? 'text-cyan-400' : 'text-[var(--text-faint)]'}`} />
+          <span className="hidden md:inline">{hasTursoConnected ? "Turso E2EE" : "Local"}</span>
+        </div>
+
         {/* Vault Connection */}
         <div className="flex items-center gap-1" title={hasFsaConnected ? "Obsidian Vault synced with local disk" : "IndexedDB browser storage active"}>
           <HardDrive className={`w-3 h-3 ${hasFsaConnected ? 'text-emerald-400' : 'text-[var(--text-faint)]'}`} />
