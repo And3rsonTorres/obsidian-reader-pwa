@@ -1,6 +1,7 @@
 import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { AudiobookTranscript } from '@/types/transcript';
+import { ParsedEpub } from '@/lib/parsers/epubParser';
 
 export const DEMO_TRANSCRIPT: AudiobookTranscript = {
   id: 'transcript-demo-audiobook',
@@ -356,3 +357,54 @@ Active books in Obsidian Reader:
     updatedAt: Date.now() - 7200000
   }
 ];
+
+export function getDemoEpubKafka(): ParsedEpub {
+  return {
+    title: 'The Metamorphosis',
+    author: 'Franz Kafka',
+    coverBlobUrl: 'https://covers.openlibrary.org/b/id/10523364-L.jpg',
+    chapters: [
+      {
+        id: 'ch-1',
+        title: 'I. The Transformation',
+        href: 'chapter1.xhtml',
+        order: 0,
+        htmlContent: `
+          <p>One morning, when Gregor Samsa woke from troubled dreams, he found himself transformed in his bed into a horrible vermin. He lay on his armour-like back, and if he lifted his head a little he could see his brown belly, slightly domed and divided by arches into stiff sections. The bedding was hardly able to cover it and seemed ready to slide off any moment. His many legs, pitifully thin compared with the size of the rest of him, waved about helplessly as he looked.</p>
+          <p>"What's happened to me?" he thought. It wasn't a dream. His room, a proper human room although a little too small, lay peacefully between its four familiar walls. A collection of textile samples lay spread out on the table—Samsa was a travelling salesman—and above it there hung a picture that he had recently cut out of an illustrated magazine and housed in a nice, gilded frame. It showed a lady fitted out with a fur hat and fur boa who sat upright, raising a heavy fur muff that covered the whole of her lower arm towards the viewer.</p>
+          <p>Gregor then turned to look out the window at the dull weather. Drops of rain could be heard hitting the pane, which made him feel quite sad. "How about if I sleep a little bit longer and forget all this nonsense", he thought, but that was something he was unable to do because he was used to sleeping on his right, and in his present state he couldn't get into that position.</p>
+          <p>"Oh, God", he thought, "what a strenuous career it is that I've chosen! Travelling day in and day out. Doing business like this takes much more effort than doing your own business at home, and on top of that there's the curse of travelling, worries about making train connections, bad and irregular food, contact with different people all the time so that you can never get to know anyone or become friendly with them. It can all go to Hell!"</p>
+          <p>He felt a slight itch up on his belly; pushed himself slowly up on his back towards the head of the bed so that he could lift his head better; found where the itch was, and saw that it was covered with lots of little white spots which he didn't know what to make of; and when he tried to feel the place with one of his legs he drew it quickly back because as soon as he touched it he was overcome by a cold chill.</p>
+        `
+      },
+      {
+        id: 'ch-2',
+        title: 'II. Life in the Room',
+        href: 'chapter2.xhtml',
+        order: 1,
+        htmlContent: `
+          <p>It was not until dusk that Gregor awoke out of a deep sleep, more like a swoon than a rest. He was aroused by the sound of stealthy footsteps, and he saw that the gas was burning. The door was opened a little and quickly shut again. Gregor felt curious to see who it could be, but he found he could hardly turn his head to look.</p>
+          <p>By the door there had been placed a bowl of fresh milk in which floated little slivers of white bread. He could almost have laughed with joy, as he had been even hungrier than he was in the morning, and immediately dipped his head into the milk, almost up over his eyes. But he soon drew it back again in disappointment; not only did the pain in his tender left side make it difficult to eat the bread, he could only eat as his whole body joined in; nor did he like the milk at all, even though it had always been his favourite drink and that was surely why his sister had put it there.</p>
+          <p>His sister noticed right away, to her surprise, that the bowl was still full, with only a little milk spilt around it. She picked it up immediately, not with her bare hands but with a rag, and carried it out. Gregor was extremely curious to see what she would bring in its place, and thought of all sorts of possibilities. He never could have guessed what she actually did in her goodness.</p>
+        `
+      },
+      {
+        id: 'ch-3',
+        title: 'III. The Final Departure',
+        href: 'chapter3.xhtml',
+        order: 2,
+        htmlContent: `
+          <p>Gregor's serious injury, from which he suffered for over a month—the apple remained embedded in his flesh as a visible memento, no one daring to remove it—seemed to have reminded even his father that Gregor was a member of the family, despite his present pathetic and disgusting shape, and that he ought not to be treated as an enemy.</p>
+          <p>In the evenings, the living room door was opened wide so that Gregor, lying in the darkness of his room and invisible from the living room, could see the whole family sitting at the table under the lamp, and listen to their conversation with their general permission, as it were, quite differently from before.</p>
+          <p>Gregor's sister now worked as a salesgirl, and in the evenings she studied stenography and French, so that she might perhaps get a better position later on. The father, too, had taken up a post as a bank messenger, and took excessive pride in his uniform with its gold buttons.</p>
+          <p>"My dear parents", said his sister, pounding on the table with her hand by way of emphasis, "things cannot go on like this. Maybe you don't realize it, but I do. I will not utter my brother's name in front of this monster, and will say only this: we must try to get rid of it. We've done everything that's humanly possible to take care of it and be patient; I don't think anyone can blame us in the least."</p>
+        `
+      }
+    ],
+    toc: [
+      { title: 'I. The Transformation', href: 'chapter1.xhtml', chapterIndex: 0 },
+      { title: 'II. Life in the Room', href: 'chapter2.xhtml', chapterIndex: 1 },
+      { title: 'III. The Final Departure', href: 'chapter3.xhtml', chapterIndex: 2 }
+    ]
+  };
+}

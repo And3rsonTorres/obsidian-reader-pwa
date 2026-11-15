@@ -14,10 +14,12 @@ import {
   Sparkles,
   Headphones,
   Maximize2,
-  Minimize2
+  Minimize2,
+  BookOpen
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { ParsedEpub, EpubChapter } from '@/lib/parsers/epubParser';
+import { getDemoEpubKafka } from '@/lib/demoData';
 
 interface EpubReaderProps {
   book: Book;
@@ -52,13 +54,22 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   const [lineHeight, setLineHeight] = useState(1.8);
   const [marginWidth, setMarginWidth] = useState<'narrow' | 'medium' | 'wide'>('medium');
   const [showTypographySettings, setShowTypographySettings] = useState(false);
+  const [showToc, setShowToc] = useState(false);
   const [selectedText, setSelectedText] = useState('');
   const [selectionPosition, setSelectionPosition] = useState<{ x: number; y: number } | null>(null);
 
   const contentRef = useRef<HTMLDivElement>(null);
 
-  const chapters = parsedEpub?.chapters || [];
+  // Fallback to Kafka demo chapters if demo-epub-1 without custom parsedEpub
+  const effectiveEpub: ParsedEpub | null = parsedEpub || (book.id === 'demo-epub-1' ? getDemoEpubKafka() : null);
+  const chapters = effectiveEpub?.chapters || [];
   const currentChapter: EpubChapter | undefined = chapters[currentChapterIndex];
+  const tocItems = effectiveEpub?.toc || [];
+
+  // Reset chapter index when book changes
+  useEffect(() => {
+    setCurrentChapterIndex(0);
+  }, [book.id]);
 
   // Update progress based on chapter
   useEffect(() => {
@@ -147,17 +158,31 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   return (
     <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] select-none relative">
       {/* Top Header / Reading Controls */}
-      <div className="px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
+      <div className="px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs shrink-0">
         <div className="flex items-center gap-2 truncate">
-          <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40">
+          <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40 font-semibold">
             EPUB
           </span>
           <span className="font-semibold text-[var(--text-normal)] truncate">{book.title}</span>
-          <span className="text-[var(--text-faint)] truncate hidden sm:inline">• {currentChapter?.title}</span>
+          <span className="text-[var(--text-faint)] truncate hidden sm:inline">• {currentChapter?.title || 'Chapter'}</span>
         </div>
 
         {/* Right tools */}
         <div className="flex items-center gap-2">
+          {/* Table of Contents Toggle */}
+          <button
+            onClick={() => {
+              setShowToc(!showToc);
+              setShowTypographySettings(false);
+            }}
+            className={`p-1.5 rounded transition-colors ${
+              showToc ? 'bg-[var(--accent)] text-white' : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
+            title="Table of Contents"
+          >
+            <List className="w-4 h-4" />
+          </button>
+
           {/* Whispersync Dual-Track Toggle */}
           {onToggleWhispersync && (
             <button
@@ -176,8 +201,13 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
 
           {/* Typography Settings Menu */}
           <button
-            onClick={() => setShowTypographySettings(!showTypographySettings)}
-            className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
+            onClick={() => {
+              setShowTypographySettings(!showTypographySettings);
+              setShowToc(false);
+            }}
+            className={`p-1.5 rounded transition-colors ${
+              showTypographySettings ? 'bg-[var(--accent)] text-white' : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
             title="Appearance & Typography"
           >
             <Type className="w-4 h-4" />
@@ -205,6 +235,40 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
         </div>
       </div>
 
+      {/* Table of Contents Popover Drawer */}
+      {showToc && (
+        <div className="absolute top-12 right-6 w-80 max-h-96 bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-xl shadow-2xl p-3 z-40 space-y-2 text-xs flex flex-col animate-in fade-in zoom-in-95">
+          <div className="flex items-center justify-between pb-2 border-b border-[var(--border-subtle)]">
+            <span className="font-bold text-[var(--text-normal)]">Table of Contents</span>
+            <span className="text-[10px] text-[var(--text-faint)]">{chapters.length} Chapters</span>
+          </div>
+          <div className="overflow-y-auto space-y-1 flex-1 pr-1">
+            {chapters.length > 0 ? (
+              chapters.map((ch, idx) => (
+                <button
+                  key={ch.id || idx}
+                  onClick={() => {
+                    setCurrentChapterIndex(idx);
+                    setShowToc(false);
+                    contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className={`w-full text-left px-3 py-2 rounded-lg text-xs transition-colors flex items-center justify-between ${
+                    idx === currentChapterIndex 
+                      ? 'bg-[var(--accent)] text-white font-semibold' 
+                      : 'text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
+                  }`}
+                >
+                  <span className="truncate pr-2">{ch.title || `Chapter ${idx + 1}`}</span>
+                  <span className="text-[10px] opacity-70 font-mono">#{idx + 1}</span>
+                </button>
+              ))
+            ) : (
+              <p className="py-4 text-center text-xs text-[var(--text-muted)]">No chapters indexed.</p>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Typography Drawer Dropdown */}
       {showTypographySettings && (
         <div className="absolute top-12 right-6 w-72 bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-xl shadow-xl p-4 z-40 space-y-3 text-xs animate-in fade-in zoom-in-95">
@@ -218,14 +282,14 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
             <div className="flex items-center gap-2">
               <button 
                 onClick={() => setFontSize(prev => Math.max(12, prev - 2))}
-                className="w-6 h-6 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] flex items-center justify-center font-bold"
+                className="w-7 h-7 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] flex items-center justify-center text-xs font-mono"
               >
                 -
               </button>
-              <span className="font-mono w-6 text-center">{fontSize}</span>
+              <span className="font-mono text-xs w-6 text-center">{fontSize}</span>
               <button 
-                onClick={() => setFontSize(prev => Math.min(32, prev + 2))}
-                className="w-6 h-6 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] flex items-center justify-center font-bold"
+                onClick={() => setFontSize(prev => Math.min(28, prev + 2))}
+                className="w-7 h-7 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] flex items-center justify-center text-xs font-mono"
               >
                 +
               </button>
@@ -305,7 +369,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
       <div 
         ref={contentRef}
         onMouseUp={handleMouseUp}
-        className="flex-1 overflow-y-auto px-6 py-12 flex justify-center"
+        className="flex-1 overflow-y-auto px-6 py-12 flex justify-center bg-[var(--surface-pane)]"
       >
         <div 
           className={`w-full ${getContainerMaxWidth()} select-text ${getFontFamilyClass()} transition-all`}
@@ -317,21 +381,22 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
                 {currentChapter.title}
               </h2>
               <div 
-                className="prose-reader text-[var(--text-normal)] space-y-4"
+                className="prose-reader text-[var(--text-normal)] space-y-4 leading-relaxed"
                 dangerouslySetInnerHTML={{ __html: currentChapter.htmlContent }}
               />
             </div>
           ) : (
-            <div className="py-20 text-center text-[var(--text-muted)] font-sans">
-              <p className="text-base font-semibold">No chapter content available.</p>
-              <p className="text-xs text-[var(--text-faint)] mt-1">Import an EPUB file to begin reading.</p>
+            <div className="py-20 text-center text-[var(--text-muted)] font-sans space-y-3">
+              <BookOpen className="w-10 h-10 text-emerald-400 mx-auto opacity-60" />
+              <p className="text-base font-semibold text-[var(--text-normal)]">No chapter content loaded.</p>
+              <p className="text-xs text-[var(--text-faint)]">Please import an EPUB file to begin reading.</p>
             </div>
           )}
         </div>
       </div>
 
       {/* Bottom Chapter Pagination Bar */}
-      <div className="px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
+      <div className="px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs shrink-0">
         <button
           onClick={() => {
             if (currentChapterIndex > 0) {
@@ -340,7 +405,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
             }
           }}
           disabled={currentChapterIndex === 0}
-          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)] transition-colors"
         >
           <ChevronLeft className="w-4 h-4" />
           <span>Previous Chapter</span>
@@ -361,7 +426,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
             }
           }}
           disabled={currentChapterIndex >= chapters.length - 1}
-          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)] transition-colors"
         >
           <span>Next Chapter</span>
           <ChevronRight className="w-4 h-4" />

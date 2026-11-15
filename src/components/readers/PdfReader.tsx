@@ -11,12 +11,15 @@ import {
   Plus, 
   Highlighter, 
   Check, 
-  FileText 
+  FileText,
+  ExternalLink,
+  Download
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 
 interface PdfReaderProps {
   book: Book;
+  pdfBlobUrl?: string | null;
   highlights: BookHighlight[];
   onAddHighlight: (highlight: Omit<BookHighlight, 'id' | 'createdAt'>) => void;
   onSaveQuoteToNote: (quote: string, pageNumber: number) => void;
@@ -27,6 +30,7 @@ interface PdfReaderProps {
 
 export const PdfReader: React.FC<PdfReaderProps> = ({
   book,
+  pdfBlobUrl,
   highlights,
   onAddHighlight,
   onSaveQuoteToNote,
@@ -47,8 +51,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     onUpdateProgress(currentPage / totalPages, currentPage);
   }, [currentPage, totalPages, onUpdateProgress]);
 
-  // Render PDF page on canvas (supports simulated high-definition vector document or pdfjs)
+  // Render PDF page on canvas for demo books when no raw blob is available
   useEffect(() => {
+    if (pdfBlobUrl) return; // Native PDF viewer handles rendering when blobUrl is present
+
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -110,7 +116,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     ctx.fillText(`- ${currentPage} -`, baseWidth / 2, baseHeight - 30);
 
     ctx.restore();
-  }, [currentPage, zoomLevel, book.title, highlights]);
+  }, [currentPage, zoomLevel, book.title, highlights, pdfBlobUrl]);
 
   const handleMouseUp = () => {
     const selection = window.getSelection();
@@ -138,33 +144,63 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   return (
     <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] select-none relative">
       {/* Top Header */}
-      <div className="px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
+      <div className="px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs shrink-0">
         <div className="flex items-center gap-2 truncate">
           <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-rose-950/60 text-rose-400 border border-rose-800/40">
             PDF
           </span>
           <span className="font-semibold text-[var(--text-normal)] truncate">{book.title}</span>
+          {pdfBlobUrl && (
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-800/40 font-semibold hidden sm:inline">
+              NATIVE VIEWER
+            </span>
+          )}
         </div>
 
         {/* Zoom & Page Controls */}
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => setZoomLevel(prev => Math.max(0.6, prev - 0.15))}
-            className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
-            title="Zoom Out"
-          >
-            <ZoomOut className="w-4 h-4" />
-          </button>
-          <span className="font-mono text-[11px] text-[var(--text-faint)] w-12 text-center">
-            {Math.round(zoomLevel * 100)}%
-          </span>
-          <button
-            onClick={() => setZoomLevel(prev => Math.min(2.0, prev + 0.15))}
-            className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
-            title="Zoom In"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
+          {pdfBlobUrl ? (
+            <>
+              <a
+                href={pdfBlobUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white transition-colors"
+                title="Open PDF in new browser tab"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Open New Tab</span>
+              </a>
+              <a
+                href={pdfBlobUrl}
+                download={`${book.title}.pdf`}
+                className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-white transition-colors"
+                title="Download original PDF"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </a>
+            </>
+          ) : (
+            <>
+              <button
+                onClick={() => setZoomLevel(prev => Math.max(0.6, prev - 0.15))}
+                className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
+                title="Zoom Out"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <span className="font-mono text-[11px] text-[var(--text-faint)] w-12 text-center">
+                {Math.round(zoomLevel * 100)}%
+              </span>
+              <button
+                onClick={() => setZoomLevel(prev => Math.min(2.0, prev + 0.15))}
+                className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
+                title="Zoom In"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+            </>
+          )}
 
           {/* Zen Read-Only Mode Toggle */}
           {onToggleImmersiveMode && (
@@ -183,8 +219,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         </div>
       </div>
 
-      {/* Floating Selection Tooltip */}
-      {selectionPosition && selectedText && (
+      {/* Floating Selection Tooltip for Canvas mode */}
+      {!pdfBlobUrl && selectionPosition && selectedText && (
         <div 
           className="fixed transform -translate-x-1/2 -translate-y-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg shadow-xl p-1.5 flex items-center gap-1.5 z-50 animate-in fade-in"
           style={{ left: `${selectionPosition.x}px`, top: `${selectionPosition.y}px` }}
@@ -199,52 +235,83 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         </div>
       )}
 
-      {/* PDF Viewport Scroll Area */}
-      <div 
-        ref={containerRef}
-        onMouseUp={handleMouseUp}
-        className="flex-1 overflow-auto p-8 flex justify-center items-start bg-[var(--bg-primary)]"
-      >
-        <div className="shadow-2xl rounded border border-slate-700/50 bg-white overflow-hidden transition-all">
-          <canvas ref={canvasRef} style={{ width: `${600 * zoomLevel}px`, height: `${840 * zoomLevel}px` }} />
+      {/* PDF Viewport Area */}
+      {pdfBlobUrl ? (
+        <div className="flex-1 w-full h-full bg-zinc-950 overflow-hidden relative">
+          <object
+            data={`${pdfBlobUrl}#view=FitH`}
+            type="application/pdf"
+            className="w-full h-full border-0 block"
+            title={book.title}
+          >
+            <iframe
+              src={`${pdfBlobUrl}#toolbar=1`}
+              className="w-full h-full border-0 block"
+              title={book.title}
+            >
+              <div className="p-8 text-center text-xs text-[var(--text-muted)] space-y-3">
+                <FileText className="w-10 h-10 text-rose-400 mx-auto opacity-70" />
+                <p className="font-semibold text-white">Native PDF viewer is ready</p>
+                <a
+                  href={pdfBlobUrl}
+                  download={`${book.title}.pdf`}
+                  className="inline-block px-4 py-2 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white font-medium shadow-md transition-opacity"
+                >
+                  Download {book.title}.pdf
+                </a>
+              </div>
+            </iframe>
+          </object>
         </div>
-      </div>
-
-      {/* Bottom Page Navigation Bar */}
-      <div className="px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
-        <button
-          onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
-          disabled={currentPage <= 1}
-          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+      ) : (
+        <div 
+          ref={containerRef}
+          onMouseUp={handleMouseUp}
+          className="flex-1 overflow-auto p-8 flex justify-center items-start bg-[var(--bg-primary)]"
         >
-          <ChevronLeft className="w-4 h-4" />
-          <span>Previous Page</span>
-        </button>
-
-        <div className="flex items-center gap-2">
-          <input
-            type="number"
-            min="1"
-            max={totalPages}
-            value={currentPage}
-            onChange={(e) => {
-              const p = parseInt(e.target.value);
-              if (p >= 1 && p <= totalPages) setCurrentPage(p);
-            }}
-            className="w-12 bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] rounded px-1.5 py-0.5 text-center font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
-          />
-          <span className="text-[var(--text-faint)] font-mono">/ {totalPages}</span>
+          <div className="shadow-2xl rounded border border-slate-700/50 bg-white overflow-hidden transition-all">
+            <canvas ref={canvasRef} style={{ width: `${600 * zoomLevel}px`, height: `${840 * zoomLevel}px` }} />
+          </div>
         </div>
+      )}
 
-        <button
-          onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
-          disabled={currentPage >= totalPages}
-          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
-        >
-          <span>Next Page</span>
-          <ChevronRight className="w-4 h-4" />
-        </button>
-      </div>
+      {/* Bottom Page Navigation Bar (Rendered for demo canvas or pagination) */}
+      {!pdfBlobUrl && (
+        <div className="px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs shrink-0">
+          <button
+            onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
+            disabled={currentPage <= 1}
+            className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>Previous Page</span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min="1"
+              max={totalPages}
+              value={currentPage}
+              onChange={(e) => {
+                const p = parseInt(e.target.value);
+                if (p >= 1 && p <= totalPages) setCurrentPage(p);
+              }}
+              className="w-12 bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] rounded px-1.5 py-0.5 text-center font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
+            />
+            <span className="text-[var(--text-faint)] font-mono">/ {totalPages}</span>
+          </div>
+
+          <button
+            onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
+            disabled={currentPage >= totalPages}
+            className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+          >
+            <span>Next Page</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

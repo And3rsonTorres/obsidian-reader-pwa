@@ -26,6 +26,7 @@ import { formatTime } from '@/lib/parsers/audioParser';
 
 interface AudioBookPlayerProps {
   book: Book;
+  audioBlobUrl?: string | null;
   transcript: AudiobookTranscript | null;
   onExtractQuoteToNote: (quote: string, timestamp: number) => void;
   onUpdateProgress: (time: number, duration: number) => void;
@@ -36,6 +37,7 @@ interface AudioBookPlayerProps {
 
 export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   book,
+  audioBlobUrl,
   transcript,
   onExtractQuoteToNote,
   onUpdateProgress,
@@ -61,8 +63,35 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   const recognitionRef = useRef<any>(null);
   const isLiveTranscribingRef = useRef(false);
 
-  // Initialize simulated audio or real audio
+  // Real audio element playback control
   useEffect(() => {
+    if (!audioBlobUrl || !audioRef.current) return;
+    if (isPlaying) {
+      audioRef.current.play().catch(err => {
+        console.warn('Playback interrupted:', err);
+      });
+    } else {
+      audioRef.current.pause();
+    }
+  }, [isPlaying, audioBlobUrl]);
+
+  // Synchronize playback speed
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = playbackSpeed;
+    }
+  }, [playbackSpeed]);
+
+  // Synchronize mute
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.muted = isMuted;
+    }
+  }, [isMuted]);
+
+  // Fallback simulated audio timer when NO real audio blob exists (e.g. demo audiobook)
+  useEffect(() => {
+    if (audioBlobUrl) return; // Real audio utilizes onTimeUpdate
     let interval: NodeJS.Timeout;
     if (isPlaying) {
       interval = setInterval(() => {
@@ -80,12 +109,20 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
       }, 250);
     }
     return () => clearInterval(interval);
-  }, [isPlaying, playbackSpeed, duration]);
+  }, [isPlaying, playbackSpeed, duration, audioBlobUrl, onNextEpisode]);
 
   // Report progress
   useEffect(() => {
     onUpdateProgress(currentTime, duration);
   }, [currentTime, duration, onUpdateProgress]);
+
+  // Seek handler for both real audio and state
+  const handleSeek = (newTime: number) => {
+    setCurrentTime(newTime);
+    if (audioRef.current) {
+      audioRef.current.currentTime = newTime;
+    }
+  };
 
   // Track active transcript cue
   useEffect(() => {
@@ -118,14 +155,14 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
 
   // Jump audio to specific cue
   const handleSeekCue = (cue: TranscriptCue) => {
-    setCurrentTime(cue.startTime);
+    handleSeek(cue.startTime);
     if (!isPlaying) setIsPlaying(true);
   };
 
   // Jump audio to specific word
   const handleSeekWord = (startTime: number, e: React.MouseEvent) => {
     e.stopPropagation();
-    setCurrentTime(startTime);
+    handleSeek(startTime);
     if (!isPlaying) setIsPlaying(true);
   };
 
@@ -244,6 +281,29 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
 
   return (
     <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] select-none">
+      {/* Real HTML5 Audio Element */}
+      {audioBlobUrl && (
+        <audio
+          ref={audioRef}
+          src={audioBlobUrl}
+          preload="auto"
+          onLoadedMetadata={() => {
+            if (audioRef.current && Number.isFinite(audioRef.current.duration) && audioRef.current.duration > 0) {
+              setDuration(audioRef.current.duration);
+            }
+          }}
+          onTimeUpdate={() => {
+            if (audioRef.current) {
+              setCurrentTime(audioRef.current.currentTime);
+            }
+          }}
+          onEnded={() => {
+            setIsPlaying(false);
+            if (onNextEpisode) onNextEpisode();
+          }}
+        />
+      )}
+
       {/* Top Header */}
       <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-secondary)]">
         <div>
@@ -251,6 +311,11 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
             <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-950/60 text-amber-400 border border-amber-800/40 uppercase">
               Audiobook & Transcripts
             </span>
+            {audioBlobUrl && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-800/40 font-semibold">
+                NATIVE AUDIO STREAM
+              </span>
+            )}
             {transcript && (
               <span className="text-[10px] font-mono text-[var(--text-faint)]">
                 {transcript.cues.length} Interactive Cues
@@ -373,7 +438,7 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
                     return (
                       <div
                         key={ch.id}
-                        onClick={() => setCurrentTime(ch.startTime)}
+                        onClick={() => handleSeek(ch.startTime)}
                         className={`px-2.5 py-1.5 rounded cursor-pointer text-xs flex items-center justify-between transition-colors ${
                           isCurrentChapter
                             ? 'bg-[var(--accent)] text-white font-medium'
@@ -399,7 +464,7 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
                 min="0"
                 max={duration}
                 value={currentTime}
-                onChange={(e) => setCurrentTime(Number(e.target.value))}
+                onChange={(e) => handleSeek(Number(e.target.value))}
                 className="w-full h-1.5 bg-[var(--bg-tertiary)] accent-[var(--accent)] rounded-lg cursor-pointer"
               />
               <div className="flex justify-between text-[11px] font-mono text-[var(--text-faint)]">
@@ -411,7 +476,7 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
             {/* Primary Buttons */}
             <div className="flex items-center justify-center gap-4">
               <button
-                onClick={() => setCurrentTime(prev => Math.max(0, prev - 15))}
+                onClick={() => handleSeek(Math.max(0, currentTime - 15))}
                 title="Rewind 15 seconds"
                 className="p-2 text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] rounded-full transition-colors"
               >
@@ -427,7 +492,7 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
               </button>
 
               <button
-                onClick={() => setCurrentTime(prev => Math.min(duration, prev + 15))}
+                onClick={() => handleSeek(Math.min(duration, currentTime + 15))}
                 title="Forward 15 seconds"
                 className="p-2 text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] rounded-full transition-colors"
               >

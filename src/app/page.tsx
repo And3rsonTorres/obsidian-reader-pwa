@@ -45,6 +45,8 @@ import { formatTime } from '@/lib/parsers/audioParser';
 import { 
   getBooks, 
   saveBook, 
+  saveBookContent,
+  getBookContent,
   deleteBook as dbDeleteBook,
   getNotes, 
   saveNote as dbSaveNote, 
@@ -63,9 +65,9 @@ import {
   defaultSettings
 } from '@/lib/storage/idb';
 import { pickVaultDirectory, readMarkdownFilesFromDir, writeMarkdownFileToDir } from '@/lib/storage/fsa';
-import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT } from '@/lib/demoData';
+import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT, getDemoEpubKafka } from '@/lib/demoData';
 import { buildGraphData } from '@/lib/graph/graphBuilder';
-import { parseEpub } from '@/lib/parsers/epubParser';
+import { parseEpub, ParsedEpub } from '@/lib/parsers/epubParser';
 import { connectSeriesEpisodes } from '@/lib/metadata/seriesDetector';
 import { 
   getHabitLogs, 
@@ -171,6 +173,79 @@ export default function Home() {
     duration: 180,
     book: null
   });
+
+  // Real binary book content & loaded reader states
+  const [parsedEpub, setParsedEpub] = useState<ParsedEpub | null>(null);
+  const [bookBlobUrl, setBookBlobUrl] = useState<string | null>(null);
+  const [isLoadingBookContent, setIsLoadingBookContent] = useState(false);
+
+  // Load real binary book buffer from IndexedDB on book selection
+  useEffect(() => {
+    let isMounted = true;
+    let createdUrl: string | null = null;
+
+    async function loadBookPayload() {
+      if (!selectedBook) {
+        setParsedEpub(null);
+        setBookBlobUrl(null);
+        return;
+      }
+
+      setIsLoadingBookContent(true);
+
+      try {
+        const buffer = await getBookContent(selectedBook.id);
+
+        if (selectedBook.format === 'epub') {
+          if (buffer) {
+            const parsed = await parseEpub(buffer);
+            if (isMounted) setParsedEpub(parsed);
+          } else if (selectedBook.id === 'demo-epub-1') {
+            if (isMounted) setParsedEpub(getDemoEpubKafka());
+          } else {
+            if (isMounted) setParsedEpub(null);
+          }
+          if (isMounted) setBookBlobUrl(null);
+        } else if (selectedBook.format === 'pdf') {
+          if (buffer) {
+            const blob = new Blob([buffer], { type: 'application/pdf' });
+            createdUrl = URL.createObjectURL(blob);
+            if (isMounted) setBookBlobUrl(createdUrl);
+          } else {
+            if (isMounted) setBookBlobUrl(null);
+          }
+          if (isMounted) setParsedEpub(null);
+        } else if (selectedBook.format === 'audio') {
+          if (buffer) {
+            const blob = new Blob([buffer], { type: 'audio/mpeg' });
+            createdUrl = URL.createObjectURL(blob);
+            if (isMounted) setBookBlobUrl(createdUrl);
+          } else {
+            if (isMounted) setBookBlobUrl(null);
+          }
+          if (isMounted) setParsedEpub(null);
+        } else {
+          if (isMounted) {
+            setParsedEpub(null);
+            setBookBlobUrl(null);
+          }
+        }
+      } catch (err) {
+        console.error('Failed to load book content from IndexedDB:', err);
+      } finally {
+        if (isMounted) setIsLoadingBookContent(false);
+      }
+    }
+
+    loadBookPayload();
+
+    return () => {
+      isMounted = false;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [selectedBook?.id, selectedBook?.format]);
 
   // Load Initial Data from IndexedDB
   useEffect(() => {
@@ -410,8 +485,12 @@ export default function Home() {
     }
   }, []);
 
-  // Book Selection Handler
+  // Book Selection Handler (Guards against unfinished uploads)
   const handleSelectBook = useCallback((book: Book) => {
+    if (book.isProcessing) {
+      alert(`"${book.title}" is still uploading and processing (${book.uploadProgress || 0}%). Please wait until 100% complete before opening.`);
+      return;
+    }
     setSelectedBook(book);
     if (book.format === 'audio') {
       setActiveView('audio-transcripts');
@@ -1261,9 +1340,28 @@ export default function Home() {
                         .map(book => (
                           <div
                             key={book.id}
-                            onClick={() => handleSelectBook(book)}
-                            className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] hover:shadow-xl transition-all cursor-pointer flex flex-col justify-between group"
+                            onClick={() => !book.isProcessing && handleSelectBook(book)}
+                            className={`p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] transition-all flex flex-col justify-between group relative ${
+                              book.isProcessing 
+                                ? 'cursor-not-allowed opacity-80 border-purple-500/50' 
+                                : 'hover:border-[var(--accent)] hover:shadow-xl cursor-pointer'
+                            }`}
                           >
+                            {book.isProcessing && (
+                              <div className="absolute inset-0 bg-black/80 backdrop-blur-[2px] rounded-xl flex flex-col items-center justify-center p-4 z-20 text-center animate-in fade-in">
+                                <div className="w-8 h-8 rounded-full border-2 border-purple-500 border-t-transparent animate-spin mb-2" />
+                                <span className="font-semibold text-xs text-white">Uploading & Processing</span>
+                                <span className="font-mono text-sm text-purple-300 font-bold mt-0.5">{book.uploadProgress || 0}%</span>
+                                <div className="w-full max-w-[130px] mt-2">
+                                  <progress
+                                    value={book.uploadProgress || 0}
+                                    max={100}
+                                    className="w-full h-1.5 rounded-full overflow-hidden bg-zinc-800 text-purple-500 accent-purple-500"
+                                  />
+                                </div>
+                                <span className="text-[10px] text-amber-300 mt-1 font-mono">Locked until 100%</span>
+                              </div>
+                            )}
                             <div>
                               <div className="flex items-center justify-between mb-2.5">
                                 <div className="flex items-center gap-1.5">
@@ -1415,7 +1513,7 @@ export default function Home() {
                   {selectedBook.format === 'epub' && (
                     <EpubReader
                       book={selectedBook}
-                      parsedEpub={null}
+                      parsedEpub={parsedEpub}
                       highlights={highlights}
                       onAddHighlight={handleAddHighlight}
                       onSaveQuoteToNote={handleSaveQuoteToNote}
@@ -1430,6 +1528,7 @@ export default function Home() {
                   {selectedBook.format === 'pdf' && (
                     <PdfReader
                       book={selectedBook}
+                      pdfBlobUrl={bookBlobUrl}
                       highlights={highlights}
                       onAddHighlight={handleAddHighlight}
                       onSaveQuoteToNote={handleSaveQuoteToNote}
@@ -1450,6 +1549,7 @@ export default function Home() {
                   {selectedBook.format === 'audio' && (
                     <AudioBookPlayer
                       book={selectedBook}
+                      audioBlobUrl={bookBlobUrl}
                       transcript={transcripts[selectedBook.id] || null}
                       onExtractQuoteToNote={handleSaveQuoteToNote}
                       onAppendTranscriptCue={handleAppendTranscriptCue}
@@ -1483,7 +1583,7 @@ export default function Home() {
                     selectedBook.format === 'epub' ? (
                       <EpubReader
                         book={selectedBook}
-                        parsedEpub={null}
+                        parsedEpub={parsedEpub}
                         highlights={highlights}
                         onAddHighlight={handleAddHighlight}
                         onSaveQuoteToNote={handleSaveQuoteToNote}
@@ -1495,6 +1595,7 @@ export default function Home() {
                     ) : selectedBook.format === 'audio' ? (
                       <AudioBookPlayer
                         book={selectedBook}
+                        audioBlobUrl={bookBlobUrl}
                         transcript={transcripts[selectedBook.id] || null}
                         onExtractQuoteToNote={handleSaveQuoteToNote}
                         onAppendTranscriptCue={handleAppendTranscriptCue}
@@ -1518,6 +1619,7 @@ export default function Home() {
                     ) : (
                       <PdfReader
                         book={selectedBook}
+                        pdfBlobUrl={bookBlobUrl}
                         highlights={highlights}
                         onAddHighlight={handleAddHighlight}
                         onSaveQuoteToNote={handleSaveQuoteToNote}
@@ -1774,13 +1876,18 @@ export default function Home() {
       <ImportModal
         isOpen={isImportModalOpen}
         onClose={() => setIsImportModalOpen(false)}
-        onImportBook={async (book) => {
+        onImportBook={async (book, buffer) => {
           await saveBook(book);
+          if (buffer) {
+            await saveBookContent(book.id, buffer);
+          }
           setBooks(prev => {
             const updated = connectSeriesEpisodes([book, ...prev.filter(b => b.id !== book.id)]);
             return updated;
           });
-          handleSelectBook(book);
+          if (!book.isProcessing) {
+            handleSelectBook(book);
+          }
         }}
         onImportNote={async (note) => {
           await dbSaveNote(note);

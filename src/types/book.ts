@@ -64,4 +64,7 @@ export interface Book {
   publisher?: string;
   publishYear?: number;
   isbn?: string;
+  // Upload and processing state
+  uploadProgress?: number; // 0 to 100
+  isProcessing?: boolean;
 }
