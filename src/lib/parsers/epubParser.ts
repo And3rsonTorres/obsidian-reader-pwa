@@ -54,7 +54,7 @@ export async function parseEpub(buffer: ArrayBuffer): Promise<ParsedEpub> {
   const author = opfDoc.querySelector('creator')?.textContent || 'Unknown Author';
 
   // 3. Manifest items
-  const manifestItems: Record<string, { href: string; mediaType: string }> = {};
+  const manifestItems: Record<string, { href: string; mediaType: string; properties?: string }> = {};
   const manifestNodes = opfDoc.querySelectorAll('manifest > item');
   let coverId: string | null = null;
 
@@ -65,21 +65,41 @@ export async function parseEpub(buffer: ArrayBuffer): Promise<ParsedEpub> {
     const properties = node.getAttribute('properties');
 
     if (id && href && mediaType) {
-      manifestItems[id] = { href, mediaType };
-      if (properties?.includes('cover-image') || id.toLowerCase().includes('cover')) {
+      manifestItems[id] = { href, mediaType, properties: properties || undefined };
+      if (properties?.includes('cover-image') || id.toLowerCase().includes('cover') || href.toLowerCase().includes('cover')) {
         coverId = id;
       }
     }
   });
 
-  // Extract cover image blob if found
+  // Check <meta name="cover" content="..."> in metadata
+  const metaCoverNode = opfDoc.querySelector('metadata > meta[name="cover"]');
+  const metaCoverId = metaCoverNode?.getAttribute('content');
+  if (metaCoverId && manifestItems[metaCoverId]) {
+    coverId = metaCoverId;
+  }
+
+  // Extract cover image as persistent Base64 Data URL (never expires on reload)
   let coverBlobUrl: string | undefined;
   if (coverId && manifestItems[coverId]) {
     const coverFullPath = opfDir + manifestItems[coverId].href;
     const coverZipFile = zip.file(coverFullPath) || zip.file(manifestItems[coverId].href);
     if (coverZipFile) {
-      const coverBlob = await coverZipFile.async('blob');
-      coverBlobUrl = URL.createObjectURL(coverBlob);
+      const base64 = await coverZipFile.async('base64');
+      const mediaType = manifestItems[coverId].mediaType || 'image/jpeg';
+      coverBlobUrl = `data:${mediaType};base64,${base64}`;
+    }
+  }
+
+  // Fallback: search zip files directly for any cover image
+  if (!coverBlobUrl) {
+    const matchingFiles = zip.file(/(?:cover|titlepage)\.(jpe?g|png|webp)$/i);
+    if (matchingFiles && matchingFiles.length > 0) {
+      const coverZipFile = matchingFiles[0];
+      const base64 = await coverZipFile.async('base64');
+      const ext = coverZipFile.name.split('.').pop()?.toLowerCase();
+      const mediaType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+      coverBlobUrl = `data:${mediaType};base64,${base64}`;
     }
   }
 

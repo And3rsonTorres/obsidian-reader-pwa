@@ -21,7 +21,8 @@ import { AudiobookTranscript } from '@/types/transcript';
 import { parseVttOrSrt, parseLrc } from '@/lib/parsers/audioParser';
 import { parseCbz } from '@/lib/parsers/comicParser';
 import { parseEpub } from '@/lib/parsers/epubParser';
-import { autoEnrichBook } from '@/lib/metadata/metadataService';
+import { autoEnrichBook, extractSearchQueries } from '@/lib/metadata/metadataService';
+import { saveBookContent } from '@/lib/storage/idb';
 
 interface ImportModalProps {
   isOpen: boolean;
@@ -87,13 +88,15 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
       try {
         if (lowerName.endsWith('.epub')) {
+          const bookId = `book-${Date.now()}-${i}`;
+
           // Stage 1: Read bytes (0% - 40%)
           const buffer = await readFileWithProgress(file, (p) => setUploadPercent(p));
 
           // Stage 2: Cache in IndexedDB (40% - 70%)
-          setUploadStage('Storing binary data in local IndexedDB...');
+          setUploadStage('Writing EPUB binary payload to local IndexedDB storage...');
           setUploadPercent(55);
-          await new Promise(r => setTimeout(r, 80));
+          await saveBookContent(bookId, buffer);
           setUploadPercent(70);
 
           // Stage 3: Parse EPUB structure (70% - 85%)
@@ -101,12 +104,13 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           const parsed = await parseEpub(buffer);
           setUploadPercent(85);
 
-          const bookId = `book-${Date.now()}-${i}`;
+          const queries = extractSearchQueries(parsed.title || file.name);
           const initialBook: Book = {
             id: bookId,
-            title: parsed.title || file.name.replace(/\.epub$/i, ''),
+            title: parsed.title || queries.mainTitle,
             author: parsed.author || 'Unknown Author',
             format: 'epub',
+            coverUrl: parsed.coverBlobUrl, // Persistent Base64 Data URL or undefined
             addedAt: Date.now(),
             lastReadAt: Date.now(),
             progress: 0,
@@ -120,10 +124,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           onImportBook(initialBook, buffer);
 
           // Stage 4: Cover & Metadata Enrichment (85% - 100%)
-          setUploadStage(`Enriching cover art & Open Library metadata for "${initialBook.title}"...`);
+          setUploadStage(`Auto-enriching artwork & metadata for "${initialBook.title}"...`);
           const enriched = await autoEnrichBook(initialBook);
           setUploadPercent(100);
-          setUploadStage('Book ready to read!');
+          setUploadStage('EPUB ready to read!');
 
           // Unlock book for reading
           const finishedBook: Book = {
@@ -134,23 +138,25 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           onImportBook(finishedBook, buffer);
 
         } else if (lowerName.endsWith('.pdf')) {
+          const bookId = `book-${Date.now()}-${i}`;
+
           // Stage 1: Read bytes (0% - 40%)
           const buffer = await readFileWithProgress(file, (p) => setUploadPercent(p));
 
           // Stage 2: IndexedDB storage (40% - 70%)
-          setUploadStage('Storing PDF payload in local IndexedDB...');
+          setUploadStage('Writing PDF binary payload to local IndexedDB storage...');
           setUploadPercent(55);
-          await new Promise(r => setTimeout(r, 80));
+          await saveBookContent(bookId, buffer);
           setUploadPercent(70);
 
           // Stage 3: PDF Document Structure (70% - 85%)
           setUploadStage('Initializing PDF layout and pagination structure...');
           setUploadPercent(85);
 
-          const bookId = `book-${Date.now()}-${i}`;
+          const queries = extractSearchQueries(file.name);
           const initialBook: Book = {
             id: bookId,
-            title: file.name.replace(/\.pdf$/i, ''),
+            title: queries.mainTitle,
             author: 'Document',
             format: 'pdf',
             addedAt: Date.now(),
@@ -167,7 +173,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           onImportBook(initialBook, buffer);
 
           // Stage 4: Metadata (85% - 100%)
-          setUploadStage(`Fetching document metadata & cover for "${initialBook.title}"...`);
+          setUploadStage(`Auto-enriching cover artwork & author for "${initialBook.title}"...`);
           const enriched = await autoEnrichBook(initialBook);
           setUploadPercent(100);
           setUploadStage('PDF ready to read!');
@@ -180,23 +186,25 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           onImportBook(finishedBook, buffer);
 
         } else if (lowerName.endsWith('.mp3') || lowerName.endsWith('.m4b') || lowerName.endsWith('.m4a') || lowerName.endsWith('.aac')) {
+          const bookId = `book-${Date.now()}-${i}`;
+
           // Stage 1: Read audio bytes (0% - 40%)
           const buffer = await readFileWithProgress(file, (p) => setUploadPercent(p));
 
           // Stage 2: IndexedDB storage (40% - 70%)
           setUploadStage('Writing audio stream to offline IndexedDB cache...');
           setUploadPercent(55);
-          await new Promise(r => setTimeout(r, 80));
+          await saveBookContent(bookId, buffer);
           setUploadPercent(70);
 
           // Stage 3: Audio metadata (70% - 85%)
           setUploadStage('Inspecting audio headers, duration, and channel metadata...');
           setUploadPercent(85);
 
-          const bookId = `book-${Date.now()}-${i}`;
+          const queries = extractSearchQueries(file.name);
           const initialBook: Book = {
             id: bookId,
-            title: file.name.replace(/\.(mp3|m4b|m4a|aac)$/i, ''),
+            title: queries.mainTitle,
             author: 'Audiobook',
             format: 'audio',
             addedAt: Date.now(),
@@ -214,7 +222,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           onImportBook(initialBook, buffer);
 
           // Stage 4: Cover & iTunes/Open Library enrichment (85% - 100%)
-          setUploadStage(`Enriching audiobook cover & episode links for "${initialBook.title}"...`);
+          setUploadStage(`Auto-enriching audiobook cover & episode links for "${initialBook.title}"...`);
           const enriched = await autoEnrichBook(initialBook);
           setUploadPercent(100);
           setUploadStage('Audiobook ready to listen!');
@@ -227,21 +235,23 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           onImportBook(finishedBook, buffer);
 
         } else if (lowerName.endsWith('.cbz') || lowerName.endsWith('.cbr')) {
+          const bookId = `book-${Date.now()}-${i}`;
+
           // Stage 1: Read bytes (0% - 40%)
           const buffer = await readFileWithProgress(file, (p) => setUploadPercent(p));
 
           // Stage 2: IndexedDB storage (40% - 70%)
           setUploadStage('Unpacking comic archive into local IndexedDB cache...');
           setUploadPercent(55);
-          await new Promise(r => setTimeout(r, 80));
+          await saveBookContent(bookId, buffer);
           setUploadPercent(70);
 
           // Stage 3: Comic page parsing (70% - 85%)
           setUploadStage('Extracting graphic novel pages & page index...');
-          const parsedComic = await parseCbz(buffer, file.name.replace(/\.(cbz|cbr)$/i, ''));
+          const queries = extractSearchQueries(file.name);
+          const parsedComic = await parseCbz(buffer, queries.mainTitle);
           setUploadPercent(85);
 
-          const bookId = `book-${Date.now()}-${i}`;
           const initialBook: Book = {
             id: bookId,
             title: parsedComic.title,

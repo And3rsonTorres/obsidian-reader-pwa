@@ -67,8 +67,8 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
       setTags((book.tags || []).join(', '));
       setSearchQuery(book.title);
 
-      // Auto-trigger search if no cover exists
-      if (!book.coverUrl) {
+      // Auto-trigger search if no permanent cover exists
+      if (!book.coverUrl || book.coverUrl.startsWith('blob:')) {
         performSearch(book.title);
       }
     }
@@ -84,6 +84,12 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
     try {
       const results = await searchMetadataAndCovers(q, book.format);
       setCandidates(results);
+      if (results.length > 0 && (!coverUrl || coverUrl.startsWith('blob:'))) {
+        const top = results.find(r => Boolean(r.coverUrl)) || results[0];
+        if (top) {
+          applyCandidate(top);
+        }
+      }
     } catch (err) {
       console.error('Failed to search covers and metadata', err);
     } finally {

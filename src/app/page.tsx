@@ -69,6 +69,7 @@ import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT, getDemoEpubKafka } from '@/lib
 import { buildGraphData } from '@/lib/graph/graphBuilder';
 import { parseEpub, ParsedEpub } from '@/lib/parsers/epubParser';
 import { connectSeriesEpisodes } from '@/lib/metadata/seriesDetector';
+import { autoEnrichBook } from '@/lib/metadata/metadataService';
 import { 
   getHabitLogs, 
   getHabitGoal, 
@@ -117,6 +118,49 @@ import { SettingsModal } from '@/components/modals/SettingsModal';
 import { SpotlightSearchModal } from '@/components/modals/SpotlightSearchModal';
 import { DeviceSyncModal } from '@/components/modals/DeviceSyncModal';
 import { MetadataEnrichModal } from '@/components/modals/MetadataEnrichModal';
+
+// Custom Book Cover Artwork Component with Graceful Fallback & Prioritization
+const BookCoverImage: React.FC<{ book: Book; index: number }> = ({ book, index }) => {
+  const [hasError, setHasError] = useState(false);
+  const isBlobUrl = Boolean(book.coverUrl && book.coverUrl.startsWith('blob:'));
+
+  useEffect(() => {
+    setHasError(false);
+  }, [book.coverUrl]);
+
+  const showFallback = !book.coverUrl || hasError || isBlobUrl;
+
+  return (
+    <div className="w-full aspect-[4/3] rounded-lg bg-gradient-to-br from-purple-950/40 to-indigo-950/60 border border-[var(--border-subtle)] flex items-center justify-center mb-3 group-hover:scale-[1.02] transition-transform overflow-hidden relative">
+      {!showFallback ? (
+        <img
+          src={book.coverUrl}
+          alt={book.title}
+          loading={index < 3 ? undefined : "lazy"}
+          {...(index < 3 ? { fetchPriority: "high" as const } : {})}
+          onError={() => setHasError(true)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <div className="flex flex-col items-center justify-center text-center p-2 select-none">
+          {book.format === 'epub' && <BookOpen className="w-9 h-9 text-emerald-400/80 mb-1" />}
+          {book.format === 'pdf' && <FileText className="w-9 h-9 text-rose-400/80 mb-1" />}
+          {book.format === 'audio' && <Headphones className="w-9 h-9 text-amber-400/80 mb-1" />}
+          {book.format === 'cbz' && <span className="text-3xl text-cyan-400 mb-1">⚡</span>}
+          {book.format === 'markdown' && <FileText className="w-9 h-9 text-purple-400/80 mb-1" />}
+          <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-faint)]">
+            {book.format}
+          </span>
+        </div>
+      )}
+
+      {/* Format overlay badge */}
+      <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-black/75 text-zinc-300 backdrop-blur-sm border border-white/10 uppercase">
+        {book.format}
+      </span>
+    </div>
+  );
+};
 
 export default function Home() {
   // Core Data
@@ -289,6 +333,33 @@ export default function Home() {
       }
 
       setIsLoaded(true);
+
+      // Background auto-enrichment for books missing permanent covers or having generic authors
+      (async () => {
+        let changed = false;
+        const enriched = await Promise.all(
+          linkedBooks.map(async (b) => {
+            const needsCover = !b.coverUrl || b.coverUrl.startsWith('blob:');
+            const isGenericAuthor = !b.author || b.author === 'Unknown Author' || b.author === 'Document' || b.author === 'Audiobook';
+            if (needsCover || isGenericAuthor) {
+              try {
+                const res = await autoEnrichBook(b);
+                if (res.coverUrl !== b.coverUrl || res.author !== b.author) {
+                  changed = true;
+                  await saveBook(res);
+                  return res;
+                }
+              } catch (e) {
+                console.warn('Background auto enrich failed for', b.title, e);
+              }
+            }
+            return b;
+          })
+        );
+        if (changed) {
+          setBooks(connectSeriesEpisodes(enriched));
+        }
+      })();
     }
     init();
   }, []);
@@ -484,6 +555,22 @@ export default function Home() {
       }
     }
   }, []);
+
+  // Re-attach content handlers for offline storage restoration
+  const handleReuploadPdf = async (file: File, buffer: ArrayBuffer) => {
+    if (!selectedBook) return;
+    await saveBookContent(selectedBook.id, buffer);
+    const blob = new Blob([buffer], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    setBookBlobUrl(url);
+  };
+
+  const handleReuploadEpub = async (file: File, buffer: ArrayBuffer) => {
+    if (!selectedBook) return;
+    await saveBookContent(selectedBook.id, buffer);
+    const parsed = await parseEpub(buffer);
+    setParsedEpub(parsed);
+  };
 
   // Book Selection Handler (Guards against unfinished uploads)
   const handleSelectBook = useCallback((book: Book) => {
@@ -1337,7 +1424,7 @@ export default function Home() {
                           if (libraryFilter === 'series') return !!book.seriesTitle;
                           return book.format === libraryFilter;
                         })
-                        .map(book => (
+                        .map((book, index) => (
                           <div
                             key={book.id}
                             onClick={() => !book.isProcessing && handleSelectBook(book)}
@@ -1392,25 +1479,8 @@ export default function Home() {
                                 </div>
                               </div>
 
-                              {/* Cover Artwork (Modern Web Guidance: lazy loading) */}
-                              <div className="w-full aspect-[4/3] rounded-lg bg-gradient-to-br from-purple-950/40 to-indigo-950/60 border border-[var(--border-subtle)] flex items-center justify-center mb-3 group-hover:scale-[1.02] transition-transform overflow-hidden relative">
-                                {book.coverUrl ? (
-                                  <img
-                                    src={book.coverUrl}
-                                    alt={book.title}
-                                    loading="lazy"
-                                    className="w-full h-full object-cover"
-                                  />
-                                ) : (
-                                  <>
-                                    {book.format === 'epub' && <BookOpen className="w-8 h-8 text-emerald-400/80" />}
-                                    {book.format === 'pdf' && <FileText className="w-8 h-8 text-rose-400/80" />}
-                                    {book.format === 'audio' && <Headphones className="w-8 h-8 text-amber-400/80" />}
-                                    {book.format === 'cbz' && <span className="text-2xl text-cyan-400">⚡</span>}
-                                    {book.format === 'markdown' && <FileText className="w-8 h-8 text-purple-400/80" />}
-                                  </>
-                                )}
-                              </div>
+                              {/* Cover Artwork (Modern Web Guidance: lazy loading + fetchpriority + fallback) */}
+                              <BookCoverImage book={book} index={index} />
 
                               {/* Multi-Episode / Series Badge */}
                               {book.seriesTitle && (
@@ -1523,6 +1593,7 @@ export default function Home() {
                       whispersyncTime={audioPlayback.currentTime}
                       isImmersiveMode={isImmersiveReading}
                       onToggleImmersiveMode={() => toggleImmersiveReading()}
+                      onReuploadEpub={handleReuploadEpub}
                     />
                   )}
                   {selectedBook.format === 'pdf' && (
@@ -1535,6 +1606,7 @@ export default function Home() {
                       onUpdateProgress={handleUpdateBookProgress}
                       isImmersiveMode={isImmersiveReading}
                       onToggleImmersiveMode={() => toggleImmersiveReading()}
+                      onReuploadPdf={handleReuploadPdf}
                     />
                   )}
                   {selectedBook.format === 'cbz' && (
@@ -1591,6 +1663,7 @@ export default function Home() {
                         isWhispersyncActive={isWhispersyncActive}
                         onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
                         whispersyncTime={audioPlayback.currentTime}
+                        onReuploadEpub={handleReuploadEpub}
                       />
                     ) : selectedBook.format === 'audio' ? (
                       <AudioBookPlayer
@@ -1624,6 +1697,7 @@ export default function Home() {
                         onAddHighlight={handleAddHighlight}
                         onSaveQuoteToNote={handleSaveQuoteToNote}
                         onUpdateProgress={handleUpdateBookProgress}
+                        onReuploadPdf={handleReuploadPdf}
                       />
                     )
                   ) : (

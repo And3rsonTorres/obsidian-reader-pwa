@@ -15,7 +15,8 @@ import {
   Headphones,
   Maximize2,
   Minimize2,
-  BookOpen
+  BookOpen,
+  Upload
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { ParsedEpub, EpubChapter } from '@/lib/parsers/epubParser';
@@ -33,6 +34,7 @@ interface EpubReaderProps {
   whispersyncTime?: number;
   isImmersiveMode?: boolean;
   onToggleImmersiveMode?: () => void;
+  onReuploadEpub?: (file: File, buffer: ArrayBuffer) => void;
 }
 
 export const EpubReader: React.FC<EpubReaderProps> = ({
@@ -46,7 +48,8 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   onToggleWhispersync,
   whispersyncTime,
   isImmersiveMode = false,
-  onToggleImmersiveMode
+  onToggleImmersiveMode,
+  onReuploadEpub
 }) => {
   const [currentChapterIndex, setCurrentChapterIndex] = useState(0);
   const [fontSize, setFontSize] = useState(18);
@@ -386,10 +389,34 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
               />
             </div>
           ) : (
-            <div className="py-20 text-center text-[var(--text-muted)] font-sans space-y-3">
-              <BookOpen className="w-10 h-10 text-emerald-400 mx-auto opacity-60" />
-              <p className="text-base font-semibold text-[var(--text-normal)]">No chapter content loaded.</p>
-              <p className="text-xs text-[var(--text-faint)]">Please import an EPUB file to begin reading.</p>
+            <div className="py-20 text-center text-[var(--text-muted)] font-sans space-y-4">
+              <div className="w-16 h-16 rounded-2xl bg-emerald-950/60 border border-emerald-800/40 text-emerald-400 flex items-center justify-center mx-auto shadow-inner">
+                <BookOpen className="w-8 h-8" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-base font-semibold text-[var(--text-normal)]">EPUB Content Not Cached</p>
+                <p className="text-xs text-[var(--text-muted)]">Please re-attach your EPUB file to restore its chapters for offline reading.</p>
+              </div>
+              {onReuploadEpub && (
+                <div className="pt-2">
+                  <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs cursor-pointer shadow-lg shadow-emerald-900/30 transition-all">
+                    <Upload className="w-4 h-4" />
+                    <span>Re-attach EPUB File</span>
+                    <input
+                      type="file"
+                      accept=".epub,application/epub+zip"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          const buffer = await file.arrayBuffer();
+                          onReuploadEpub(file, buffer);
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+              )}
             </div>
           )}
         </div>

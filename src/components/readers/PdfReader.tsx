@@ -6,14 +6,15 @@ import {
   ChevronRight, 
   ZoomIn, 
   ZoomOut, 
-  Maximize2,
-  Minimize2,
+  Maximize2, 
+  Minimize2, 
   Plus, 
   Highlighter, 
   Check, 
-  FileText,
-  ExternalLink,
-  Download
+  FileText, 
+  ExternalLink, 
+  Download,
+  Upload
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 
@@ -26,6 +27,7 @@ interface PdfReaderProps {
   onUpdateProgress: (progress: number, currentPage: number) => void;
   isImmersiveMode?: boolean;
   onToggleImmersiveMode?: () => void;
+  onReuploadPdf?: (file: File, buffer: ArrayBuffer) => void;
 }
 
 export const PdfReader: React.FC<PdfReaderProps> = ({
@@ -36,7 +38,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onSaveQuoteToNote,
   onUpdateProgress,
   isImmersiveMode = false,
-  onToggleImmersiveMode
+  onToggleImmersiveMode,
+  onReuploadPdf
 }) => {
   const [currentPage, setCurrentPage] = useState(book.currentPage || 1);
   const [totalPages, setTotalPages] = useState(book.totalPages || 48);
@@ -51,9 +54,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     onUpdateProgress(currentPage / totalPages, currentPage);
   }, [currentPage, totalPages, onUpdateProgress]);
 
-  // Render PDF page on canvas for demo books when no raw blob is available
+  // Render PDF page on canvas ONLY for demo books when no raw blob is available
   useEffect(() => {
     if (pdfBlobUrl) return; // Native PDF viewer handles rendering when blobUrl is present
+    if (book.id !== 'demo-pdf-1') return; // Do NOT render fake axioms for user-uploaded books
 
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -116,7 +120,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     ctx.fillText(`- ${currentPage} -`, baseWidth / 2, baseHeight - 30);
 
     ctx.restore();
-  }, [currentPage, zoomLevel, book.title, highlights, pdfBlobUrl]);
+  }, [currentPage, zoomLevel, book.id, book.title, highlights, pdfBlobUrl]);
 
   const handleMouseUp = () => {
     const selection = window.getSelection();
@@ -180,7 +184,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 <Download className="w-3.5 h-3.5" />
               </a>
             </>
-          ) : (
+          ) : book.id === 'demo-pdf-1' ? (
             <>
               <button
                 onClick={() => setZoomLevel(prev => Math.max(0.6, prev - 0.15))}
@@ -200,7 +204,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 <ZoomIn className="w-4 h-4" />
               </button>
             </>
-          )}
+          ) : null}
 
           {/* Zen Read-Only Mode Toggle */}
           {onToggleImmersiveMode && (
@@ -220,7 +224,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       </div>
 
       {/* Floating Selection Tooltip for Canvas mode */}
-      {!pdfBlobUrl && selectionPosition && selectedText && (
+      {!pdfBlobUrl && book.id === 'demo-pdf-1' && selectionPosition && selectedText && (
         <div 
           className="fixed transform -translate-x-1/2 -translate-y-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg shadow-xl p-1.5 flex items-center gap-1.5 z-50 animate-in fade-in"
           style={{ left: `${selectionPosition.x}px`, top: `${selectionPosition.y}px` }}
@@ -263,7 +267,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </iframe>
           </object>
         </div>
-      ) : (
+      ) : book.id === 'demo-pdf-1' ? (
         <div 
           ref={containerRef}
           onMouseUp={handleMouseUp}
@@ -273,10 +277,52 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             <canvas ref={canvasRef} style={{ width: `${600 * zoomLevel}px`, height: `${840 * zoomLevel}px` }} />
           </div>
         </div>
+      ) : (
+        /* Missing PDF File Restore Panel */
+        <div className="flex-1 flex flex-col items-center justify-center p-8 bg-[var(--bg-primary)] text-center">
+          <div className="max-w-md w-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-2xl p-8 shadow-2xl space-y-5 animate-in fade-in zoom-in-95">
+            <div className="w-16 h-16 rounded-2xl bg-rose-950/60 border border-rose-800/40 text-rose-400 flex items-center justify-center mx-auto shadow-inner">
+              <FileText className="w-8 h-8" />
+            </div>
+            <div className="space-y-2">
+              <h3 className="text-lg font-bold text-[var(--text-normal)]">
+                PDF Document Not Cached
+              </h3>
+              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                The original PDF file for <strong className="text-[var(--text-normal)]">"{book.title}"</strong> is not yet stored in your browser's offline storage. Select the file once to cache it permanently and read in full native quality.
+              </p>
+            </div>
+
+            <div className="pt-2">
+              <label className="inline-flex items-center justify-center gap-2 w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-500 hover:to-rose-600 text-white text-xs font-semibold cursor-pointer shadow-lg shadow-rose-900/30 transition-all">
+                <Upload className="w-4 h-4" />
+                <span>Re-attach PDF File</span>
+                <input
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      const buffer = await file.arrayBuffer();
+                      if (onReuploadPdf) {
+                        onReuploadPdf(file, buffer);
+                      }
+                    }
+                  }}
+                />
+              </label>
+            </div>
+
+            <p className="text-[11px] text-[var(--text-faint)]">
+              Stored locally in IndexedDB — your highlights, reading position, and notes are preserved.
+            </p>
+          </div>
+        </div>
       )}
 
-      {/* Bottom Page Navigation Bar (Rendered for demo canvas or pagination) */}
-      {!pdfBlobUrl && (
+      {/* Bottom Page Navigation Bar (Rendered for demo canvas) */}
+      {!pdfBlobUrl && book.id === 'demo-pdf-1' && (
         <div className="px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs shrink-0">
           <button
             onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
