@@ -41,6 +41,7 @@ interface CommandPaletteProps {
   onStartTour: () => void;
   onLoadDemoData: () => void;
   onConnectLocalFolder: () => void;
+  onOpenSpotlightSearch?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -55,7 +56,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenSettingsModal,
   onStartTour,
   onLoadDemoData,
-  onConnectLocalFolder
+  onConnectLocalFolder,
+  onOpenSpotlightSearch
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -63,6 +65,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   // Define static commands
   const staticCommands: CommandItem[] = [
+    {
+      id: 'cmd-spotlight',
+      title: 'Global Spotlight Full-Text Search (Ctrl+Shift+F)',
+      category: 'Commands',
+      icon: <Search className="w-4 h-4 text-purple-400" />,
+      action: () => { onClose(); if (onOpenSpotlightSearch) onOpenSpotlightSearch(); }
+    },
     {
       id: 'cmd-graph',
       title: 'Open Knowledge Graph View',

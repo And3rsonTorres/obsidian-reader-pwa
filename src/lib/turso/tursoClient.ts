@@ -2,7 +2,8 @@ import { createClient, Client } from '@libsql/client/web';
 import { VaultNote } from '@/types/vault';
 import { Book, BookHighlight } from '@/types/book';
 import { HabitDayLog } from '@/types/habit';
-import { encryptData, decryptData, EncryptedPayload } from '@/lib/crypto/vaultCrypto';
+import { EncryptedPayload } from '@/lib/crypto/vaultCrypto';
+import { workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 
 let cachedClient: Client | null = null;
 let cachedConfig: { url: string; authToken: string } | null = null;
@@ -70,7 +71,7 @@ export async function syncNotesToTurso(
 ): Promise<number> {
   let count = 0;
   for (const note of notes) {
-    const encrypted = await encryptData(note, passphrase);
+    const encrypted = await workerEncryptData(note, passphrase);
     await client.execute({
       sql: `
         INSERT INTO encrypted_vault_notes (id, ciphertext, iv, salt, version, updated_at)
@@ -111,7 +112,7 @@ export async function fetchNotesFromTurso(
       version: Number(row.version) || 1
     };
     try {
-      const note = await decryptData<VaultNote>(payload, passphrase);
+      const note = await workerDecryptData<VaultNote>(payload, passphrase);
       decryptedNotes.push(note);
     } catch (err) {
       console.error(`Failed to decrypt note ${row.id}: incorrect passphrase or corrupted data`, err);
@@ -130,7 +131,7 @@ export async function syncBooksToTurso(
   for (const book of books) {
     // Strip raw buffers before serializing to avoid huge network payloads in metadata table
     const { fileBlob, fileBuffer, ...metadata } = book;
-    const encrypted = await encryptData(metadata, passphrase);
+    const encrypted = await workerEncryptData(metadata, passphrase);
     await client.execute({
       sql: `
         INSERT INTO encrypted_books (id, format, ciphertext, iv, salt, version, updated_at)
@@ -173,7 +174,7 @@ export async function fetchBooksFromTurso(
       version: Number(row.version) || 1
     };
     try {
-      const book = await decryptData<Book>(payload, passphrase);
+      const book = await workerDecryptData<Book>(payload, passphrase);
       decryptedBooks.push(book);
     } catch (err) {
       console.error(`Failed to decrypt book ${row.id}: incorrect passphrase`, err);
@@ -190,7 +191,7 @@ export async function syncHabitsToTurso(
 ): Promise<number> {
   let count = 0;
   for (const log of habits) {
-    const encrypted = await encryptData(log, passphrase);
+    const encrypted = await workerEncryptData(log, passphrase);
     await client.execute({
       sql: `
         INSERT INTO encrypted_habit_logs (id, date, ciphertext, iv, salt, version, updated_at)
@@ -233,7 +234,7 @@ export async function fetchHabitsFromTurso(
       version: Number(row.version) || 1
     };
     try {
-      const log = await decryptData<HabitDayLog>(payload, passphrase);
+      const log = await workerDecryptData<HabitDayLog>(payload, passphrase);
       decryptedHabits.push(log);
     } catch (err) {
       console.error(`Failed to decrypt habit log ${row.id}`, err);

@@ -9,6 +9,8 @@ export type ActiveView =
   | 'flashcards'
   | 'inspirations';
 
+export type PrimaryHub = 'reader' | 'vault' | 'growth';
+
 export type SidebarTab = 'books' | 'explorer' | 'search' | 'bookmarks' | 'tags' | 'outline';
 
 export interface WorkspaceSettings {

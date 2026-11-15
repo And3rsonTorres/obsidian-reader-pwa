@@ -30,9 +30,12 @@ import {
 import { Book, BookHighlight } from '@/types/book';
 import { VaultNote, GraphNode } from '@/types/vault';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
-import { ActiveView, SidebarTab, WorkspaceSettings } from '@/types/workspace';
+import { PrimaryHub, ActiveView, SidebarTab, WorkspaceSettings } from '@/types/workspace';
 import { HabitGoal, HabitStats, HabitDayLog } from '@/types/habit';
 import { Flashcard, FlashcardGrade, HeadwayInspiration } from '@/types/flashcard';
+import { SearchIndexItem } from '@/workers/cryptoSearchWorker';
+import { workerBuildSearchIndex } from '@/lib/workers/workerBridge';
+import { formatTime } from '@/lib/parsers/audioParser';
 
 // Storage, Crypto & Turso Database
 import { 
@@ -104,6 +107,7 @@ import { DailyInspirations } from '@/components/inspirations/DailyInspirations';
 // Modals
 import { ImportModal } from '@/components/modals/ImportModal';
 import { SettingsModal } from '@/components/modals/SettingsModal';
+import { SpotlightSearchModal } from '@/components/modals/SpotlightSearchModal';
 
 export default function Home() {
   // Core Data
@@ -117,10 +121,12 @@ export default function Home() {
   const [cards, setCards] = useState<Flashcard[]>([]);
   const [isStreakModalOpen, setIsStreakModalOpen] = useState(false);
   const [isWhispersyncActive, setIsWhispersyncActive] = useState(false);
+  const [isSpotlightOpen, setIsSpotlightOpen] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
 
-  // Active Selections
+  // 3-Hub Architecture & View Selection
+  const [primaryHub, setPrimaryHub] = useState<PrimaryHub>('reader');
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
   const [selectedNote, setSelectedNote] = useState<VaultNote | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>('library');
@@ -243,15 +249,80 @@ export default function Home() {
     }
   }, [habitLogs, habitGoal, isLoaded]);
 
-  // Update highlights whenever selectedBook changes
+  // Synchronize primaryHub with activeView
   useEffect(() => {
-    if (selectedBook) {
-      getHighlights(selectedBook.id).then(setHighlights);
-      getTranscript(selectedBook.id).then(t => {
-        if (t) setTranscripts(prev => ({ ...prev, [selectedBook.id]: t }));
+    if (activeView === 'library' || activeView === 'reader' || activeView === 'split-reader-note' || activeView === 'audio-transcripts') {
+      setPrimaryHub('reader');
+    } else if (activeView === 'note-editor' || activeView === 'graph') {
+      setPrimaryHub('vault');
+    } else if (activeView === 'habits' || activeView === 'flashcards' || activeView === 'inspirations') {
+      setPrimaryHub('growth');
+    }
+  }, [activeView]);
+
+  // Background Web Worker Search Index Builder
+  useEffect(() => {
+    if (!isLoaded) return;
+    const indexItems: SearchIndexItem[] = [];
+
+    // 1. Index books
+    for (const b of books) {
+      indexItems.push({
+        id: b.id,
+        category: 'Books',
+        title: b.title,
+        content: `${b.title} by ${b.author}. Format: ${b.format.toUpperCase()}. ${b.chapters?.map(c => c.title).join(' ') || ''}`
       });
     }
-  }, [selectedBook]);
+
+    // 2. Index vault notes
+    for (const n of notes) {
+      indexItems.push({
+        id: n.id,
+        category: 'Notes',
+        title: n.title,
+        content: n.content
+      });
+    }
+
+    // 3. Index book highlights
+    for (const h of highlights) {
+      const book = books.find(b => b.id === h.bookId);
+      indexItems.push({
+        id: h.id,
+        category: 'Highlights',
+        title: `Highlight: "${h.text.substring(0, 35)}..."`,
+        content: `${h.text} ${h.note || ''}`,
+        sourceRef: h.bookId
+      });
+    }
+
+    // 4. Index audiobook transcript cues
+    for (const [bookId, t] of Object.entries(transcripts)) {
+      const book = books.find(b => b.id === bookId);
+      for (const cue of t.cues) {
+        indexItems.push({
+          id: cue.id,
+          category: 'Transcripts',
+          title: `${book?.title || 'Audiobook'} (${formatTime(cue.startTime)})`,
+          content: cue.text,
+          sourceRef: `${bookId}#t=${cue.startTime}`
+        });
+      }
+    }
+
+    // 5. Index flashcards
+    for (const card of cards) {
+      indexItems.push({
+        id: card.id,
+        category: 'Flashcards',
+        title: card.front,
+        content: `${card.front} ${card.back} ${card.sourceQuote || ''}`
+      });
+    }
+
+    workerBuildSearchIndex(indexItems);
+  }, [books, notes, highlights, transcripts, cards, isLoaded]);
 
   // Load Demo Data
   const handleLoadDemoData = useCallback(async () => {
@@ -626,7 +697,10 @@ export default function Home() {
   // Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setIsSpotlightOpen(prev => !prev);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         setIsCommandPaletteOpen(prev => !prev);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -634,16 +708,20 @@ export default function Home() {
         setIsCommandPaletteOpen(prev => !prev);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
         e.preventDefault();
+        setPrimaryHub('vault');
         setActiveView('graph');
       } else if ((e.ctrlKey || e.metaKey) && e.key === '1') {
         e.preventDefault();
+        setPrimaryHub('reader');
         setActiveView('library');
       } else if ((e.ctrlKey || e.metaKey) && e.key === '2') {
         e.preventDefault();
+        setPrimaryHub('vault');
         setActiveView('note-editor');
       } else if ((e.ctrlKey || e.metaKey) && e.key === '3') {
         e.preventDefault();
-        setActiveView('split-reader-note');
+        setPrimaryHub('growth');
+        setActiveView('habits');
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         handleCreateNote();
@@ -673,8 +751,11 @@ export default function Home() {
       <div className="flex-1 flex overflow-hidden">
         {/* Obsidian Left Ribbon Bar */}
         <RibbonBar
+          primaryHub={primaryHub}
+          setPrimaryHub={setPrimaryHub}
           activeView={activeView}
           setActiveView={setActiveView}
+          onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
           onOpenImportModal={() => setIsImportModalOpen(true)}
           onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
@@ -704,8 +785,8 @@ export default function Home() {
 
         {/* Central Panes */}
         <main className="flex-1 flex flex-col h-full bg-[var(--surface-pane)] overflow-hidden relative">
-          {/* Top Bar for Pane Layout & Sidebar Toggles */}
-          <div className="h-8 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] flex items-center justify-between px-3 text-xs select-none z-10 shrink-0">
+          {/* Top Bar for Hub Sub-Views & Sidebar Toggles */}
+          <div className="h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] flex items-center justify-between px-3 text-xs select-none z-10 shrink-0">
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setIsLeftSidebarOpen(!isLeftSidebarOpen)}
@@ -715,34 +796,149 @@ export default function Home() {
                 {isLeftSidebarOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
               </button>
 
-              <div className="w-px h-3 bg-[var(--border-subtle)]" />
+              <div className="w-px h-3.5 bg-[var(--border-subtle)]" />
 
-              {/* View Title */}
-              <div className="font-semibold text-[11px] text-[var(--text-muted)] uppercase tracking-wider">
-                {activeView === 'library' && 'Book & Audio Library'}
-                {activeView === 'reader' && (selectedBook?.title || 'Reader')}
-                {activeView === 'note-editor' && (selectedNote?.title || 'Markdown Notes')}
-                {activeView === 'split-reader-note' && 'Split View: Reader & Literature Notes'}
-                {activeView === 'graph' && 'Obsidian Knowledge Graph'}
-                {activeView === 'audio-transcripts' && (selectedBook?.title || 'Audiobook Transcripts')}
-                {activeView === 'habits' && 'Reading Habit Meter & Streaks'}
-                {activeView === 'flashcards' && 'Spaced Repetition Deck (SM-2)'}
-                {activeView === 'inspirations' && 'Headway Daily Wisdom & Micro-Actions'}
+              {/* Segmented Pill Switcher for Active Hub */}
+              <div className="flex items-center bg-[var(--bg-primary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
+                {/* 1. READER HUB SUB-VIEWS */}
+                {primaryHub === 'reader' && (
+                  <>
+                    <button
+                      onClick={() => setActiveView('library')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                        activeView === 'library'
+                          ? 'bg-[var(--accent)] text-white shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-white'
+                      }`}
+                    >
+                      <BookOpen className="w-3 h-3" />
+                      <span>Library</span>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        if (selectedBook) {
+                          if (selectedBook.format === 'audio') setActiveView('audio-transcripts');
+                          else setActiveView('reader');
+                        } else {
+                          setActiveView('library');
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                        activeView === 'reader'
+                          ? 'bg-[var(--accent)] text-white shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-white'
+                      }`}
+                    >
+                      <span>{selectedBook ? selectedBook.title : 'Reader'}</span>
+                    </button>
+
+                    <button
+                      onClick={() => setActiveView('split-reader-note')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                        activeView === 'split-reader-note'
+                          ? 'bg-[var(--accent)] text-white shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-white'
+                      }`}
+                    >
+                      <Columns className="w-3 h-3" />
+                      <span>Split View</span>
+                    </button>
+
+                    <button
+                      onClick={() => setActiveView('audio-transcripts')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                        activeView === 'audio-transcripts'
+                          ? 'bg-amber-600 text-white shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-amber-400'
+                      }`}
+                    >
+                      <Headphones className="w-3 h-3" />
+                      <span>Audiobook & Transcripts</span>
+                    </button>
+                  </>
+                )}
+
+                {/* 2. VAULT HUB SUB-VIEWS */}
+                {primaryHub === 'vault' && (
+                  <>
+                    <button
+                      onClick={() => setActiveView('note-editor')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                        activeView === 'note-editor'
+                          ? 'bg-purple-600 text-white shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-white'
+                      }`}
+                    >
+                      <FileText className="w-3 h-3" />
+                      <span>{selectedNote ? selectedNote.title : 'Markdown Notes'}</span>
+                    </button>
+
+                    <button
+                      onClick={() => setActiveView('graph')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                        activeView === 'graph'
+                          ? 'bg-purple-600 text-white shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-white'
+                      }`}
+                    >
+                      <Share2 className="w-3 h-3" />
+                      <span>Knowledge Graph</span>
+                    </button>
+                  </>
+                )}
+
+                {/* 3. GROWTH HUB SUB-VIEWS */}
+                {primaryHub === 'growth' && (
+                  <>
+                    <button
+                      onClick={() => setActiveView('habits')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                        activeView === 'habits'
+                          ? 'bg-amber-600 text-white shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-amber-400'
+                      }`}
+                    >
+                      <Flame className="w-3 h-3" />
+                      <span>Habit Meter & Streaks</span>
+                    </button>
+
+                    <button
+                      onClick={() => setActiveView('flashcards')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                        activeView === 'flashcards'
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-indigo-400'
+                      }`}
+                    >
+                      <Brain className="w-3 h-3" />
+                      <span>SM-2 Flashcards</span>
+                    </button>
+
+                    <button
+                      onClick={() => setActiveView('inspirations')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                        activeView === 'inspirations'
+                          ? 'bg-amber-500 text-white shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-amber-300'
+                      }`}
+                    >
+                      <Lightbulb className="w-3 h-3" />
+                      <span>Headway Wisdom</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
             <div className="flex items-center gap-2">
               <button
-                onClick={() => setActiveView(activeView === 'split-reader-note' ? 'reader' : 'split-reader-note')}
-                className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] transition-colors ${
-                  activeView === 'split-reader-note'
-                    ? 'bg-[var(--accent)] text-white'
-                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)]'
-                }`}
-                title="Toggle Split View (Ctrl+3)"
+                onClick={() => setIsSpotlightOpen(true)}
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] text-[var(--text-muted)] hover:text-purple-300 hover:bg-[var(--bg-tertiary)] border border-transparent hover:border-[var(--border-subtle)] transition-all"
+                title="Global Spotlight Search (Ctrl+Shift+F)"
               >
-                <Columns className="w-3 h-3" />
-                <span className="hidden sm:inline">Split</span>
+                <Search className="w-3 h-3" />
+                <span className="hidden sm:inline font-mono text-[10px]">Spotlight</span>
               </button>
 
               <button
@@ -1189,6 +1385,7 @@ export default function Home() {
         onStartTour={() => setIsTourOpen(true)}
         onLoadDemoData={handleLoadDemoData}
         onConnectLocalFolder={handleConnectLocalFolder}
+        onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
       />
 
       <ImportModal
@@ -1238,6 +1435,37 @@ export default function Home() {
         goal={habitGoal}
         isOpen={isStreakModalOpen}
         onClose={() => setIsStreakModalOpen(false)}
+      />
+
+      {/* Global Spotlight Full-Text Search Modal */}
+      <SpotlightSearchModal
+        isOpen={isSpotlightOpen}
+        onClose={() => setIsSpotlightOpen(false)}
+        onNavigateToBook={(bookId) => {
+          const book = books.find(b => b.id === bookId);
+          if (book) handleSelectBook(book);
+        }}
+        onNavigateToNote={(noteId) => {
+          const note = notes.find(n => n.id === noteId);
+          if (note) handleSelectNote(note);
+        }}
+        onNavigateToAudioCue={(bookId, timestamp) => {
+          const book = books.find(b => b.id === bookId);
+          if (book) {
+            handleSelectBook(book);
+            setAudioPlayback(prev => ({
+              ...prev,
+              book,
+              currentTime: timestamp,
+              isPlaying: true
+            }));
+            setActiveView('audio-transcripts');
+          }
+        }}
+        onNavigateToFlashcards={() => {
+          setPrimaryHub('growth');
+          setActiveView('flashcards');
+        }}
       />
     </div>
   );

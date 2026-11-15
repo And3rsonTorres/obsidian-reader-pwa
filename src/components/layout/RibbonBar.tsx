@@ -3,25 +3,24 @@
 import React, { useEffect, useState } from 'react';
 import { 
   BookOpen, 
-  Share2, 
   FileText, 
-  Headphones, 
+  Flame, 
+  Search, 
   Command, 
   Upload, 
   HelpCircle, 
   Settings, 
-  FolderPlus,
   Download,
-  Sparkles,
-  Flame,
-  Brain,
-  Lightbulb
+  Sparkles
 } from 'lucide-react';
-import { ActiveView } from '@/types/workspace';
+import { PrimaryHub, ActiveView } from '@/types/workspace';
 
 interface RibbonBarProps {
+  primaryHub: PrimaryHub;
+  setPrimaryHub: (hub: PrimaryHub) => void;
   activeView: ActiveView;
   setActiveView: (view: ActiveView) => void;
+  onOpenSpotlightSearch: () => void;
   onOpenCommandPalette: () => void;
   onOpenImportModal: () => void;
   onOpenSettingsModal: () => void;
@@ -31,8 +30,11 @@ interface RibbonBarProps {
 }
 
 export const RibbonBar: React.FC<RibbonBarProps> = ({
+  primaryHub,
+  setPrimaryHub,
   activeView,
   setActiveView,
+  onOpenSpotlightSearch,
   onOpenCommandPalette,
   onOpenImportModal,
   onOpenSettingsModal,
@@ -44,7 +46,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
   const [isInstallable, setIsInstallable] = useState(false);
 
   useEffect(() => {
-    // Web Install API & beforeinstallprompt handler per modern web guidance
+    // Modern Web Guidance: Listen for beforeinstallprompt without intrusive banner
     const handleBeforeInstall = (e: any) => {
       e.preventDefault();
       setDeferredPrompt(e);
@@ -79,132 +81,96 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
       className="w-12 bg-[var(--bg-primary)] border-r border-[var(--border-subtle)] flex flex-col items-center py-3 select-none z-30 shrink-0 justify-between"
       aria-label="Obsidian Ribbon Navigation"
     >
-      {/* Top Group */}
+      {/* Top Group: 3 Primary Hubs */}
       <div className="flex flex-col items-center gap-2">
         {/* App Logo / Crystal Icon */}
         <div 
           className="w-8 h-8 rounded-lg bg-gradient-to-br from-purple-600 to-indigo-900 flex items-center justify-center cursor-pointer shadow-md shadow-purple-950/50 hover:scale-105 transition-transform mb-1"
-          title="Obsidian Reader"
-          onClick={() => setActiveView('library')}
+          title="Obsidian Reader: Home"
+          onClick={() => {
+            setPrimaryHub('reader');
+            setActiveView('library');
+          }}
         >
           <span className="text-white font-bold text-xs">◈</span>
         </div>
 
-        {/* Library */}
+        {/* 1. READER HUB (Library, Readers, Split, Audio) */}
         <button
-          id="tour-ribbon-library"
-          onClick={() => setActiveView('library')}
-          title="Book Library (Ctrl+1)"
-          className={`p-2.5 rounded-md transition-colors ${
-            activeView === 'library'
+          id="tour-ribbon-reader-hub"
+          onClick={() => {
+            setPrimaryHub('reader');
+            if (activeView !== 'reader' && activeView !== 'split-reader-note' && activeView !== 'audio-transcripts') {
+              setActiveView('library');
+            }
+          }}
+          title="Reader Hub: Books & Audio (Ctrl+1)"
+          className={`p-2.5 rounded-md transition-colors relative ${
+            primaryHub === 'reader'
               ? 'bg-[var(--accent)] text-white shadow-sm'
               : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
           }`}
         >
           <BookOpen className="w-4 h-4" />
+          {primaryHub === 'reader' && (
+            <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-1 h-3 bg-white rounded-r-full" />
+          )}
         </button>
 
-        {/* Note Editor */}
+        {/* 2. VAULT HUB (Markdown Notes & Knowledge Graph) */}
         <button
-          id="tour-ribbon-notes"
-          onClick={() => setActiveView('note-editor')}
-          title="Obsidian Markdown Notes (Ctrl+2)"
-          className={`p-2.5 rounded-md transition-colors ${
-            activeView === 'note-editor'
-              ? 'bg-[var(--accent)] text-white shadow-sm'
-              : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
+          id="tour-ribbon-vault-hub"
+          onClick={() => {
+            setPrimaryHub('vault');
+            if (activeView !== 'graph') {
+              setActiveView('note-editor');
+            }
+          }}
+          title="Knowledge Vault Hub: Notes & Graph (Ctrl+2)"
+          className={`p-2.5 rounded-md transition-colors relative ${
+            primaryHub === 'vault'
+              ? 'bg-purple-600 text-white shadow-sm'
+              : 'text-[var(--text-muted)] hover:text-purple-300 hover:bg-[var(--bg-tertiary)]'
           }`}
         >
           <FileText className="w-4 h-4" />
+          {primaryHub === 'vault' && (
+            <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-1 h-3 bg-white rounded-r-full" />
+          )}
         </button>
 
-        {/* Split Reader & Notes Workspace */}
+        {/* 3. GROWTH HUB (Habit Streaks, SM-2 Flashcards & Daily Wisdom) */}
         <button
-          id="tour-ribbon-split"
-          onClick={() => setActiveView('split-reader-note')}
-          title="Split View: Reader + Notes (Ctrl+3)"
-          className={`p-2.5 rounded-md transition-colors ${
-            activeView === 'split-reader-note'
-              ? 'bg-[var(--accent)] text-white shadow-sm'
-              : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
-          }`}
-        >
-          <div className="w-4 h-4 border border-current rounded flex overflow-hidden">
-            <div className="w-1/2 border-r border-current bg-current opacity-30"></div>
-          </div>
-        </button>
-
-        {/* Knowledge Graph */}
-        <button
-          id="tour-ribbon-graph"
-          onClick={() => setActiveView('graph')}
-          title="Interactive Knowledge Graph (Ctrl+G)"
-          className={`p-2.5 rounded-md transition-colors ${
-            activeView === 'graph'
-              ? 'bg-[var(--accent)] text-white shadow-sm'
-              : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
-          }`}
-        >
-          <Share2 className="w-4 h-4" />
-        </button>
-
-        {/* Audiobooks & Synced Transcripts */}
-        <button
-          id="tour-ribbon-audio"
-          onClick={() => setActiveView('audio-transcripts')}
-          title="Audiobook & Synced Transcripts"
-          className={`p-2.5 rounded-md transition-colors ${
-            activeView === 'audio-transcripts'
-              ? 'bg-[var(--accent)] text-white shadow-sm'
-              : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
-          }`}
-        >
-          <Headphones className="w-4 h-4" />
-        </button>
-
-        {/* Habit Meter & Streaks */}
-        <button
-          id="tour-ribbon-habits"
-          onClick={() => setActiveView('habits')}
-          title="Reading Habit Meter & Streaks"
-          className={`p-2.5 rounded-md transition-colors ${
-            activeView === 'habits'
+          id="tour-ribbon-growth-hub"
+          onClick={() => {
+            setPrimaryHub('growth');
+            if (activeView !== 'flashcards' && activeView !== 'inspirations') {
+              setActiveView('habits');
+            }
+          }}
+          title="Growth Hub: Habits, Flashcards & Wisdom (Ctrl+3)"
+          className={`p-2.5 rounded-md transition-colors relative ${
+            primaryHub === 'growth'
               ? 'bg-amber-600 text-white shadow-sm'
               : 'text-[var(--text-muted)] hover:text-amber-400 hover:bg-[var(--bg-tertiary)]'
           }`}
         >
           <Flame className="w-4 h-4" />
-        </button>
-
-        {/* Spaced Repetition Flashcards */}
-        <button
-          id="tour-ribbon-flashcards"
-          onClick={() => setActiveView('flashcards')}
-          title="Spaced Repetition Flashcards (SM-2)"
-          className={`p-2.5 rounded-md transition-colors ${
-            activeView === 'flashcards'
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : 'text-[var(--text-muted)] hover:text-indigo-400 hover:bg-[var(--bg-tertiary)]'
-          }`}
-        >
-          <Brain className="w-4 h-4" />
-        </button>
-
-        {/* Daily Inspirations & Wisdom */}
-        <button
-          id="tour-ribbon-inspirations"
-          onClick={() => setActiveView('inspirations')}
-          title="Headway Daily Book Wisdom & Micro-Actions"
-          className={`p-2.5 rounded-md transition-colors ${
-            activeView === 'inspirations'
-              ? 'bg-amber-500 text-white shadow-sm'
-              : 'text-[var(--text-muted)] hover:text-amber-300 hover:bg-[var(--bg-tertiary)]'
-          }`}
-        >
-          <Lightbulb className="w-4 h-4" />
+          {primaryHub === 'growth' && (
+            <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-1 h-3 bg-white rounded-r-full" />
+          )}
         </button>
 
         <div className="w-6 h-px bg-[var(--border-subtle)] my-1" />
+
+        {/* Global Spotlight Full-Text Search */}
+        <button
+          onClick={onOpenSpotlightSearch}
+          title="Global Spotlight Search across all Books, Notes & Flashcards (Ctrl+Shift+F)"
+          className="p-2.5 rounded-md text-[var(--text-muted)] hover:text-purple-300 hover:bg-[var(--bg-tertiary)] transition-colors"
+        >
+          <Search className="w-4 h-4" />
+        </button>
 
         {/* Command Palette */}
         <button
@@ -226,13 +192,13 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
         </button>
       </div>
 
-      {/* Bottom Group */}
+      {/* Bottom Group: Utilities */}
       <div className="flex flex-col items-center gap-2">
-        {/* Load Demo Data Toggle (especially when empty or wanting examples) */}
+        {/* Load Demo Data Toggle */}
         <button
           onClick={onLoadDemoData}
           title={hasBooksOrNotes ? "Reload Example Demo Books & Vault" : "Load Example Books & Vault"}
-          className="p-2.5 rounded-md text-purple-400 hover:text-purple-300 hover:bg-purple-950/40 transition-colors animate-pulse-subtle"
+          className="p-2.5 rounded-md text-purple-400 hover:text-purple-300 hover:bg-purple-950/40 transition-colors"
         >
           <Sparkles className="w-4 h-4" />
         </button>
