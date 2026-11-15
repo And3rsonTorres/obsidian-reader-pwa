@@ -30,7 +30,7 @@ export interface GraphNode {
 export interface GraphLink {
   source: string; // node id
   target: string; // node id
-  type: 'wikilink' | 'book-note' | 'tag-note' | 'highlight-note' | 'chapter-link';
+  type: 'wikilink' | 'book-note' | 'tag-note' | 'highlight-note' | 'chapter-link' | 'series-sequence';
 }
 
 export interface GraphData {

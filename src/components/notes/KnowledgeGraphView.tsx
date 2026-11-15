@@ -172,6 +172,10 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
             <span>Tags (#tag)</span>
           </label>
+          <div className="pt-1.5 border-t border-[var(--border-subtle)]/50 text-[11px] text-[var(--text-faint)] flex items-center gap-2">
+            <span className="w-4 h-0 border-t-2 border-dashed border-amber-400"></span>
+            <span>Series Episodes</span>
+          </div>
         </div>
       )}
 

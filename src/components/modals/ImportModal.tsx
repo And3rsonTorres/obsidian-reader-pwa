@@ -18,6 +18,7 @@ import { AudiobookTranscript } from '@/types/transcript';
 import { parseVttOrSrt, parseLrc } from '@/lib/parsers/audioParser';
 import { parseCbz } from '@/lib/parsers/comicParser';
 import { parseEpub } from '@/lib/parsers/epubParser';
+import { autoEnrichBook } from '@/lib/metadata/metadataService';
 
 interface ImportModalProps {
   isOpen: boolean;
@@ -65,7 +66,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             tags: ['epub'],
             fileSize: file.size
           };
-          onImportBook(book, buffer);
+          setImportStatus(`Fetching cover & metadata for: ${book.title}...`);
+          const enriched = await autoEnrichBook(book);
+          onImportBook(enriched, buffer);
         } else if (lowerName.endsWith('.pdf')) {
           setImportStatus(`Loading PDF: ${file.name}...`);
           const buffer = await file.arrayBuffer();
@@ -82,7 +85,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             tags: ['pdf'],
             fileSize: file.size
           };
-          onImportBook(book, buffer);
+          setImportStatus(`Fetching cover & metadata for: ${book.title}...`);
+          const enriched = await autoEnrichBook(book);
+          onImportBook(enriched, buffer);
         } else if (lowerName.endsWith('.mp3') || lowerName.endsWith('.m4b') || lowerName.endsWith('.m4a') || lowerName.endsWith('.aac')) {
           setImportStatus(`Importing Audiobook: ${file.name}...`);
           const buffer = await file.arrayBuffer();
@@ -100,7 +105,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             tags: ['audiobook'],
             fileSize: file.size
           };
-          onImportBook(book, buffer);
+          setImportStatus(`Fetching audio cover & episode metadata for: ${book.title}...`);
+          const enriched = await autoEnrichBook(book);
+          onImportBook(enriched, buffer);
         } else if (lowerName.endsWith('.cbz') || lowerName.endsWith('.cbr')) {
           setImportStatus(`Unpacking Comic CBZ: ${file.name}...`);
           const buffer = await file.arrayBuffer();
@@ -118,7 +125,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             tags: ['comic', 'manga'],
             fileSize: file.size
           };
-          onImportBook(book, buffer);
+          setImportStatus(`Fetching cover & volume metadata for: ${book.title}...`);
+          const enriched = await autoEnrichBook(book);
+          onImportBook(enriched, buffer);
         } else if (lowerName.endsWith('.vtt') || lowerName.endsWith('.srt')) {
           setImportStatus(`Parsing Subtitle/Transcript: ${file.name}...`);
           const text = await file.text();

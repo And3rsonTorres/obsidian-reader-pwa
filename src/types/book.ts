@@ -52,4 +52,16 @@ export interface Book {
   chapters?: AudioChapter[];
   hasTranscript?: boolean;
   transcriptId?: string;
+  // Series & Multi-Episode Connection
+  seriesId?: string;
+  seriesTitle?: string;
+  episodeNumber?: number;
+  seasonNumber?: number;
+  totalEpisodes?: number;
+  prevEpisodeId?: string;
+  nextEpisodeId?: string;
+  // Enriched Metadata
+  publisher?: string;
+  publishYear?: number;
+  isbn?: string;
 }

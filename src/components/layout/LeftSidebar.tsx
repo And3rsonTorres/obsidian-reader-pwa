@@ -218,9 +218,25 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     }`}
                   >
                     <div className="flex items-start justify-between gap-1.5">
-                      <div className="flex-1 min-w-0">
-                        <div className="font-medium text-xs truncate leading-snug">{book.title}</div>
-                        <div className="text-[11px] text-[var(--text-faint)] truncate mt-0.5">{book.author}</div>
+                      <div className="flex items-start gap-2 flex-1 min-w-0">
+                        {book.coverUrl && (
+                          <img
+                            src={book.coverUrl}
+                            alt=""
+                            loading="lazy"
+                            className="w-7 h-9 rounded object-cover shrink-0 border border-[var(--border-subtle)]"
+                          />
+                        )}
+                        <div className="flex-1 min-w-0">
+                          <div className="font-medium text-xs truncate leading-snug">{book.title}</div>
+                          <div className="text-[11px] text-[var(--text-faint)] truncate mt-0.5">
+                            {book.seriesTitle ? (
+                              <span className="text-amber-400 font-medium">⚡ {book.seriesTitle} {book.episodeNumber ? `• Ep ${book.episodeNumber}` : ''}</span>
+                            ) : (
+                              book.author
+                            )}
+                          </div>
+                        </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         {getFormatBadge(book.format)}

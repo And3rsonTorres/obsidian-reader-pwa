@@ -188,14 +188,22 @@ export class ForceGraphSimulation {
       ctx.moveTo(source.x || 0, source.y || 0);
       ctx.lineTo(target.x || 0, target.y || 0);
 
-      if (this.hoveredNode) {
-        ctx.strokeStyle = isConnected ? 'rgba(168, 85, 247, 0.8)' : 'rgba(80, 80, 100, 0.15)';
-        ctx.lineWidth = isConnected ? 2 : 1;
+      if (link.type === 'series-sequence') {
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = isConnected ? 'rgba(245, 158, 11, 0.95)' : 'rgba(245, 158, 11, 0.4)';
+        ctx.lineWidth = isConnected ? 2.5 : 1.5;
       } else {
-        ctx.strokeStyle = 'rgba(124, 58, 237, 0.25)';
-        ctx.lineWidth = 1;
+        ctx.setLineDash([]);
+        if (this.hoveredNode) {
+          ctx.strokeStyle = isConnected ? 'rgba(168, 85, 247, 0.8)' : 'rgba(80, 80, 100, 0.15)';
+          ctx.lineWidth = isConnected ? 2 : 1;
+        } else {
+          ctx.strokeStyle = 'rgba(124, 58, 237, 0.25)';
+          ctx.lineWidth = 1;
+        }
       }
       ctx.stroke();
+      ctx.setLineDash([]);
     }
 
     // Render Nodes

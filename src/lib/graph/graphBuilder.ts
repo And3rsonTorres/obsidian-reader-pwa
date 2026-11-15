@@ -102,6 +102,17 @@ export function buildGraphData(books: Book[], notes: VaultNote[]): GraphData {
     }
   }
 
+  // 5. Connect multi-episode / series sequences
+  for (const book of books) {
+    if (book.nextEpisodeId && nodesMap.has(`book:${book.nextEpisodeId}`)) {
+      links.push({
+        source: `book:${book.id}`,
+        target: `book:${book.nextEpisodeId}`,
+        type: 'series-sequence'
+      });
+    }
+  }
+
   // Count connections and size radius proportionally
   for (const link of links) {
     const src = nodesMap.get(link.source);

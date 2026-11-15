@@ -1,0 +1,441 @@
+'use client';
+
+import React, { useState, useEffect } from 'react';
+import { 
+  X, 
+  Search, 
+  Sparkles, 
+  Image as ImageIcon, 
+  Check, 
+  RefreshCw, 
+  Upload, 
+  Layers, 
+  ArrowRight,
+  BookOpen,
+  Calendar,
+  Tag
+} from 'lucide-react';
+import { Book } from '@/types/book';
+import { 
+  CandidateMetadata, 
+  searchMetadataAndCovers 
+} from '@/lib/metadata/metadataService';
+import { extractSeriesInfo } from '@/lib/metadata/seriesDetector';
+
+interface MetadataEnrichModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  book: Book | null;
+  allBooks: Book[];
+  onSaveBook: (updatedBook: Book) => Promise<void>;
+  onSelectBook: (book: Book) => void;
+}
+
+export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
+  isOpen,
+  onClose,
+  book,
+  allBooks,
+  onSaveBook,
+  onSelectBook
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [candidates, setCandidates] = useState<CandidateMetadata[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [selectedCandidate, setSelectedCandidate] = useState<CandidateMetadata | null>(null);
+
+  // Form Fields
+  const [title, setTitle] = useState('');
+  const [author, setAuthor] = useState('');
+  const [coverUrl, setCoverUrl] = useState('');
+  const [description, setDescription] = useState('');
+  const [seriesTitle, setSeriesTitle] = useState('');
+  const [episodeNumber, setEpisodeNumber] = useState<number | undefined>(undefined);
+  const [seasonNumber, setSeasonNumber] = useState<number | undefined>(undefined);
+  const [tags, setTags] = useState('');
+  const [customCoverFile, setCustomCoverFile] = useState<File | null>(null);
+
+  useEffect(() => {
+    if (book) {
+      setTitle(book.title);
+      setAuthor(book.author || '');
+      setCoverUrl(book.coverUrl || '');
+      setDescription(book.description || '');
+      setSeriesTitle(book.seriesTitle || '');
+      setEpisodeNumber(book.episodeNumber);
+      setSeasonNumber(book.seasonNumber || 1);
+      setTags((book.tags || []).join(', '));
+      setSearchQuery(book.title);
+
+      // Auto-trigger search if no cover exists
+      if (!book.coverUrl) {
+        performSearch(book.title);
+      }
+    }
+  }, [book]);
+
+  if (!isOpen || !book) return null;
+
+  const performSearch = async (queryText?: string) => {
+    const q = (queryText || searchQuery).trim();
+    if (!q) return;
+
+    setIsLoading(true);
+    try {
+      const results = await searchMetadataAndCovers(q, book.format);
+      setCandidates(results);
+    } catch (err) {
+      console.error('Failed to search covers and metadata', err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const applyCandidate = (candidate: CandidateMetadata) => {
+    setSelectedCandidate(candidate);
+    if (candidate.coverUrl) setCoverUrl(candidate.coverUrl);
+    if (candidate.title && candidate.title !== 'Unknown Author') setTitle(candidate.title);
+    if (candidate.author && candidate.author !== 'Unknown Author') setAuthor(candidate.author);
+    if (candidate.description) setDescription(candidate.description);
+    if (candidate.seriesTitle) setSeriesTitle(candidate.seriesTitle);
+    if (candidate.episodeNumber) setEpisodeNumber(candidate.episodeNumber);
+    if (candidate.seasonNumber) setSeasonNumber(candidate.seasonNumber);
+    if (candidate.tags && candidate.tags.length > 0) {
+      const merged = Array.from(new Set([...tags.split(',').map(t => t.trim()).filter(Boolean), ...candidate.tags]));
+      setTags(merged.join(', '));
+    }
+  };
+
+  const handleCustomImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setCoverUrl(reader.result);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleSave = async () => {
+    const splitTags = tags.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
+    const updatedBook: Book = {
+      ...book,
+      title: title.trim() || book.title,
+      author: author.trim() || 'Unknown Author',
+      coverUrl: coverUrl.trim() || undefined,
+      description: description.trim() || undefined,
+      seriesTitle: seriesTitle.trim() || undefined,
+      episodeNumber: episodeNumber ? Number(episodeNumber) : undefined,
+      seasonNumber: seasonNumber ? Number(seasonNumber) : undefined,
+      tags: splitTags
+    };
+
+    await onSaveBook(updatedBook);
+    onClose();
+  };
+
+  // Connected episodes sharing the same seriesTitle
+  const connectedEpisodes = allBooks.filter(b => 
+    b.id !== book.id && 
+    seriesTitle.trim() && 
+    b.seriesTitle?.toLowerCase().trim() === seriesTitle.toLowerCase().trim()
+  ).sort((a, b) => (a.episodeNumber || 0) - (b.episodeNumber || 0));
+
+  return (
+    <div 
+      className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+      onClick={onClose}
+    >
+      <div 
+        role="dialog"
+        aria-modal="true"
+        onClick={e => e.stopPropagation()}
+        className="w-full max-w-2xl bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-in fade-in zoom-in-95 text-xs text-[var(--text-normal)]"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-purple-950/70 border border-purple-700/50 flex items-center justify-center text-purple-300">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="font-bold text-sm text-[var(--text-normal)]">
+                Thumbnail & Metadata Enrichment
+              </h3>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Auto-search book covers, fetch synopsis, and connect multi-episode series
+              </p>
+            </div>
+          </div>
+          <button onClick={onClose} className="p-1.5 rounded-lg text-[var(--text-faint)] hover:text-white hover:bg-[var(--bg-tertiary)]">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Content Body */}
+        <div className="p-6 space-y-6 overflow-y-auto">
+          {/* 1. Cover & Quick Search Row */}
+          <div className="flex flex-col sm:flex-row gap-5">
+            {/* Current Cover Preview */}
+            <div className="w-32 shrink-0 flex flex-col items-center gap-2 mx-auto sm:mx-0">
+              <div className="w-32 h-44 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] overflow-hidden flex items-center justify-center relative group shadow-md">
+                {coverUrl ? (
+                  <img 
+                    src={coverUrl} 
+                    alt={title}
+                    loading="lazy"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center gap-1.5 text-[var(--text-faint)]">
+                    <ImageIcon className="w-8 h-8 opacity-50" />
+                    <span className="text-[10px]">No Thumbnail</span>
+                  </div>
+                )}
+                {/* Upload Overlay */}
+                <label className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center cursor-pointer transition-opacity text-white text-[10px] gap-1">
+                  <Upload className="w-4 h-4" />
+                  <span>Upload Image</span>
+                  <input 
+                    type="file" 
+                    accept="image/*" 
+                    onChange={handleCustomImageUpload} 
+                    className="hidden" 
+                  />
+                </label>
+              </div>
+              <span className="text-[10px] text-[var(--text-muted)] text-center">Click cover to upload file</span>
+            </div>
+
+            {/* Search Input & Candidate Grid */}
+            <div className="flex-1 space-y-3">
+              <div className="space-y-1">
+                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block">
+                  Search Cover & Metadata Archives (Open Library / iTunes)
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-[var(--text-faint)]" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={e => setSearchQuery(e.target.value)}
+                      onKeyDown={e => e.key === 'Enter' && performSearch()}
+                      placeholder="Search title, author, or ISBN..."
+                      className="w-full bg-[var(--bg-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <button
+                    onClick={() => performSearch()}
+                    disabled={isLoading}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white font-medium text-xs flex items-center gap-1 shrink-0 transition-all disabled:opacity-50"
+                  >
+                    {isLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                    <span>Search</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Candidates Carousel / Grid */}
+              <div className="space-y-1.5">
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  {candidates.length > 0 ? `Found ${candidates.length} matching covers (Click to apply):` : 'Search to discover high-resolution covers'}
+                </span>
+                
+                {isLoading ? (
+                  <div className="p-4 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] flex items-center justify-center gap-2 text-[var(--text-muted)]">
+                    <RefreshCw className="w-4 h-4 animate-spin text-purple-400" />
+                    <span>Searching cover databases...</span>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-36 overflow-y-auto p-1">
+                    {candidates.map((cand, idx) => (
+                      <div
+                        key={idx}
+                        onClick={() => applyCandidate(cand)}
+                        className={`p-1.5 rounded-lg border cursor-pointer transition-all flex flex-col items-center gap-1 group text-center relative ${
+                          selectedCandidate === cand
+                            ? 'border-purple-400 bg-purple-950/40 ring-2 ring-purple-500/40'
+                            : 'border-[var(--border-subtle)] hover:border-purple-400/60 bg-[var(--bg-primary)]'
+                        }`}
+                      >
+                        {cand.coverUrl ? (
+                          <img 
+                            src={cand.coverUrl} 
+                            alt={cand.title}
+                            loading="lazy"
+                            className="w-14 h-20 object-cover rounded shadow-xs" 
+                          />
+                        ) : (
+                          <div className="w-14 h-20 bg-[var(--bg-secondary)] rounded flex items-center justify-center text-[9px] text-[var(--text-faint)]">
+                            No Cover
+                          </div>
+                        )}
+                        <span className="text-[9px] font-medium text-[var(--text-normal)] line-clamp-1 w-full">{cand.title}</span>
+                        <span className="text-[8px] text-[var(--text-faint)] line-clamp-1 w-full">{cand.author}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Metadata Form Fields */}
+          <div className="space-y-3 pt-3 border-t border-[var(--border-subtle)]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                  Title
+                </label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={e => setTitle(e.target.value)}
+                  className="w-full bg-[var(--bg-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-1.5 text-xs text-white outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                  Author / Creator
+                </label>
+                <input
+                  type="text"
+                  value={author}
+                  onChange={e => setAuthor(e.target.value)}
+                  className="w-full bg-[var(--bg-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-1.5 text-xs text-white outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                Synopsis / Description
+              </label>
+              <textarea
+                value={description}
+                onChange={e => setDescription(e.target.value)}
+                rows={3}
+                placeholder="Book or episode summary..."
+                className="w-full bg-[var(--bg-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg p-2.5 text-xs text-white outline-none resize-none leading-relaxed"
+              />
+            </div>
+          </div>
+
+          {/* 3. MULTI-EPISODE & SERIES CONNECTION */}
+          <div className="space-y-3 pt-3 border-t border-[var(--border-subtle)]">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-cyan-400" />
+                <span className="font-bold text-xs text-white">Multi-Episode & Series Connection</span>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800/40">
+                Connected Episodes
+              </span>
+            </div>
+
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Connect this item to other episodes or volumes. Content sharing the same Series Name connects in sequential order with auto-next transitions and Knowledge Graph edges.
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)]">
+              <div className="sm:col-span-2">
+                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                  Series / Show Name
+                </label>
+                <input
+                  type="text"
+                  value={seriesTitle}
+                  onChange={e => setSeriesTitle(e.target.value)}
+                  placeholder="e.g. Deep Work, Dan Carlin Hardcore History"
+                  className="w-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] focus:border-cyan-400 rounded-lg px-3 py-1.5 text-xs text-white outline-none"
+                />
+              </div>
+
+              <div className="flex gap-2">
+                <div className="w-1/2">
+                  <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                    Ep #
+                  </label>
+                  <input
+                    type="number"
+                    value={episodeNumber ?? ''}
+                    onChange={e => setEpisodeNumber(e.target.value ? parseInt(e.target.value, 10) : undefined)}
+                    placeholder="1"
+                    className="w-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] focus:border-cyan-400 rounded-lg px-3 py-1.5 text-xs text-white outline-none font-mono"
+                  />
+                </div>
+
+                <div className="w-1/2">
+                  <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                    Season
+                  </label>
+                  <input
+                    type="number"
+                    value={seasonNumber ?? 1}
+                    onChange={e => setSeasonNumber(e.target.value ? parseInt(e.target.value, 10) : undefined)}
+                    placeholder="1"
+                    className="w-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] focus:border-cyan-400 rounded-lg px-3 py-1.5 text-xs text-white outline-none font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Connected Episodes Shelf List */}
+            {connectedEpisodes.length > 0 && (
+              <div className="p-3 rounded-xl bg-cyan-950/20 border border-cyan-800/40 space-y-2">
+                <span className="text-[10px] font-semibold text-cyan-300 uppercase tracking-wider">
+                  Linked Episodes in Series ({connectedEpisodes.length + 1} Total):
+                </span>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {/* Current Item Chip */}
+                  <span className="px-2.5 py-1 rounded-lg bg-cyan-600 text-white text-[11px] font-medium flex items-center gap-1 shadow-xs">
+                    <span>Ep {episodeNumber || 1}: {title}</span>
+                    <span className="text-[9px] opacity-80">(This)</span>
+                  </span>
+
+                  {/* Connected items */}
+                  {connectedEpisodes.map(ep => (
+                    <button
+                      key={ep.id}
+                      onClick={() => {
+                        onClose();
+                        onSelectBook(ep);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-cyan-800/30 text-cyan-200 text-[11px] font-medium flex items-center gap-1 transition-all"
+                    >
+                      <span>Ep {ep.episodeNumber || 1}: {ep.title}</span>
+                      <ArrowRight className="w-3 h-3 text-cyan-400" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="px-6 py-3.5 bg-[var(--bg-secondary)] border-t border-[var(--border-subtle)] flex items-center justify-between">
+          <button
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-muted)] hover:text-white hover:bg-[var(--bg-tertiary)] transition-colors"
+          >
+            Cancel
+          </button>
+
+          <button
+            onClick={handleSave}
+            className="px-5 py-2 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold text-xs flex items-center gap-1.5 shadow-md transition-all"
+          >
+            <Check className="w-4 h-4" />
+            <span>Save Metadata & Thumbnail</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -127,6 +127,9 @@ export const DEMO_BOOKS: Book[] = [
     lastReadAt: Date.now() - 3600000,
     progress: 0.28,
     tags: ['fiction', 'existentialism', 'classics'],
+    coverUrl: 'https://covers.openlibrary.org/b/id/10523364-L.jpg',
+    publishYear: 1915,
+    publisher: 'Kurt Wolff Verlag',
     description: 'One morning, when Gregor Samsa woke from troubled dreams, he found himself transformed in his bed into a horrible vermin.'
   },
   {
@@ -141,6 +144,9 @@ export const DEMO_BOOKS: Book[] = [
     totalAudioDuration: 180,
     playbackSpeed: 1.0,
     tags: ['productivity', 'psychology', 'deep-work'],
+    coverUrl: 'https://covers.openlibrary.org/b/id/8315053-L.jpg',
+    publishYear: 2016,
+    publisher: 'Grand Central Publishing',
     description: 'Rules for focused success in a distracted world, with complete interactive timestamped transcripts and quote links.',
     hasTranscript: true,
     chapters: [
@@ -160,20 +166,50 @@ export const DEMO_BOOKS: Book[] = [
     currentPage: 8,
     totalPages: 48,
     tags: ['systems', 'complexity', 'mental-models'],
+    coverUrl: 'https://covers.openlibrary.org/b/id/8231856-L.jpg',
+    publishYear: 2008,
+    publisher: 'Chelsea Green Publishing',
     description: 'A primer on feedback loops, stocks and flows, and leverage points in complex systems.'
   },
   {
     id: 'demo-comic-1',
-    title: 'Cyberpunk Chronicles: Neon Rain',
+    title: 'Cyberpunk Chronicles: Neon Rain (Ep 1)',
     author: 'A. Torres & Studio',
     format: 'cbz',
-    addedAt: Date.now() - 86400000,
+    addedAt: Date.now() - 86400000 * 2,
     lastReadAt: Date.now() - 1800000,
     progress: 0.60,
     currentPage: 12,
     totalPages: 24,
     tags: ['manga', 'cyberpunk', 'sci-fi', 'graphic-novel'],
+    coverUrl: 'https://covers.openlibrary.org/b/id/11153244-L.jpg',
+    publishYear: 2024,
+    seriesId: 'series-cyberpunk-chronicles',
+    seriesTitle: 'Cyberpunk Chronicles',
+    episodeNumber: 1,
+    totalEpisodes: 2,
+    nextEpisodeId: 'demo-comic-2',
     description: 'In the high-density megacity of Neo-Kyoto, a memory broker encounters an unencrypted black-box consciousness.'
+  },
+  {
+    id: 'demo-comic-2',
+    title: 'Cyberpunk Chronicles: Ghost Signal (Ep 2)',
+    author: 'A. Torres & Studio',
+    format: 'cbz',
+    addedAt: Date.now() - 86400000,
+    lastReadAt: Date.now() - 600000,
+    progress: 0.10,
+    currentPage: 3,
+    totalPages: 28,
+    tags: ['manga', 'cyberpunk', 'sci-fi', 'graphic-novel'],
+    coverUrl: 'https://covers.openlibrary.org/b/id/12547191-L.jpg',
+    publishYear: 2024,
+    seriesId: 'series-cyberpunk-chronicles',
+    seriesTitle: 'Cyberpunk Chronicles',
+    episodeNumber: 2,
+    totalEpisodes: 2,
+    prevEpisodeId: 'demo-comic-1',
+    description: 'Pursued across Sector 9, the fractured AI core begins broadcasting decentralized beacon frequencies.'
   },
   {
     id: 'demo-md-1',
@@ -184,6 +220,9 @@ export const DEMO_BOOKS: Book[] = [
     lastReadAt: Date.now() - 86400000,
     progress: 0.85,
     tags: ['habits', 'self-improvement', 'psychology'],
+    coverUrl: 'https://covers.openlibrary.org/b/id/12885611-L.jpg',
+    publishYear: 2018,
+    publisher: 'Avery / Penguin Random House',
     description: 'Tiny Changes, Remarkable Results: An easy & proven way to build good habits & break bad ones.'
   }
 ];

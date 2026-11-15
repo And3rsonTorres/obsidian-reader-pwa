@@ -30,6 +30,8 @@ interface AudioBookPlayerProps {
   onExtractQuoteToNote: (quote: string, timestamp: number) => void;
   onUpdateProgress: (time: number, duration: number) => void;
   onAppendTranscriptCue?: (cue: TranscriptCue) => void;
+  onNextEpisode?: () => void;
+  onPrevEpisode?: () => void;
 }
 
 export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
@@ -37,7 +39,9 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   transcript,
   onExtractQuoteToNote,
   onUpdateProgress,
-  onAppendTranscriptCue
+  onAppendTranscriptCue,
+  onNextEpisode,
+  onPrevEpisode
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(book.currentAudioTime || 0);
@@ -66,6 +70,9 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
           const next = prev + 0.25 * playbackSpeed;
           if (next >= duration) {
             setIsPlaying(false);
+            if (onNextEpisode) {
+              setTimeout(() => onNextEpisode(), 500);
+            }
             return duration;
           }
           return next;
@@ -290,21 +297,32 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
       <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
         {/* Left Player Card */}
         <div className="w-full md:w-80 border-r border-[var(--border-subtle)] bg-[var(--bg-primary)] p-6 flex flex-col justify-between shrink-0">
-          {/* Cover & Visualizer */}
           <div className="space-y-4">
-            <div className="w-full aspect-square rounded-2xl bg-gradient-to-br from-purple-900/60 to-indigo-950/80 border border-purple-500/20 shadow-xl flex flex-col items-center justify-center p-6 text-center relative overflow-hidden">
-              <div className="w-20 h-20 rounded-full bg-purple-500/20 border border-purple-400/30 flex items-center justify-center mb-3">
-                <span className="text-3xl text-purple-300">🎧</span>
-              </div>
-              <div className="font-semibold text-sm text-[var(--text-normal)] line-clamp-2">{book.title}</div>
-              <div className="text-xs text-[var(--text-faint)] mt-1">{book.author}</div>
+            {/* Cover & Visualizer */}
+            <div className="w-full aspect-square rounded-2xl bg-gradient-to-br from-purple-900/60 to-indigo-950/80 border border-purple-500/20 shadow-xl flex flex-col items-center justify-center p-6 text-center relative overflow-hidden group">
+              {book.coverUrl ? (
+                <img
+                  src={book.coverUrl}
+                  alt={book.title}
+                  loading="lazy"
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+              ) : (
+                <>
+                  <div className="w-20 h-20 rounded-full bg-purple-500/20 border border-purple-400/30 flex items-center justify-center mb-3">
+                    <span className="text-3xl text-purple-300">🎧</span>
+                  </div>
+                  <div className="font-semibold text-sm text-[var(--text-normal)] line-clamp-2">{book.title}</div>
+                  <div className="text-xs text-[var(--text-faint)] mt-1">{book.author}</div>
+                </>
+              )}
 
               {/* Animated waveform bars when playing */}
-              <div className="absolute bottom-4 left-6 right-6 flex items-end justify-center gap-1 h-6">
+              <div className="absolute bottom-3 left-4 right-4 flex items-end justify-center gap-1 h-6 bg-black/50 backdrop-blur-xs py-1 px-3 rounded-xl border border-white/10">
                 {[12, 24, 18, 30, 16, 28, 22, 14, 26, 20].map((h, i) => (
                   <div
                     key={i}
-                    className="w-1.5 bg-purple-400/70 rounded-full transition-all duration-300"
+                    className="w-1.5 bg-purple-400/90 rounded-full transition-all duration-300"
                     style={{
                       height: isPlaying ? `${Math.max(4, (h * Math.sin(currentTime * 3 + i)))}px` : '4px'
                     }}
@@ -312,6 +330,36 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Connected Series info if applicable */}
+            {book.seriesTitle && (
+              <div className="bg-amber-950/40 border border-amber-800/40 rounded-xl p-2.5 flex items-center justify-between text-xs">
+                <div className="min-w-0 pr-2">
+                  <div className="text-[10px] uppercase font-mono text-amber-400 font-semibold tracking-wider">Series Episode</div>
+                  <div className="text-amber-200 font-medium truncate">{book.seriesTitle} {book.episodeNumber ? `• Ep ${book.episodeNumber}` : ''}</div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onPrevEpisode && (
+                    <button
+                      onClick={onPrevEpisode}
+                      className="p-1 rounded bg-amber-900/60 hover:bg-amber-800 text-amber-200 text-xs transition-colors"
+                      title="Previous Episode"
+                    >
+                      ⏮
+                    </button>
+                  )}
+                  {onNextEpisode && (
+                    <button
+                      onClick={onNextEpisode}
+                      className="p-1 rounded bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors"
+                      title="Next Episode"
+                    >
+                      ⏭
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Chapters list */}
             {book.chapters && (
