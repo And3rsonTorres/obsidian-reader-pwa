@@ -2,6 +2,7 @@ import { createClient, Client } from '@libsql/client/web';
 import { VaultNote } from '@/types/vault';
 import { Book, BookHighlight } from '@/types/book';
 import { HabitDayLog } from '@/types/habit';
+import { SyncCodePayload } from '@/types/sync';
 import { EncryptedPayload } from '@/lib/crypto/vaultCrypto';
 import { workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 
@@ -59,6 +60,15 @@ export async function initTursoSchema(client: Client): Promise<void> {
       salt TEXT NOT NULL,
       version INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS device_sync_sessions (
+      code TEXT PRIMARY KEY,
+      encrypted_payload TEXT NOT NULL,
+      iv TEXT NOT NULL,
+      salt TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
     );
   `);
 }
@@ -242,3 +252,113 @@ export async function fetchHabitsFromTurso(
   }
   return decryptedHabits;
 }
+
+// Device Sync Session Pairing
+export async function createDeviceSyncSession(
+  client: Client,
+  code: string,
+  payload: SyncCodePayload,
+  pin: string
+): Promise<boolean> {
+  await initTursoSchema(client);
+  const encrypted = await workerEncryptData(payload, pin);
+  const now = Date.now();
+  const expiresAt = now + 15 * 60 * 1000; // 15 minutes TTL
+
+  await client.execute({
+    sql: `
+      INSERT INTO device_sync_sessions (code, encrypted_payload, iv, salt, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(code) DO UPDATE SET
+        encrypted_payload = excluded.encrypted_payload,
+        iv = excluded.iv,
+        salt = excluded.salt,
+        created_at = excluded.created_at,
+        expires_at = excluded.expires_at
+    `,
+    args: [
+      code.toUpperCase().trim(),
+      encrypted.ciphertext,
+      encrypted.iv,
+      encrypted.salt,
+      now,
+      expiresAt
+    ]
+  });
+  return true;
+}
+
+export async function redeemDeviceSyncSession(
+  client: Client,
+  code: string,
+  pin: string
+): Promise<SyncCodePayload | null> {
+  await initTursoSchema(client);
+  const now = Date.now();
+  const result = await client.execute({
+    sql: 'SELECT * FROM device_sync_sessions WHERE code = ? AND expires_at > ?',
+    args: [code.toUpperCase().trim(), now]
+  });
+
+  if (result.rows.length === 0) {
+    return null;
+  }
+
+  const row = result.rows[0];
+  const payload: EncryptedPayload = {
+    ciphertext: row.encrypted_payload as string,
+    iv: row.iv as string,
+    salt: row.salt as string,
+    version: 1
+  };
+
+  try {
+    const decrypted = await workerDecryptData<SyncCodePayload>(payload, pin);
+    return decrypted;
+  } catch (err) {
+    console.error('Failed to decrypt device sync session with provided code/pin', err);
+    throw new Error('Incorrect sync code or pairing PIN');
+  }
+}
+
+// Direct URL/QR Code Serialization (fallback or direct device-to-device)
+export function encodeDirectSyncCode(payload: SyncCodePayload): string {
+  try {
+    const jsonStr = JSON.stringify(payload);
+    // Base64 URL-safe encode
+    if (typeof window !== 'undefined') {
+      return window.btoa(encodeURIComponent(jsonStr))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+    }
+    return Buffer.from(encodeURIComponent(jsonStr)).toString('base64url');
+  } catch (e) {
+    console.error('Failed to encode direct sync code', e);
+    return '';
+  }
+}
+
+export function decodeDirectSyncCode(codeStr: string): SyncCodePayload | null {
+  try {
+    let base64 = codeStr.replace(/-/g, '+').replace(/_/g, '/');
+    while (base64.length % 4) {
+      base64 += '=';
+    }
+    let jsonStr = '';
+    if (typeof window !== 'undefined') {
+      jsonStr = decodeURIComponent(window.atob(base64));
+    } else {
+      jsonStr = decodeURIComponent(Buffer.from(base64, 'base64').toString('utf-8'));
+    }
+    const parsed = JSON.parse(jsonStr) as SyncCodePayload;
+    if (parsed && parsed.version) {
+      return parsed;
+    }
+    return null;
+  } catch (e) {
+    console.error('Failed to decode direct sync code', e);
+    return null;
+  }
+}
+

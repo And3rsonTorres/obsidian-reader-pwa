@@ -16,7 +16,8 @@ import {
   Brain,
   Lightbulb,
   Maximize2,
-  Trash2
+  Trash2,
+  Smartphone
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -46,6 +47,7 @@ interface CommandPaletteProps {
   onOpenSpotlightSearch?: () => void;
   onToggleImmersiveReading?: () => void;
   onClearSlate?: () => void;
+  onOpenDeviceSync?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -63,7 +65,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onConnectLocalFolder,
   onOpenSpotlightSearch,
   onToggleImmersiveReading,
-  onClearSlate
+  onClearSlate,
+  onOpenDeviceSync
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -71,6 +74,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   // Define static commands
   const staticCommands: CommandItem[] = [
+    {
+      id: 'cmd-device-sync',
+      title: 'Device Sync: Pair with Code & Access Books on Other Devices',
+      category: 'Commands',
+      icon: <Smartphone className="w-4 h-4 text-cyan-400" />,
+      action: () => { onClose(); if (onOpenDeviceSync) onOpenDeviceSync(); }
+    },
     {
       id: 'cmd-upload-content',
       title: 'Upload Content: Add Books, Audio, or Notes (.epub, .pdf, .mp3, .cbz, .md)',

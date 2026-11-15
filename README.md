@@ -12,7 +12,13 @@ An advanced, local-first Progressive Web App (PWA) reader for **EPUB, PDF, Audio
 - **Zero-Knowledge Architecture:** The remote Turso database stores only encrypted ciphertext, IVs, and salts. Only the client with the master passphrase can decrypt the data.
 - **Bi-Directional Push & Pull:** One-click "Encrypt & Push to Turso" and "Pull & Decrypt from Turso" with real-time status badges in the Obsidian status bar.
 
-### 🔥 2. Reading Habit Meter & Streak Tracker
+### 📲 2. Cross-Device Vault Sync (Pair with 6-Character Code)
+- **Zero-Friction Device Linking:** Get your personal library and notes on your phone, tablet, or another laptop without re-typing long database URLs or JWT tokens.
+- **Temporary 15-Minute Link Code:** Generate a human-friendly pairing code (e.g. `VLT-8K2P`) on your primary computer.
+- **Instant Cloud Pull:** Open the app on your second device, click **"Device Sync"** or enter the code in the clean slate view to instantly download your encrypted books, literature notes, and reading streaks.
+- **Auto-Sync URL Links:** Supports 1-click shareable URLs (`https://your-domain.vercel.app/?sync=VLT-8K2P`) for instant pairing.
+
+### 🔥 3. Reading Habit Meter & Streak Tracker
 - **Daily Target Milestone:** Configurable reading goals (e.g. 20 min/day or 15 pages/day) with an animated circular progress ring.
 - **Streak & Volume Counters:** Real-time current streak (days in a row), all-time longest streak, and total hours read.
 - **Obsidian 30-Day Heatmap:** Visual activity calendar grid showing reading density and goal milestones.

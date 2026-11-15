@@ -15,7 +15,9 @@ import {
   Lock,
   RefreshCw,
   ShieldCheck,
-  AlertCircle
+  AlertCircle,
+  Smartphone,
+  KeyRound
 } from 'lucide-react';
 import { WorkspaceSettings } from '@/types/workspace';
 
@@ -28,6 +30,7 @@ interface SettingsModalProps {
   onExportVaultZip: () => void;
   onSyncTurso?: (url: string, token: string, passphrase: string) => Promise<{ success: boolean; message: string }>;
   onPullTurso?: (url: string, token: string, passphrase: string) => Promise<{ success: boolean; message: string }>;
+  onOpenDeviceSync?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -38,7 +41,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClearAllData,
   onExportVaultZip,
   onSyncTurso,
-  onPullTurso
+  onPullTurso,
+  onOpenDeviceSync
 }) => {
   const [tursoUrl, setTursoUrl] = useState(settings.tursoUrl || '');
   const [tursoToken, setTursoToken] = useState(settings.tursoAuthToken || '');
@@ -243,6 +247,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
             </div>
+          </div>
+
+          {/* CROSS-DEVICE VAULT SYNC (PAIR WITH CODE) */}
+          <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-purple-400" />
+                <span className="font-bold text-sm text-[var(--text-normal)]">Cross-Device Vault Pairing</span>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-800/40">
+                Sync Code
+              </span>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+              Generate a 6-character code on this device to quickly link your phone, tablet, or another computer and download all your books and notes without typing complex URLs or database tokens.
+            </p>
+            <button
+              onClick={() => {
+                onClose();
+                onOpenDeviceSync?.();
+              }}
+              className="w-full py-2.5 px-4 rounded-xl bg-purple-950/40 hover:bg-purple-900/40 border border-purple-500/40 flex items-center justify-between text-purple-200 transition-colors"
+            >
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-purple-400" />
+                <span className="font-semibold">Open Device Sync / Pair with Code</span>
+              </div>
+              <span className="text-xs">↗</span>
+            </button>
           </div>
 
           {/* STORAGE & DATA */}

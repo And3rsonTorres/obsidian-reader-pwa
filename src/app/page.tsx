@@ -26,7 +26,8 @@ import {
   Lightbulb,
   Maximize2,
   Minimize2,
-  Trash2
+  Trash2,
+  Smartphone
 } from 'lucide-react';
 
 // Types
@@ -111,6 +112,7 @@ import { DailyInspirations } from '@/components/inspirations/DailyInspirations';
 import { ImportModal } from '@/components/modals/ImportModal';
 import { SettingsModal } from '@/components/modals/SettingsModal';
 import { SpotlightSearchModal } from '@/components/modals/SpotlightSearchModal';
+import { DeviceSyncModal } from '@/components/modals/DeviceSyncModal';
 
 export default function Home() {
   // Core Data
@@ -146,6 +148,8 @@ export default function Home() {
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isTourOpen, setIsTourOpen] = useState(false);
   const [isClearSlateModalOpen, setIsClearSlateModalOpen] = useState(false);
+  const [isDeviceSyncModalOpen, setIsDeviceSyncModalOpen] = useState(false);
+  const [syncInitialCode, setSyncInitialCode] = useState('');
 
   // FSA Local Folder Handle
   const [dirHandle, setDirHandle] = useState<FileSystemDirectoryHandle | null>(null);
@@ -193,6 +197,14 @@ export default function Home() {
       }
       if (storedNotes.length > 0) {
         setSelectedNote(storedNotes[0]);
+      }
+      if (typeof window !== 'undefined') {
+        const urlParams = new URLSearchParams(window.location.search);
+        const codeParam = urlParams.get('sync') || urlParams.get('code');
+        if (codeParam) {
+          setSyncInitialCode(codeParam);
+          setIsDeviceSyncModalOpen(true);
+        }
       }
 
       setIsLoaded(true);
@@ -821,6 +833,7 @@ export default function Home() {
             onLoadDemoData={handleLoadDemoData}
             hasBooksOrNotes={books.length > 0 || notes.length > 0}
             onClearSlate={() => setIsClearSlateModalOpen(true)}
+            onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
           />
         )}
 
@@ -1004,6 +1017,15 @@ export default function Home() {
               </button>
 
               <button
+                onClick={() => setIsDeviceSyncModalOpen(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-cyan-950/40 hover:bg-cyan-900/50 border border-cyan-800/40 text-cyan-300 transition-all shadow-sm"
+                title="Cross-Device Vault Sync: Pair with Code & Access Books on Other Devices"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Device Sync</span>
+              </button>
+
+              <button
                 onClick={() => toggleImmersiveReading(true)}
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/40 border border-emerald-800/40 transition-all shadow-sm"
                 title="Enter Read-Only Zen Mode (Distraction-Free, No Split Screen)"
@@ -1103,14 +1125,23 @@ export default function Home() {
                       <span className="px-2 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-purple-400">Markdown (.md)</span>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-md mx-auto pt-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-xl mx-auto pt-2">
                       <button
                         onClick={() => setIsImportModalOpen(true)}
                         className="p-4 rounded-xl bg-[var(--accent)] hover:opacity-95 border border-purple-400/50 text-left transition-all group shadow-lg shadow-purple-950/50"
                       >
                         <Upload className="w-5 h-5 text-white mb-2 group-hover:scale-110 transition-transform" />
-                        <div className="font-semibold text-xs text-white">Upload Your Content</div>
-                        <div className="text-[11px] text-purple-200 mt-1">Add .epub, .pdf, .mp3, .cbz, or .md files</div>
+                        <div className="font-semibold text-xs text-white">Upload Content</div>
+                        <div className="text-[11px] text-purple-200 mt-1">EPUB, PDF, MP3, CBZ, MD</div>
+                      </button>
+
+                      <button
+                        onClick={() => setIsDeviceSyncModalOpen(true)}
+                        className="p-4 rounded-xl bg-cyan-950/40 hover:bg-cyan-900/40 border border-cyan-800/50 text-left transition-all group shadow-sm"
+                      >
+                        <Smartphone className="w-5 h-5 text-cyan-400 mb-2 group-hover:scale-110 transition-transform" />
+                        <div className="font-semibold text-xs text-cyan-200">Pair with Code</div>
+                        <div className="text-[11px] text-cyan-400/80 mt-1">Get books from another device</div>
                       </button>
 
                       <button
@@ -1119,7 +1150,7 @@ export default function Home() {
                       >
                         <FolderOpen className="w-5 h-5 text-sky-400 mb-2 group-hover:scale-110 transition-transform" />
                         <div className="font-semibold text-xs text-white">Link Local Folder</div>
-                        <div className="text-[11px] text-[var(--text-faint)] mt-1">Connect your local disk vault</div>
+                        <div className="text-[11px] text-[var(--text-faint)] mt-1">Connect disk folder</div>
                       </button>
                     </div>
 
@@ -1542,6 +1573,7 @@ export default function Home() {
         onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
         onToggleImmersiveReading={() => toggleImmersiveReading()}
         onClearSlate={() => setIsClearSlateModalOpen(true)}
+        onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
       />
 
       <ImportModal
@@ -1576,6 +1608,38 @@ export default function Home() {
         onExportVaultZip={handleExportVaultZip}
         onSyncTurso={handleSyncTurso}
         onPullTurso={handlePullTurso}
+        onOpenDeviceSync={() => {
+          setIsSettingsModalOpen(false);
+          setIsDeviceSyncModalOpen(true);
+        }}
+      />
+
+      {/* Cross-Device Vault Sync Modal (Pair with Code) */}
+      <DeviceSyncModal
+        isOpen={isDeviceSyncModalOpen}
+        onClose={() => setIsDeviceSyncModalOpen(false)}
+        settings={settings}
+        onUpdateSettings={async (newSettings) => {
+          setSettings(newSettings);
+          await dbSaveSettings(newSettings);
+        }}
+        onSyncComplete={async () => {
+          if (settings.tursoUrl && settings.tursoAuthToken && settings.encryptionPassphrase) {
+            await handlePullTurso(settings.tursoUrl, settings.tursoAuthToken, settings.encryptionPassphrase);
+          }
+          const updatedBooks = await getBooks();
+          const updatedNotes = await getNotes();
+          const updatedHabits = await getHabitLogs();
+          setBooks(updatedBooks);
+          setNotes(updatedNotes);
+          setHabitLogs(updatedHabits);
+          if (updatedBooks.length > 0) {
+            setSelectedBook(updatedBooks[0]);
+          }
+        }}
+        booksCount={books.length}
+        notesCount={notes.length}
+        initialCode={syncInitialCode}
       />
 
       <GuidedTour

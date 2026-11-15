@@ -8,11 +8,12 @@ import {
   Search, 
   Command, 
   Upload, 
-  HelpCircle, 
-  Settings, 
+  HelpCircle,
+  Settings,
   Download,
   Sparkles,
-  Trash2
+  Trash2,
+  Smartphone
 } from 'lucide-react';
 import { PrimaryHub, ActiveView } from '@/types/workspace';
 
@@ -29,6 +30,7 @@ interface RibbonBarProps {
   onLoadDemoData: () => void;
   hasBooksOrNotes: boolean;
   onClearSlate?: () => void;
+  onOpenDeviceSync?: () => void;
 }
 
 export const RibbonBar: React.FC<RibbonBarProps> = ({
@@ -43,7 +45,8 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
   onStartTour,
   onLoadDemoData,
   hasBooksOrNotes,
-  onClearSlate
+  onClearSlate,
+  onOpenDeviceSync
 }) => {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [isInstallable, setIsInstallable] = useState(false);
@@ -235,6 +238,17 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
             className="p-2.5 rounded-md text-[var(--text-faint)] hover:text-rose-400 hover:bg-rose-950/40 transition-colors"
           >
             <Trash2 className="w-4 h-4" />
+          </button>
+        )}
+
+        {/* Device Sync Pairing */}
+        {onOpenDeviceSync && (
+          <button
+            onClick={onOpenDeviceSync}
+            title="Cross-Device Vault Sync (Pair with Code)"
+            className="p-2.5 rounded-md text-cyan-400 hover:text-cyan-300 hover:bg-cyan-950/40 transition-colors"
+          >
+            <Smartphone className="w-4 h-4" />
           </button>
         )}
 
