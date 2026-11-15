@@ -14,7 +14,8 @@ import {
   HardDrive,
   Headphones,
   Image as ImageIcon,
-  Trash2
+  Trash2,
+  Upload
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -36,6 +37,7 @@ interface LeftSidebarProps {
   setActiveTab: (tab: SidebarTab) => void;
   currentBookToc?: { title: string; chapterIndex: number }[];
   onSelectTocChapter?: (index: number) => void;
+  onOpenImportModal?: () => void;
 }
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
@@ -53,7 +55,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   activeTab,
   setActiveTab,
   currentBookToc,
-  onSelectTocChapter
+  onSelectTocChapter,
+  onOpenImportModal
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -128,6 +131,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </div>
 
         <div className="flex items-center gap-1">
+          {onOpenImportModal && (
+            <button
+              onClick={onOpenImportModal}
+              title="Upload Content: Add Books, Audio, or Notes"
+              className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--accent)] hover:text-purple-300 transition-colors"
+            >
+              <Upload className="w-3.5 h-3.5" />
+            </button>
+          )}
           {activeTab === 'explorer' && (
             <button
               onClick={onCreateNote}
@@ -168,12 +180,29 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <div className="space-y-1">
             <div className="flex items-center justify-between px-2 py-1 text-[var(--text-faint)] text-[11px] font-semibold uppercase tracking-wider">
               <span>Library ({filteredBooks.length})</span>
+              {onOpenImportModal && (
+                <button
+                  onClick={onOpenImportModal}
+                  className="text-[10px] text-[var(--accent)] hover:underline capitalize"
+                >
+                  + Add
+                </button>
+              )}
             </div>
 
             {filteredBooks.length === 0 ? (
-              <div className="p-4 text-center text-[var(--text-muted)]">
-                <p>No books found.</p>
-                <p className="text-[11px] text-[var(--text-faint)] mt-1">Import a file or load demo books.</p>
+              <div className="p-4 text-center text-[var(--text-muted)] space-y-2">
+                <p className="text-xs font-medium text-[var(--text-normal)]">No books in library</p>
+                <p className="text-[11px] text-[var(--text-faint)]">Clean slate ready for your books.</p>
+                {onOpenImportModal && (
+                  <button
+                    onClick={onOpenImportModal}
+                    className="mt-2 w-full px-2.5 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 shadow-sm transition-all"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Upload Content</span>
+                  </button>
+                )}
               </div>
             ) : (
               filteredBooks.map((book) => {

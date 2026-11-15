@@ -11,7 +11,8 @@ import {
   HelpCircle, 
   Settings, 
   Download,
-  Sparkles
+  Sparkles,
+  Trash2
 } from 'lucide-react';
 import { PrimaryHub, ActiveView } from '@/types/workspace';
 
@@ -27,6 +28,7 @@ interface RibbonBarProps {
   onStartTour: () => void;
   onLoadDemoData: () => void;
   hasBooksOrNotes: boolean;
+  onClearSlate?: () => void;
 }
 
 export const RibbonBar: React.FC<RibbonBarProps> = ({
@@ -40,7 +42,8 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
   onOpenSettingsModal,
   onStartTour,
   onLoadDemoData,
-  hasBooksOrNotes
+  hasBooksOrNotes,
+  onClearSlate
 }) => {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [isInstallable, setIsInstallable] = useState(false);
@@ -221,6 +224,17 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
             className="p-2.5 rounded-md text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/40 transition-colors"
           >
             <Download className="w-4 h-4" />
+          </button>
+        )}
+
+        {/* Clear Slate Button */}
+        {hasBooksOrNotes && onClearSlate && (
+          <button
+            onClick={onClearSlate}
+            title="Clear Slate (Reset to empty vault)"
+            className="p-2.5 rounded-md text-[var(--text-faint)] hover:text-rose-400 hover:bg-rose-950/40 transition-colors"
+          >
+            <Trash2 className="w-4 h-4" />
           </button>
         )}
 

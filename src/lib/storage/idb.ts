@@ -154,9 +154,10 @@ export async function deleteFlashcard(cardId: string): Promise<void> {
   await set('obsidian_flashcards', filtered);
 }
 
-// Clear all
+// Clear all (Clean Slate)
 export async function clearAllData(): Promise<void> {
   await set(KEYS.BOOKS_LIST, []);
   await set(KEYS.NOTES_LIST, []);
   await set('obsidian_flashcards', []);
+  await set('obsidian_habit_logs', {});
 }

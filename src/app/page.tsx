@@ -25,7 +25,8 @@ import {
   Brain,
   Lightbulb,
   Maximize2,
-  Minimize2
+  Minimize2,
+  Trash2
 } from 'lucide-react';
 
 // Types
@@ -144,6 +145,7 @@ export default function Home() {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isTourOpen, setIsTourOpen] = useState(false);
+  const [isClearSlateModalOpen, setIsClearSlateModalOpen] = useState(false);
 
   // FSA Local Folder Handle
   const [dirHandle, setDirHandle] = useState<FileSystemDirectoryHandle | null>(null);
@@ -182,43 +184,7 @@ export default function Home() {
       setHabitLogs(storedHabits);
       setHabitGoal(storedGoal);
 
-      if (storedCards.length === 0) {
-        const todayStr = new Date().toISOString().split('T')[0];
-        const initialCards: Flashcard[] = [
-          {
-            id: 'card-init-1',
-            bookTitle: 'Atomic Habits',
-            sourceQuote: 'You do not rise to the level of your goals. You fall to the level of your systems.',
-            front: 'What is the relationship between goals and systems according to Atomic Habits?',
-            back: 'You do not rise to the level of your goals. You fall to the level of your systems. Focus on building compounding daily rituals rather than obsessive target outcomes.',
-            citation: 'Chapter 1: The Surprising Power of Atomic Habits',
-            interval: 1,
-            repetitions: 0,
-            easeFactor: 2.5,
-            nextReviewDate: todayStr,
-            createdAt: Date.now(),
-            tags: ['habits', 'systems', 'productivity']
-          },
-          {
-            id: 'card-init-2',
-            bookTitle: 'Building a Second Brain',
-            sourceQuote: 'Your mind is for having ideas, not holding them.',
-            front: 'What is the primary purpose of externalizing personal knowledge in PKM (Obsidian)?',
-            back: 'Externalizing ideas frees cognitive working memory for creative synthesis and associative thinking rather than anxious retention.',
-            citation: 'Introduction: The Second Brain Method',
-            interval: 1,
-            repetitions: 0,
-            easeFactor: 2.5,
-            nextReviewDate: todayStr,
-            createdAt: Date.now(),
-            tags: ['pkm', 'obsidian', 'knowledge']
-          }
-        ];
-        await dbSaveFlashcards(initialCards);
-        setCards(initialCards);
-      } else {
-        setCards(storedCards);
-      }
+      setCards(storedCards);
 
       if (storedBooks.length > 0) {
         setSelectedBook(storedBooks[0]);
@@ -337,12 +303,46 @@ export default function Home() {
     }
     await dbSaveTranscript(DEMO_TRANSCRIPT);
 
+    // Seed sample flashcards
+    const todayStr = new Date().toISOString().split('T')[0];
+    const initialCards: Flashcard[] = [
+      {
+        id: 'card-init-1',
+        bookTitle: 'Atomic Habits',
+        sourceQuote: 'You do not rise to the level of your goals. You fall to the level of your systems.',
+        front: 'What is the relationship between goals and systems according to Atomic Habits?',
+        back: 'You do not rise to the level of your goals. You fall to the level of your systems. Focus on building compounding daily rituals rather than obsessive target outcomes.',
+        citation: 'Chapter 1: The Surprising Power of Atomic Habits',
+        interval: 1,
+        repetitions: 0,
+        easeFactor: 2.5,
+        nextReviewDate: todayStr,
+        createdAt: Date.now(),
+        tags: ['habits', 'systems', 'productivity']
+      },
+      {
+        id: 'card-init-2',
+        bookTitle: 'Building a Second Brain',
+        sourceQuote: 'Your mind is for having ideas, not holding them.',
+        front: 'What is the primary purpose of externalizing personal knowledge in PKM (Obsidian)?',
+        back: 'Externalizing ideas frees cognitive working memory for creative synthesis and associative thinking rather than anxious retention.',
+        citation: 'Introduction: The Second Brain Method',
+        interval: 1,
+        repetitions: 0,
+        easeFactor: 2.5,
+        nextReviewDate: todayStr,
+        createdAt: Date.now(),
+        tags: ['pkm', 'obsidian', 'knowledge']
+      }
+    ];
+    await dbSaveFlashcards(initialCards);
+    setCards(initialCards);
+
     // Seed habit logs with initial active streak
     const today = new Date();
     for (let i = 0; i < 7; i++) {
       const d = new Date(today);
       d.setDate(d.getDate() - i);
-      const dateKey = d.toISOString().split('T')[0];
       await logReadingSession(25, 12, 'Atomic Habits & Feedback Loops');
     }
     const updatedHabits = await getHabitLogs();
@@ -356,12 +356,14 @@ export default function Home() {
     setActiveView('library');
   }, []);
 
-  // Clear all data
+  // Clear all data (Clean Slate)
   const handleClearAll = useCallback(async () => {
     await dbClearAllData();
     setBooks([]);
     setNotes([]);
     setHighlights([]);
+    setTranscripts({});
+    setCards([]);
     setHabitLogs({});
     setSelectedBook(null);
     setSelectedNote(null);
@@ -818,6 +820,7 @@ export default function Home() {
             onStartTour={() => setIsTourOpen(true)}
             onLoadDemoData={handleLoadDemoData}
             hasBooksOrNotes={books.length > 0 || notes.length > 0}
+            onClearSlate={() => setIsClearSlateModalOpen(true)}
           />
         )}
 
@@ -837,6 +840,7 @@ export default function Home() {
             hasFsaConnected={!!dirHandle}
             activeTab={sidebarTab}
             setActiveTab={setSidebarTab}
+            onOpenImportModal={() => setIsImportModalOpen(true)}
           />
         )}
 
@@ -991,8 +995,17 @@ export default function Home() {
 
             <div className="flex items-center gap-2">
               <button
+                onClick={() => setIsImportModalOpen(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--accent)] hover:opacity-90 text-white shadow-sm transition-all"
+                title="Upload Content: EPUB, PDF, Audiobook, Comics, or Markdown notes"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload Content</span>
+              </button>
+
+              <button
                 onClick={() => toggleImmersiveReading(true)}
-                className="flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[11px] font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/40 border border-emerald-800/40 transition-all shadow-sm"
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/40 border border-emerald-800/40 transition-all shadow-sm"
                 title="Enter Read-Only Zen Mode (Distraction-Free, No Split Screen)"
               >
                 <Maximize2 className="w-3 h-3" />
@@ -1007,6 +1020,17 @@ export default function Home() {
                 <Search className="w-3 h-3" />
                 <span className="hidden sm:inline font-mono text-[10px]">Spotlight</span>
               </button>
+
+              {(books.length > 0 || notes.length > 0) && (
+                <button
+                  onClick={() => setIsClearSlateModalOpen(true)}
+                  className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--text-faint)] hover:text-rose-400 hover:bg-rose-950/30 transition-all"
+                  title="Clear Slate: Reset to empty vault so you can add your content"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">Clear Slate</span>
+                </button>
+              )}
 
               <button
                 onClick={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
@@ -1055,35 +1079,56 @@ export default function Home() {
                 {books.length === 0 && notes.length === 0 ? (
                   <div className="max-w-2xl mx-auto py-12 text-center space-y-6">
                     <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-900 mx-auto flex items-center justify-center shadow-xl shadow-purple-950/50">
-                      <span className="text-white text-2xl font-bold">◈</span>
+                      <Upload className="w-8 h-8 text-white" />
                     </div>
 
                     <div>
-                      <h1 className="text-2xl font-bold text-[var(--text-normal)]">
-                        Obsidian Reader PWA
+                      <span className="text-[10px] font-mono uppercase tracking-widest text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800/40">
+                        Clean Slate Ready
+                      </span>
+                      <h1 className="text-2xl font-bold text-[var(--text-normal)] mt-2">
+                        Add Your Reading Content
                       </h1>
                       <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto mt-2 leading-relaxed">
-                        A local-first multi-format reading system with Turso zero-knowledge encryption, habit streaks, synced transcripts, and interactive Knowledge Graph.
+                        Your vault is completely fresh. Upload your books and notes to start reading, highlighting, and tracking reading streaks offline with zero-knowledge encryption.
                       </p>
+                    </div>
+
+                    {/* Supported Format Badges */}
+                    <div className="flex flex-wrap items-center justify-center gap-1.5 text-[10px] font-mono text-[var(--text-muted)] max-w-md mx-auto">
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-emerald-400">EPUB</span>
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-rose-400">PDF</span>
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-amber-400">MP3 / Audio</span>
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-cyan-400">CBZ / Manga</span>
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-purple-400">Markdown (.md)</span>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-md mx-auto pt-2">
                       <button
-                        onClick={handleLoadDemoData}
-                        className="p-4 rounded-xl bg-gradient-to-br from-purple-900/40 to-indigo-950/60 border border-purple-500/40 hover:border-purple-400 text-left transition-all group shadow-lg"
+                        onClick={() => setIsImportModalOpen(true)}
+                        className="p-4 rounded-xl bg-[var(--accent)] hover:opacity-95 border border-purple-400/50 text-left transition-all group shadow-lg shadow-purple-950/50"
                       >
-                        <Sparkles className="w-5 h-5 text-purple-400 mb-2 group-hover:scale-110 transition-transform" />
-                        <div className="font-semibold text-xs text-white">Load Interactive Examples</div>
-                        <div className="text-[11px] text-[var(--text-faint)] mt-1">EPUB, PDF, Audiobook + Transcripts, Habit Meter & Graph</div>
+                        <Upload className="w-5 h-5 text-white mb-2 group-hover:scale-110 transition-transform" />
+                        <div className="font-semibold text-xs text-white">Upload Your Content</div>
+                        <div className="text-[11px] text-purple-200 mt-1">Add .epub, .pdf, .mp3, .cbz, or .md files</div>
                       </button>
 
                       <button
-                        onClick={() => setIsImportModalOpen(true)}
+                        onClick={handleConnectLocalFolder}
                         className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-[var(--border-focus)] text-left transition-all group"
                       >
-                        <Upload className="w-5 h-5 text-emerald-400 mb-2 group-hover:scale-110 transition-transform" />
-                        <div className="font-semibold text-xs text-white">Import Your Books</div>
-                        <div className="text-[11px] text-[var(--text-faint)] mt-1">Add .epub, .pdf, .mp3, .cbz, or local folder</div>
+                        <FolderOpen className="w-5 h-5 text-sky-400 mb-2 group-hover:scale-110 transition-transform" />
+                        <div className="font-semibold text-xs text-white">Link Local Folder</div>
+                        <div className="text-[11px] text-[var(--text-faint)] mt-1">Connect your local disk vault</div>
+                      </button>
+                    </div>
+
+                    <div className="pt-2">
+                      <button
+                        onClick={handleLoadDemoData}
+                        className="text-xs text-[var(--text-faint)] hover:text-purple-300 underline transition-colors"
+                      >
+                        Want to test features first? Click here to load interactive demo examples.
                       </button>
                     </div>
                   </div>
@@ -1099,19 +1144,28 @@ export default function Home() {
 
                       <div className="flex items-center gap-2">
                         <button
+                          onClick={() => setIsImportModalOpen(true)}
+                          className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Upload Content</span>
+                        </button>
+
+                        <button
+                          onClick={() => setIsClearSlateModalOpen(true)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-faint)] hover:text-rose-400 hover:border-rose-800/40 text-xs font-medium flex items-center gap-1.5 transition-all"
+                          title="Clear slate so you can start completely fresh"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Clear Slate</span>
+                        </button>
+
+                        <button
                           onClick={() => setActiveView('habits')}
                           className="px-3 py-1.5 rounded-lg bg-amber-950/40 border border-amber-800/40 text-amber-300 text-xs font-medium flex items-center gap-1.5 hover:bg-amber-900/40"
                         >
                           <Flame className="w-3.5 h-3.5 text-amber-400" />
                           <span>Habit Meter ({habitStats.todayMinutes}m)</span>
-                        </button>
-
-                        <button
-                          onClick={() => setIsImportModalOpen(true)}
-                          className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white text-xs font-medium flex items-center gap-1.5 shadow-sm"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>Import Books</span>
                         </button>
                       </div>
                     </div>
@@ -1487,6 +1541,7 @@ export default function Home() {
         onConnectLocalFolder={handleConnectLocalFolder}
         onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
         onToggleImmersiveReading={() => toggleImmersiveReading()}
+        onClearSlate={() => setIsClearSlateModalOpen(true)}
       />
 
       <ImportModal
@@ -1568,6 +1623,52 @@ export default function Home() {
           setActiveView('flashcards');
         }}
       />
+
+      {/* Clear Slate Confirmation Modal */}
+      {isClearSlateModalOpen && (
+        <div 
+          className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          onClick={() => setIsClearSlateModalOpen(false)}
+        >
+          <div 
+            className="w-full max-w-md bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl p-6 text-xs text-[var(--text-normal)] space-y-4 animate-in fade-in zoom-in-95"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-rose-950/60 border border-rose-800/50 flex items-center justify-center text-rose-400 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Reset to Clean Slate?</h3>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">Start completely fresh with your own content.</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed bg-[var(--bg-primary)] p-3 rounded-lg border border-[var(--border-subtle)]">
+              This will remove all demo books, notes, flashcards, and reading records from local storage so you can upload your personal collection to a clean slate.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                onClick={() => setIsClearSlateModalOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--text-muted)] hover:text-white hover:bg-[var(--bg-tertiary)] transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={async () => {
+                  await handleClearAll();
+                  setIsClearSlateModalOpen(false);
+                }}
+                className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm transition-colors flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Yes, Clear Slate</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

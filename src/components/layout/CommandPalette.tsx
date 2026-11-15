@@ -15,7 +15,8 @@ import {
   Flame,
   Brain,
   Lightbulb,
-  Maximize2
+  Maximize2,
+  Trash2
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -44,6 +45,7 @@ interface CommandPaletteProps {
   onConnectLocalFolder: () => void;
   onOpenSpotlightSearch?: () => void;
   onToggleImmersiveReading?: () => void;
+  onClearSlate?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -60,7 +62,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onLoadDemoData,
   onConnectLocalFolder,
   onOpenSpotlightSearch,
-  onToggleImmersiveReading
+  onToggleImmersiveReading,
+  onClearSlate
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -69,11 +72,25 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   // Define static commands
   const staticCommands: CommandItem[] = [
     {
+      id: 'cmd-upload-content',
+      title: 'Upload Content: Add Books, Audio, or Notes (.epub, .pdf, .mp3, .cbz, .md)',
+      category: 'Commands',
+      icon: <Upload className="w-4 h-4 text-purple-400" />,
+      action: () => { onClose(); onOpenImportModal(); }
+    },
+    {
       id: 'cmd-zen-immersive',
       title: 'Toggle Zen Read-Only Mode (Distraction-Free, No Split Screen)',
       category: 'Commands',
       icon: <Maximize2 className="w-4 h-4 text-emerald-400" />,
       action: () => { onClose(); if (onToggleImmersiveReading) onToggleImmersiveReading(); }
+    },
+    {
+      id: 'cmd-clear-slate',
+      title: 'Clear Slate: Reset to Empty Vault (Remove Demo Content)',
+      category: 'Commands',
+      icon: <Trash2 className="w-4 h-4 text-rose-400" />,
+      action: () => { onClose(); if (onClearSlate) onClearSlate(); }
     },
     {
       id: 'cmd-spotlight',
