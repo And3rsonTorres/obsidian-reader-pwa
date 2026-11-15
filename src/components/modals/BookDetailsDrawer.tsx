@@ -27,6 +27,8 @@ import { generateLiteratureNote } from '@/lib/notes/literatureNoteGenerator';
 import { generateFlashcardsFromBook } from '@/lib/spacedRepetition/flashcardGenerator';
 import { VaultNote } from '@/types/vault';
 import { Flashcard } from '@/types/flashcard';
+import { BookFormatBadge } from '@/components/common/BookFormatBadge';
+import { BookCoverImage } from '@/components/common/BookCoverImage';
 
 interface BookDetailsDrawerProps {
   isOpen: boolean;
@@ -154,9 +156,7 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
         {/* Top Header Bar */}
         <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-primary)]/80 backdrop-blur shrink-0">
           <div className="flex items-center gap-2">
-            <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-purple-950/70 text-purple-300 border border-purple-800/50 font-bold">
-              {book.format}
-            </span>
+            <BookFormatBadge format={book.format} size="xs" />
             <span className="text-xs text-[var(--text-muted)] font-medium">Book Details & Insights</span>
           </div>
 
@@ -175,25 +175,8 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
           {/* Hero Metadata Overview Card */}
           <div className="flex gap-4 p-4 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-subtle)]">
             {/* Cover Image */}
-            <div className="w-24 h-32 rounded-xl bg-gradient-to-br from-purple-950/40 to-indigo-950/60 border border-[var(--border-subtle)] overflow-hidden shrink-0 relative flex items-center justify-center shadow-lg">
-              {!showCoverFallback ? (
-                <img
-                  src={book.coverUrl}
-                  alt={book.title}
-                  onError={() => setCoverError(true)}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="flex flex-col items-center justify-center text-center p-2">
-                  {book.format === 'epub' && <BookOpen className="w-8 h-8 text-emerald-400" />}
-                  {book.format === 'pdf' && <FileText className="w-8 h-8 text-rose-400" />}
-                  {book.format === 'audio' && <Headphones className="w-8 h-8 text-amber-400" />}
-                  {book.format === 'cbz' && <span className="text-3xl text-cyan-400">⚡</span>}
-                  <span className="text-[9px] font-mono text-[var(--text-faint)] uppercase mt-1">
-                    {book.format}
-                  </span>
-                </div>
-              )}
+            <div className="w-24 shrink-0 shadow-lg">
+              <BookCoverImage book={book} aspectRatio="aspect-[3/4]" showBadge={false} />
             </div>
 
             {/* Book Meta Details */}

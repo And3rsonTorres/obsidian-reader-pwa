@@ -20,6 +20,7 @@ import {
 import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { SidebarTab } from '@/types/workspace';
+import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 
 interface LeftSidebarProps {
   books: Book[];
@@ -79,16 +80,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     b.format.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  const getFormatBadge = (format: string) => {
-    switch (format) {
-      case 'epub': return <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40">EPUB</span>;
-      case 'pdf': return <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-rose-950/60 text-rose-400 border border-rose-800/40">PDF</span>;
-      case 'audio': return <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-400 border border-amber-800/40">AUDIO</span>;
-      case 'cbz':
-      case 'cbr': return <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-cyan-950/60 text-cyan-400 border border-cyan-800/40">COMIC</span>;
-      default: return <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-purple-950/60 text-purple-400 border border-purple-800/40">DOC</span>;
-    }
-  };
+
 
   return (
     <div 
@@ -239,7 +231,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        {getFormatBadge(book.format)}
+                        <BookFormatBadge format={book.format} size="xs" />
                         <button
                           onClick={(e) => {
                             e.stopPropagation();

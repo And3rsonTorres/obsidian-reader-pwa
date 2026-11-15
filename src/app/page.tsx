@@ -102,11 +102,12 @@ import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { GuidedTour } from '@/components/layout/GuidedTour';
 
+// Common Reusable Components
+import { BookCoverImage } from '@/components/common/BookCoverImage';
+import { BookFormatBadge } from '@/components/common/BookFormatBadge';
+
 // Readers, Editors, Habit Meter, Flashcards & Inspirations
-import { EpubReader } from '@/components/readers/EpubReader';
-import { PdfReader } from '@/components/readers/PdfReader';
-import { AudioBookPlayer } from '@/components/readers/AudioBookPlayer';
-import { ComicReader } from '@/components/readers/ComicReader';
+import { ActiveReader } from '@/components/readers/ActiveReader';
 import { MarkdownEditor } from '@/components/notes/MarkdownEditor';
 import { KnowledgeGraphView } from '@/components/notes/KnowledgeGraphView';
 import { HabitMeter } from '@/components/habits/HabitMeter';
@@ -121,49 +122,6 @@ import { SpotlightSearchModal } from '@/components/modals/SpotlightSearchModal';
 import { DeviceSyncModal } from '@/components/modals/DeviceSyncModal';
 import { MetadataEnrichModal } from '@/components/modals/MetadataEnrichModal';
 import { BookDetailsDrawer } from '@/components/modals/BookDetailsDrawer';
-
-// Custom Book Cover Artwork Component with Graceful Fallback & Prioritization
-const BookCoverImage: React.FC<{ book: Book; index: number }> = ({ book, index }) => {
-  const [hasError, setHasError] = useState(false);
-  const isBlobUrl = Boolean(book.coverUrl && book.coverUrl.startsWith('blob:'));
-
-  useEffect(() => {
-    setHasError(false);
-  }, [book.coverUrl]);
-
-  const showFallback = !book.coverUrl || hasError || isBlobUrl;
-
-  return (
-    <div className="w-full aspect-[4/3] rounded-lg bg-gradient-to-br from-purple-950/40 to-indigo-950/60 border border-[var(--border-subtle)] flex items-center justify-center mb-3 group-hover:scale-[1.02] transition-transform overflow-hidden relative">
-      {!showFallback ? (
-        <img
-          src={book.coverUrl}
-          alt={book.title}
-          loading={index < 3 ? undefined : "lazy"}
-          {...(index < 3 ? { fetchPriority: "high" as const } : {})}
-          onError={() => setHasError(true)}
-          className="w-full h-full object-cover"
-        />
-      ) : (
-        <div className="flex flex-col items-center justify-center text-center p-2 select-none">
-          {book.format === 'epub' && <BookOpen className="w-9 h-9 text-emerald-400/80 mb-1" />}
-          {book.format === 'pdf' && <FileText className="w-9 h-9 text-rose-400/80 mb-1" />}
-          {book.format === 'audio' && <Headphones className="w-9 h-9 text-amber-400/80 mb-1" />}
-          {book.format === 'cbz' && <span className="text-3xl text-cyan-400 mb-1">⚡</span>}
-          {book.format === 'markdown' && <FileText className="w-9 h-9 text-purple-400/80 mb-1" />}
-          <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-faint)]">
-            {book.format}
-          </span>
-        </div>
-      )}
-
-      {/* Format overlay badge */}
-      <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-black/75 text-zinc-300 backdrop-blur-sm border border-white/10 uppercase">
-        {book.format}
-      </span>
-    </div>
-  );
-};
 
 export default function Home() {
   // Core Data
@@ -1471,9 +1429,7 @@ export default function Home() {
                             <div>
                               <div className="flex items-center justify-between mb-2.5">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-[var(--bg-tertiary)] text-[var(--text-muted)] border border-[var(--border-subtle)]">
-                                    {book.format}
-                                  </span>
+                                  <BookFormatBadge format={book.format} />
                                   {book.publishYear && (
                                     <span className="text-[10px] font-mono text-[var(--text-faint)]">
                                       {book.publishYear}
@@ -1610,69 +1566,29 @@ export default function Home() {
                 )}
 
                 <div className="flex-1 overflow-hidden">
-                  {selectedBook.format === 'epub' && (
-                    <EpubReader
-                      book={selectedBook}
-                      parsedEpub={parsedEpub}
-                      highlights={highlights}
-                      onAddHighlight={handleAddHighlight}
-                      onSaveQuoteToNote={handleSaveQuoteToNote}
-                      onUpdateProgress={handleUpdateBookProgress}
-                      isWhispersyncActive={isWhispersyncActive}
-                      onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
-                      whispersyncTime={audioPlayback.currentTime}
-                      isImmersiveMode={isImmersiveReading}
-                      onToggleImmersiveMode={() => toggleImmersiveReading()}
-                      onReuploadEpub={handleReuploadEpub}
-                    />
-                  )}
-                  {selectedBook.format === 'pdf' && (
-                    <PdfReader
-                      book={selectedBook}
-                      pdfBlobUrl={bookBlobUrl}
-                      highlights={highlights}
-                      onAddHighlight={handleAddHighlight}
-                      onSaveQuoteToNote={handleSaveQuoteToNote}
-                      onUpdateProgress={handleUpdateBookProgress}
-                      isImmersiveMode={isImmersiveReading}
-                      onToggleImmersiveMode={() => toggleImmersiveReading()}
-                      onReuploadPdf={handleReuploadPdf}
-                    />
-                  )}
-                  {selectedBook.format === 'cbz' && (
-                    <ComicReader
-                      book={selectedBook}
-                      comicData={null}
-                      onUpdateProgress={handleUpdateBookProgress}
-                      isImmersiveMode={isImmersiveReading}
-                      onToggleImmersiveMode={() => toggleImmersiveReading()}
-                    />
-                  )}
-                  {selectedBook.format === 'audio' && (
-                    <AudioBookPlayer
-                      book={selectedBook}
-                      audioBlobUrl={bookBlobUrl}
-                      transcript={transcripts[selectedBook.id] || null}
-                      onExtractQuoteToNote={handleSaveQuoteToNote}
-                      onAppendTranscriptCue={handleAppendTranscriptCue}
-                      onNextEpisode={() => {
-                        if (selectedBook.nextEpisodeId) {
-                          const nextBook = books.find(b => b.id === selectedBook.nextEpisodeId);
-                          if (nextBook) handleSelectBook(nextBook);
-                        }
-                      }}
-                      onPrevEpisode={() => {
-                        if (selectedBook.prevEpisodeId) {
-                          const prevBook = books.find(b => b.id === selectedBook.prevEpisodeId);
-                          if (prevBook) handleSelectBook(prevBook);
-                        }
-                      }}
-                      onUpdateProgress={(time, dur) => {
-                        setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
-                        handleUpdateBookProgress(time / (dur || 1), time);
-                      }}
-                    />
-                  )}
+                  <ActiveReader
+                    book={selectedBook}
+                    allBooks={books}
+                    parsedEpub={parsedEpub}
+                    bookBlobUrl={bookBlobUrl}
+                    highlights={highlights}
+                    transcripts={transcripts}
+                    isImmersiveMode={isImmersiveReading}
+                    onToggleImmersiveMode={() => toggleImmersiveReading()}
+                    onAddHighlight={handleAddHighlight}
+                    onSaveQuoteToNote={handleSaveQuoteToNote}
+                    onUpdateProgress={handleUpdateBookProgress}
+                    onReuploadPdf={handleReuploadPdf}
+                    onReuploadEpub={handleReuploadEpub}
+                    onSelectBook={handleSelectBook}
+                    onAudioPlaybackUpdate={(time, dur) => {
+                      setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
+                    }}
+                    onAppendTranscriptCue={handleAppendTranscriptCue}
+                    isWhispersyncActive={isWhispersyncActive}
+                    onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
+                    whispersyncTime={audioPlayback.currentTime}
+                  />
                 </div>
               </div>
             )}
@@ -1682,54 +1598,27 @@ export default function Home() {
               <div className="h-full flex overflow-hidden">
                 <div className="w-1/2 h-full border-r border-[var(--border-subtle)]">
                   {selectedBook ? (
-                    selectedBook.format === 'epub' ? (
-                      <EpubReader
-                        book={selectedBook}
-                        parsedEpub={parsedEpub}
-                        highlights={highlights}
-                        onAddHighlight={handleAddHighlight}
-                        onSaveQuoteToNote={handleSaveQuoteToNote}
-                        onUpdateProgress={handleUpdateBookProgress}
-                        isWhispersyncActive={isWhispersyncActive}
-                        onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
-                        whispersyncTime={audioPlayback.currentTime}
-                        onReuploadEpub={handleReuploadEpub}
-                      />
-                    ) : selectedBook.format === 'audio' ? (
-                      <AudioBookPlayer
-                        book={selectedBook}
-                        audioBlobUrl={bookBlobUrl}
-                        transcript={transcripts[selectedBook.id] || null}
-                        onExtractQuoteToNote={handleSaveQuoteToNote}
-                        onAppendTranscriptCue={handleAppendTranscriptCue}
-                        onNextEpisode={() => {
-                          if (selectedBook.nextEpisodeId) {
-                            const nextBook = books.find(b => b.id === selectedBook.nextEpisodeId);
-                            if (nextBook) handleSelectBook(nextBook);
-                          }
-                        }}
-                        onPrevEpisode={() => {
-                          if (selectedBook.prevEpisodeId) {
-                            const prevBook = books.find(b => b.id === selectedBook.prevEpisodeId);
-                            if (prevBook) handleSelectBook(prevBook);
-                          }
-                        }}
-                        onUpdateProgress={(time, dur) => {
-                          setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
-                          handleUpdateBookProgress(time / (dur || 1), time);
-                        }}
-                      />
-                    ) : (
-                      <PdfReader
-                        book={selectedBook}
-                        pdfBlobUrl={bookBlobUrl}
-                        highlights={highlights}
-                        onAddHighlight={handleAddHighlight}
-                        onSaveQuoteToNote={handleSaveQuoteToNote}
-                        onUpdateProgress={handleUpdateBookProgress}
-                        onReuploadPdf={handleReuploadPdf}
-                      />
-                    )
+                    <ActiveReader
+                      book={selectedBook}
+                      allBooks={books}
+                      parsedEpub={parsedEpub}
+                      bookBlobUrl={bookBlobUrl}
+                      highlights={highlights}
+                      transcripts={transcripts}
+                      onAddHighlight={handleAddHighlight}
+                      onSaveQuoteToNote={handleSaveQuoteToNote}
+                      onUpdateProgress={handleUpdateBookProgress}
+                      onReuploadPdf={handleReuploadPdf}
+                      onReuploadEpub={handleReuploadEpub}
+                      onSelectBook={handleSelectBook}
+                      onAudioPlaybackUpdate={(time, dur) => {
+                        setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
+                      }}
+                      onAppendTranscriptCue={handleAppendTranscriptCue}
+                      isWhispersyncActive={isWhispersyncActive}
+                      onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
+                      whispersyncTime={audioPlayback.currentTime}
+                    />
                   ) : (
                     <div className="h-full flex items-center justify-center text-xs text-[var(--text-faint)]">
                       Select a book from the Library to read side-by-side.
@@ -1816,27 +1705,21 @@ export default function Home() {
             {activeView === 'audio-transcripts' && (
               <div className="h-full">
                 {selectedBook && selectedBook.format === 'audio' ? (
-                  <AudioBookPlayer
+                  <ActiveReader
                     book={selectedBook}
-                    transcript={transcripts[selectedBook.id] || null}
-                    onExtractQuoteToNote={handleSaveQuoteToNote}
-                    onAppendTranscriptCue={handleAppendTranscriptCue}
-                    onNextEpisode={() => {
-                      if (selectedBook.nextEpisodeId) {
-                        const nextBook = books.find(b => b.id === selectedBook.nextEpisodeId);
-                        if (nextBook) handleSelectBook(nextBook);
-                      }
-                    }}
-                    onPrevEpisode={() => {
-                      if (selectedBook.prevEpisodeId) {
-                        const prevBook = books.find(b => b.id === selectedBook.prevEpisodeId);
-                        if (prevBook) handleSelectBook(prevBook);
-                      }
-                    }}
-                    onUpdateProgress={(time, dur) => {
+                    allBooks={books}
+                    parsedEpub={parsedEpub}
+                    bookBlobUrl={bookBlobUrl}
+                    highlights={highlights}
+                    transcripts={transcripts}
+                    onAddHighlight={handleAddHighlight}
+                    onSaveQuoteToNote={handleSaveQuoteToNote}
+                    onUpdateProgress={handleUpdateBookProgress}
+                    onSelectBook={handleSelectBook}
+                    onAudioPlaybackUpdate={(time: number, dur: number) => {
                       setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
-                      handleUpdateBookProgress(time / (dur || 1), time);
                     }}
+                    onAppendTranscriptCue={handleAppendTranscriptCue}
                   />
                 ) : (
                   <div className="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--text-muted)]">

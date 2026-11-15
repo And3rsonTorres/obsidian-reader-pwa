@@ -10,17 +10,13 @@ import {
   RefreshCw, 
   Upload, 
   Layers, 
-  ArrowRight,
-  BookOpen,
-  Calendar,
-  Tag
+  ArrowRight
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { 
   CandidateMetadata, 
   searchMetadataAndCovers 
 } from '@/lib/metadata/metadataService';
-import { extractSeriesInfo } from '@/lib/metadata/seriesDetector';
 
 interface MetadataEnrichModalProps {
   isOpen: boolean;
@@ -53,7 +49,6 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
   const [episodeNumber, setEpisodeNumber] = useState<number | undefined>(undefined);
   const [seasonNumber, setSeasonNumber] = useState<number | undefined>(undefined);
   const [tags, setTags] = useState('');
-  const [customCoverFile, setCustomCoverFile] = useState<File | null>(null);
 
   useEffect(() => {
     if (book) {
