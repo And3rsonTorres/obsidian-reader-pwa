@@ -26,6 +26,8 @@ export const defaultSettings: WorkspaceSettings = {
   ttsRate: 1.0,
   ttsPitch: 1.0,
   autoScrollTranscript: true,
+  tursoUrl: process.env.NEXT_PUBLIC_TURSO_DATABASE_URL || '',
+  tursoAuthToken: process.env.NEXT_PUBLIC_TURSO_AUTH_TOKEN || '',
   graphForces: {
     repulsion: 150,
     linkDistance: 80,

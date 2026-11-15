@@ -62,7 +62,24 @@ An advanced, local-first Progressive Web App (PWA) reader for **EPUB, PDF, Audio
 
 ---
 
-## 🚀 Getting Started
+## ⚡ Deploy to Vercel (1-Click)
+
+Deploy your own personal instance of Obsidian Reader PWA to Vercel with zero configuration:
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FAnd3rsonTorres%2Fobsidian-reader-pwa&env=NEXT_PUBLIC_TURSO_DATABASE_URL,NEXT_PUBLIC_TURSO_AUTH_TOKEN&envDescription=Optional%20Turso%20Database%20URL%20and%20Auth%20Token%20for%20encrypted%20cloud%20sync)
+
+### Automatic GitHub Integration:
+1. Click the **Deploy with Vercel** button above or go to [vercel.com/new](https://vercel.com/new).
+2. Select or import your GitHub repository: `And3rsonTorres/obsidian-reader-pwa`.
+3. *(Optional)* Provide Environment Variables:
+   - `NEXT_PUBLIC_TURSO_DATABASE_URL`: Your Turso LibSQL URL (`libsql://...`).
+   - `NEXT_PUBLIC_TURSO_AUTH_TOKEN`: Your Turso database authentication token.
+   *(Note: You can also configure or leave these blank and enter them directly in the app's settings at any time).*
+4. Click **Deploy**. Vercel will build the Next.js app, configure the PWA service worker with optimal cache headers, and provide your live HTTPS URL.
+
+---
+
+## 🚀 Getting Started Locally
 
 ### Prerequisites
 - Node.js 18+ or 20+ (Node 24 LTS tested)
