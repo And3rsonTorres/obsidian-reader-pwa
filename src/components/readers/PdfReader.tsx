@@ -14,7 +14,8 @@ import {
   FileText, 
   ExternalLink, 
   Download,
-  Upload
+  Upload,
+  Sparkles
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 
@@ -28,6 +29,7 @@ interface PdfReaderProps {
   isImmersiveMode?: boolean;
   onToggleImmersiveMode?: () => void;
   onReuploadPdf?: (file: File, buffer: ArrayBuffer) => void;
+  onOpenAskAi?: (selectedText?: string) => void;
 }
 
 export const PdfReader: React.FC<PdfReaderProps> = ({
@@ -39,7 +41,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onUpdateProgress,
   isImmersiveMode = false,
   onToggleImmersiveMode,
-  onReuploadPdf
+  onReuploadPdf,
+  onOpenAskAi
 }) => {
   const [currentPage, setCurrentPage] = useState(book.currentPage || 1);
   const [totalPages, setTotalPages] = useState(book.totalPages || 48);
@@ -206,6 +209,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </>
           ) : null}
 
+          {/* Ask AI Companion */}
+          {onOpenAskAi && (
+            <button
+              onClick={() => onOpenAskAi()}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-950/60 border border-purple-700/50 text-purple-300 hover:text-white hover:bg-purple-900/60 text-xs font-medium transition-colors"
+              title="Ask this Book (AI Companion)"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+              <span className="hidden sm:inline">Ask AI</span>
+            </button>
+          )}
+
           {/* Zen Read-Only Mode Toggle */}
           {onToggleImmersiveMode && (
             <button
@@ -229,6 +244,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           className="fixed transform -translate-x-1/2 -translate-y-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg shadow-xl p-1.5 flex items-center gap-1.5 z-50 animate-in fade-in"
           style={{ left: `${selectionPosition.x}px`, top: `${selectionPosition.y}px` }}
         >
+          {onOpenAskAi && (
+            <button
+              onClick={() => onOpenAskAi(selectedText)}
+              className="flex items-center gap-1 px-2 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium"
+              title="Ask AI about this passage"
+            >
+              <Sparkles className="w-3 h-3 text-purple-200" />
+              <span>Ask AI</span>
+            </button>
+          )}
           <button
             onClick={() => handleExportQuote(selectedText)}
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent)] text-white text-xs font-medium"

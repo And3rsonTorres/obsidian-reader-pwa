@@ -122,6 +122,7 @@ import { SpotlightSearchModal } from '@/components/modals/SpotlightSearchModal';
 import { DeviceSyncModal } from '@/components/modals/DeviceSyncModal';
 import { MetadataEnrichModal } from '@/components/modals/MetadataEnrichModal';
 import { BookDetailsDrawer } from '@/components/modals/BookDetailsDrawer';
+import { AskBookDrawer } from '@/components/ai/AskBookDrawer';
 
 export default function Home() {
   // Core Data
@@ -164,6 +165,8 @@ export default function Home() {
   const [metadataTargetBook, setMetadataTargetBook] = useState<Book | null>(null);
   const [isDetailsDrawerOpen, setIsDetailsDrawerOpen] = useState(false);
   const [drawerBook, setDrawerBook] = useState<Book | null>(null);
+  const [isAskBookOpen, setIsAskBookOpen] = useState(false);
+  const [askBookSelectedText, setAskBookSelectedText] = useState<string>('');
 
   // FSA Local Folder Handle
   const [dirHandle, setDirHandle] = useState<FileSystemDirectoryHandle | null>(null);
@@ -985,6 +988,12 @@ export default function Home() {
             hasBooksOrNotes={books.length > 0 || notes.length > 0}
             onClearSlate={() => setIsClearSlateModalOpen(true)}
             onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
+            onOpenAskBook={() => {
+              if (!selectedBook && books.length > 0) {
+                setSelectedBook(books[0]);
+              }
+              setIsAskBookOpen(true);
+            }}
           />
         )}
 
@@ -1561,6 +1570,18 @@ export default function Home() {
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                       </button>
+
+                      <button
+                        onClick={() => {
+                          setAskBookSelectedText('');
+                          setIsAskBookOpen(true);
+                        }}
+                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/70 border border-purple-700/50 text-purple-300 hover:text-white hover:bg-purple-900/60 text-[11px] font-medium transition-colors ml-1"
+                        title="Ask this Book (AI Assistant)"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                        <span className="hidden sm:inline">Ask AI</span>
+                      </button>
                     </div>
                   </div>
                 )}
@@ -1588,6 +1609,10 @@ export default function Home() {
                     isWhispersyncActive={isWhispersyncActive}
                     onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
                     whispersyncTime={audioPlayback.currentTime}
+                    onOpenAskAi={(txt) => {
+                      setAskBookSelectedText(txt || '');
+                      setIsAskBookOpen(true);
+                    }}
                   />
                 </div>
               </div>
@@ -1618,6 +1643,10 @@ export default function Home() {
                       isWhispersyncActive={isWhispersyncActive}
                       onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
                       whispersyncTime={audioPlayback.currentTime}
+                      onOpenAskAi={(txt) => {
+                        setAskBookSelectedText(txt || '');
+                        setIsAskBookOpen(true);
+                      }}
                     />
                   ) : (
                     <div className="h-full flex items-center justify-center text-xs text-[var(--text-faint)]">
@@ -1720,6 +1749,10 @@ export default function Home() {
                       setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
                     }}
                     onAppendTranscriptCue={handleAppendTranscriptCue}
+                    onOpenAskAi={(txt) => {
+                      setAskBookSelectedText(txt || '');
+                      setIsAskBookOpen(true);
+                    }}
                   />
                 ) : (
                   <div className="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--text-muted)]">
@@ -2074,6 +2107,90 @@ export default function Home() {
         onOpenReader={(b) => {
           handleSelectBook(b);
           setActiveView(b.format === 'markdown' ? 'note-editor' : 'reader');
+        }}
+      />
+
+      {/* Ask this Book - Interactive AI Assistant & Knowledge Drawer */}
+      <AskBookDrawer
+        isOpen={isAskBookOpen}
+        onClose={() => {
+          setIsAskBookOpen(false);
+          setAskBookSelectedText('');
+        }}
+        book={selectedBook || drawerBook || (books.length > 0 ? books[0] : null)}
+        selectedText={askBookSelectedText}
+        onClearSelectedText={() => setAskBookSelectedText('')}
+        apiKey={settings.geminiApiKey}
+        onSaveApiKey={async (key) => {
+          const updatedSettings = { ...settings, geminiApiKey: key };
+          setSettings(updatedSettings);
+          await dbSaveSettings(updatedSettings);
+        }}
+        onAppendToActiveNote={async (markdownText) => {
+          const targetBook = selectedBook || drawerBook || (books.length > 0 ? books[0] : null);
+          if (selectedNote) {
+            const updated: VaultNote = {
+              ...selectedNote,
+              content: selectedNote.content + markdownText,
+              updatedAt: Date.now()
+            };
+            await dbSaveNote(updated);
+            setNotes(prev => prev.map(n => n.id === updated.id ? updated : n));
+            setSelectedNote(updated);
+          } else {
+            const newNote: VaultNote = {
+              id: `note-${Date.now()}`,
+              title: `${targetBook ? targetBook.title : 'Book'} - Notes`,
+              content: `# ${targetBook ? targetBook.title : 'Reading'} Notes\n${markdownText}`,
+              path: `Notes/${targetBook ? targetBook.title : 'Book'}.md`,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              tags: ['reading', 'ai-insight'],
+              links: [],
+              backlinks: [],
+              bookId: targetBook?.id
+            };
+            await dbSaveNote(newNote);
+            setNotes(prev => [newNote, ...prev]);
+            setSelectedNote(newNote);
+          }
+        }}
+        onCreateLiteratureNote={async (title, markdownContent) => {
+          const targetBook = selectedBook || drawerBook || (books.length > 0 ? books[0] : null);
+          const newNote: VaultNote = {
+            id: `lit-${Date.now()}`,
+            title,
+            content: markdownContent,
+            path: `Literature/${title}.md`,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            tags: ['reading-vault', 'ai-insight', 'literature-note'],
+            links: [],
+            backlinks: [],
+            bookId: targetBook?.id
+          };
+          await dbSaveNote(newNote);
+          setNotes(prev => [newNote, ...prev]);
+          setSelectedNote(newNote);
+          setActiveView('split-reader-note');
+        }}
+        onCreateFlashcard={async (question, answer) => {
+          const targetBook = selectedBook || drawerBook || (books.length > 0 ? books[0] : null);
+          const newCard: Flashcard = {
+            id: `card-${Date.now()}`,
+            front: question,
+            back: answer,
+            bookId: targetBook?.id,
+            bookTitle: targetBook?.title,
+            tags: ['ai-generated', 'reading'],
+            createdAt: Date.now(),
+            interval: 1,
+            repetitions: 0,
+            easeFactor: 2.5,
+            nextReviewDate: new Date().toISOString().split('T')[0]
+          };
+          await dbSaveFlashcard(newCard);
+          setCards(prev => [newCard, ...prev]);
         }}
       />
     </div>

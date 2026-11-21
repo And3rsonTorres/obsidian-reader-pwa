@@ -31,6 +31,7 @@ interface RibbonBarProps {
   hasBooksOrNotes: boolean;
   onClearSlate?: () => void;
   onOpenDeviceSync?: () => void;
+  onOpenAskBook?: () => void;
 }
 
 export const RibbonBar: React.FC<RibbonBarProps> = ({
@@ -46,7 +47,8 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
   onLoadDemoData,
   hasBooksOrNotes,
   onClearSlate,
-  onOpenDeviceSync
+  onOpenDeviceSync,
+  onOpenAskBook
 }) => {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [isInstallable, setIsInstallable] = useState(false);
@@ -168,6 +170,17 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
         </button>
 
         <div className="w-6 h-px bg-[var(--border-subtle)] my-1" />
+
+        {/* Ask this Book (AI Companion) */}
+        {onOpenAskBook && (
+          <button
+            onClick={onOpenAskBook}
+            title="Ask this Book (AI Assistant & Knowledge Synthesis)"
+            className="p-2.5 rounded-md text-[var(--text-muted)] hover:text-purple-300 hover:bg-purple-950/40 transition-colors"
+          >
+            <Sparkles className="w-4 h-4 text-purple-400" />
+          </button>
+        )}
 
         {/* Global Spotlight Full-Text Search */}
         <button

@@ -29,6 +29,7 @@ interface ActiveReaderProps {
   isWhispersyncActive?: boolean;
   onToggleWhispersync?: () => void;
   whispersyncTime?: number;
+  onOpenAskAi?: (selectedText?: string) => void;
 }
 
 export const ActiveReader: React.FC<ActiveReaderProps> = ({
@@ -50,7 +51,8 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
   onAppendTranscriptCue,
   isWhispersyncActive = false,
   onToggleWhispersync,
-  whispersyncTime = 0
+  whispersyncTime = 0,
+  onOpenAskAi
 }) => {
   const handleNextEpisode = () => {
     if (book.nextEpisodeId) {
@@ -81,6 +83,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         isImmersiveMode={isImmersiveMode}
         onToggleImmersiveMode={onToggleImmersiveMode}
         onReuploadEpub={onReuploadEpub}
+        onOpenAskAi={onOpenAskAi}
       />
     );
   }
@@ -97,6 +100,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         isImmersiveMode={isImmersiveMode}
         onToggleImmersiveMode={onToggleImmersiveMode}
         onReuploadPdf={onReuploadPdf}
+        onOpenAskAi={onOpenAskAi}
       />
     );
   }
