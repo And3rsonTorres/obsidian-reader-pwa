@@ -55,7 +55,13 @@ An advanced, local-first Progressive Web App (PWA) reader for **EPUB, PDF, Audio
 - **IndexedDB & OPFS Fallback:** Seamless offline persistence on mobile devices with zero file permission prompts.
 - **100% Offline PWA:** Service Worker caching and Web App Manifest conforming to the modern Web Install API (`navigator.install()` with `beforeinstallprompt` fallback).
 - **Interactive Guided Onboarding Tour:** Tethered persistent tour overlay walking through every reader format and PKM feature.
-- **Clean Slate + 1-Click Demo Suite:** Starts clean for your own books, with an instant toggle to load rich sample books, audiobooks with synced transcripts, comics, and pre-linked notes.
+### ✍️ 6. Atelier Writing Studio, RPG Levels & Time-Aware Quests
+- **Dedicated 4th Primary Hub (`Ctrl+4`):** Full offline-first writing coach and stylometric rater integrated alongside your Obsidian Reader & Vault.
+- **Hybrid Daily Quest Board & Interactive Writing Oracle:** Generates 3 daily quests (Vault/Highlight Synthesis, Targeted Weakest-Pillar Craft Drill, and Time-of-Day/Weekday Reflection) plus a 2-click **Ask Oracle** `<dialog>` wizard (Mood + Format) anchored to your books and notes.
+- **Combined RPG Leveling & 4 Pillar Masteries:** Climb from *Novice Scribe* (Lv.1) to *Grand Laureate* (Lv.10) while leveling **Clarity**, **Cadence**, **Voice**, and **Volume** individually and unlocking 8 craft badges.
+- **Full Obsidian Vault & Knowledge Graph Integration:** Rated drafts automatically save as Markdown files with YAML frontmatter (scores, XP, timezone, quest), appear in the 2D Knowledge Graph via `[[wikilinks]]`, and sync via Turso AES-256-GCM encryption.
+- **Temporal Time & Date Awareness:** Powered by the `Temporal` API (`temporal-polyfill` fallback), `Temporal.PlainDate`, `Temporal.ZonedDateTime`, and `Intl.DurationFormat` — eliminating UTC midnight drift on streaks, showing live local clock & daily quest reset countdowns, and exporting DST-safe RFC 5545 `.ics` device calendar schedules with explicit IANA `TZID`.
+- **Unified Reading + Writing Habits:** Reading and writing sessions combine into a single 30-day color-coded heatmap (Read / Write / Both) and unified streak tracker.
 
 ---
 

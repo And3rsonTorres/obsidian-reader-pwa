@@ -200,3 +200,326 @@ body {
 .animate-pulse-subtle {
   animation: pulse-subtle 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
+
+/* =========================================================================
+   MODERN WEB GUIDANCE: TOP-LAYER DIALOGS, POPOVERS, PROGRESS RINGS & LAYOUT
+   ========================================================================= */
+
+/* 1. Native <dialog> scroll containment & modal styling */
+dialog.mwg-dialog {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: auto;
+  max-width: min(92vw, 34rem);
+  color: var(--text-normal);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.25s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.mwg-dialog {
+    transform: scale(0.95);
+  }
+}
+
+dialog.mwg-dialog[open] {
+  display: block;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.mwg-dialog[open] {
+    transform: scale(1);
+  }
+}
+
+@starting-style {
+  dialog.mwg-dialog[open] {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    dialog.mwg-dialog[open] {
+      transform: scale(0.95);
+    }
+  }
+}
+
+dialog.mwg-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.mwg-dialog::backdrop {
+  background-color: rgb(0 0 0 / 0);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  transition-property: background-color, display, overlay;
+  transition-duration: 0.25s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog.mwg-dialog[open]::backdrop {
+  background-color: rgb(0 0 0 / 0.72);
+}
+
+@starting-style {
+  dialog.mwg-dialog[open]::backdrop {
+    background-color: rgb(0 0 0 / 0);
+  }
+}
+
+/* 2. Manual Toast Notification Popover (Top-Layer + Polyfill compatible) */
+[popover].mwg-toast {
+  position: fixed;
+  inset: auto 1.25rem 2.75rem auto;
+  margin: 0;
+  border: 1px solid var(--border-focus);
+  background: var(--bg-secondary);
+  color: var(--text-normal);
+  border-radius: 0.875rem;
+  box-shadow: 0 18px 40px rgb(0 0 0 / 0.45);
+  max-width: min(90vw, 24rem);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.25s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [popover].mwg-toast {
+    transform: translateY(8px);
+  }
+}
+
+[popover].mwg-toast:is(:popover-open, .\:popover-open) {
+  display: flex;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [popover].mwg-toast:is(:popover-open, .\:popover-open) {
+    transform: translateY(0);
+  }
+}
+
+@starting-style {
+  [popover].mwg-toast:popover-open {
+    opacity: 0;
+  }
+}
+
+/* 3. Native <progress> ring using @property + conic-gradient + mask fallback */
+@property --ring-value {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.mwg-progress-ring-wrap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--ring-size, 72px);
+  height: var(--ring-size, 72px);
+  flex-shrink: 0;
+}
+
+progress.mwg-progress-ring {
+  appearance: none;
+  border-radius: 50%;
+  width: 100%;
+  height: 100%;
+  --ring-thickness: 6px;
+  --ring-track: var(--bg-tertiary);
+  --ring-fill: var(--accent);
+  background: conic-gradient(
+    var(--ring-fill) calc(var(--ring-value, 0) * 1%),
+    var(--ring-track) 0
+  );
+  background-clip: border-area;
+  border: var(--ring-thickness) solid transparent;
+  background-origin: border-box;
+  transition: --ring-value 0s ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  progress.mwg-progress-ring {
+    transition-duration: 0.45s;
+  }
+}
+
+@supports not (background-clip: border-area) {
+  progress.mwg-progress-ring {
+    border: 0;
+    mask-image: radial-gradient(
+      transparent calc(50% - var(--ring-thickness)),
+      black calc(50% - var(--ring-thickness) + 0.5px)
+    );
+  }
+}
+
+progress.mwg-progress-ring::-webkit-progress-bar {
+  display: none;
+  background: none;
+}
+progress.mwg-progress-ring::-webkit-progress-value {
+  display: none;
+  background: none;
+}
+progress.mwg-progress-ring::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+@media (forced-colors: active) {
+  progress.mwg-progress-ring {
+    forced-color-adjust: none;
+    --ring-fill: CanvasText;
+    --ring-track: Canvas;
+  }
+}
+
+.mwg-progress-ring-label {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* 4. Styled native horizontal <progress> bar (separate vendor rules!) */
+progress.mwg-bar {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  border-radius: 9999px;
+  background: var(--bg-tertiary);
+  height: 6px;
+  width: 100%;
+  display: block;
+}
+
+progress.mwg-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.mwg-bar::-webkit-progress-value {
+  background: var(--bar-fill, var(--accent));
+  border-radius: 9999px;
+  transition: inline-size 0.35s ease;
+}
+
+progress.mwg-bar::-moz-progress-bar {
+  background: var(--bar-fill, var(--accent));
+  border-radius: 9999px;
+}
+
+/* 5. Native <details> Accordion smooth intrinsic-size animation */
+details.mwg-accordion > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details.mwg-accordion > summary::-webkit-details-marker {
+  display: none;
+}
+details.mwg-accordion::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+details.mwg-accordion:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  details.mwg-accordion::details-content {
+    transition: block-size 0.28s ease-in-out, content-visibility 0.28s ease-in-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* 6. Auto-sizing Textarea (field-sizing: content with safe width/height bounds) */
+textarea.mwg-autosize {
+  field-sizing: content;
+  width: 100%;
+  height: auto;
+  min-block-size: 14lh;
+  max-block-size: 38lh;
+}
+
+/* 7. Container Queries for Size-Aware Studio Cards */
+.atelier-container {
+  container-type: inline-size;
+}
+
+.atelier-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+}
+
+@container (min-width: 780px) {
+  .atelier-grid {
+    grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
+  }
+}
+
+.quest-board-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.75rem;
+}
+
+@container (min-width: 680px) {
+  .quest-board-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* 8. CSS Custom Highlight API for Critique Lens (zero DOM mutation) */
+::highlight(atelier-passive) {
+  background-color: rgba(244, 63, 94, 0.28);
+  text-decoration: wavy underline #fb7185;
+}
+::highlight(atelier-hedge) {
+  background-color: rgba(245, 158, 11, 0.28);
+  text-decoration: underline dotted #fbbf24;
+}
+::highlight(atelier-crutch) {
+  background-color: rgba(168, 85, 247, 0.34);
+  text-decoration: underline solid #c084fc;
+}
+
+/* 9. Typography balance & pretty wrapping for Atelier Headings & Prose */
+.atelier-prose h1,
+.atelier-prose h2,
+.atelier-prose h3 {
+  text-wrap: balance;
+}
+.atelier-prose p,
+.atelier-prose blockquote {
+  text-wrap: pretty;
+}
+
+/* 10. Reduced Motion safeguards for View Transitions & Top-Layer UI */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+  dialog.mwg-dialog,
+  [popover].mwg-toast {
+    transition-duration: 0.1s;
+  }
+}
+

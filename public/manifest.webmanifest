@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Obsidian Reader PWA",
-  "short_name": "ObsidianReader",
-  "description": "Multi-format reader for PDF, EPUB, Audiobooks with synced transcripts, Comics, and local PKM vault with Knowledge Graph.",
+  "name": "Obsidian Reader & Atelier Writing Studio",
+  "short_name": "ObsidianAtelier",
+  "description": "Local-first multi-format reader, PKM Knowledge Graph, and gamified Atelier Writing Studio with RPG levels, vault-linked quests, and Temporal time awareness.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#16161a",
@@ -20,6 +20,22 @@
       "sizes": "512x512",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Atelier Writing Studio",
+      "short_name": "Write",
+      "description": "Open daily writing quests, Oracle prompts, and 3-pillar stylometric rater",
+      "url": "/?view=writing-studio",
+      "icons": [{ "src": "/icons/icon-192.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Unified Reading & Writing Habits",
+      "short_name": "Habits",
+      "description": "View your combined 30-day reading and writing streak heatmap",
+      "url": "/?view=habits",
+      "icons": [{ "src": "/icons/icon-192.svg", "sizes": "192x192", "type": "image/svg+xml" }]
     }
   ]
 }

@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { 
   BookOpen, 
   FileText, 
   Flame, 
+  Feather,
   Search, 
   Command, 
   Upload, 
@@ -22,6 +23,7 @@ interface RibbonBarProps {
   setPrimaryHub: (hub: PrimaryHub) => void;
   activeView: ActiveView;
   setActiveView: (view: ActiveView) => void;
+  writingLevel?: number;
   onOpenSpotlightSearch: () => void;
   onOpenCommandPalette: () => void;
   onOpenImportModal: () => void;
@@ -39,6 +41,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
   setPrimaryHub,
   activeView,
   setActiveView,
+  writingLevel = 1,
   onOpenSpotlightSearch,
   onOpenCommandPalette,
   onOpenImportModal,
@@ -50,15 +53,32 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
   onOpenDeviceSync,
   onOpenAskBook
 }) => {
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const deferredPromptRef = useRef<any>(null);
+  const [supportsWebInstall, setSupportsWebInstall] = useState(false);
   const [isInstallable, setIsInstallable] = useState(false);
+  const [isInstalling, setIsInstalling] = useState(false);
+  const [installStatus, setInstallStatus] = useState('');
 
   useEffect(() => {
-    // Modern Web Guidance: Listen for beforeinstallprompt without intrusive banner
+    // Modern Web Guidance (install-web-app): Detect Navigator.prototype.install first, else beforeinstallprompt
+    const hasNativeInstall =
+      typeof Navigator !== 'undefined' &&
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      typeof (Navigator.prototype as any).install === 'function';
+
+    if (hasNativeInstall) {
+      setSupportsWebInstall(true);
+      setIsInstallable(true);
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const handleBeforeInstall = (e: any) => {
       e.preventDefault();
-      setDeferredPrompt(e);
-      setIsInstallable(true);
+      deferredPromptRef.current = e;
+      if (!hasNativeInstall) {
+        setIsInstallable(true);
+      }
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
@@ -66,20 +86,37 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
   }, []);
 
   const handleInstallClick = async () => {
-    if ((navigator as any).install) {
-      try {
+    if (isInstalling) return;
+    // Use aria-disabled instead of disabled so activating the button never drops focus
+    setIsInstalling(true);
+    try {
+      if (supportsWebInstall) {
+        // Call directly in click handler to retain transient user activation
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         await (navigator as any).install();
+        setInstallStatus('The app was installed or opened.');
         setIsInstallable(false);
-      } catch (err) {
-        console.log('Installation dismissed or aborted', err);
+      } else if (deferredPromptRef.current) {
+        // Single-use event: clear reference before awaiting userChoice
+        const promptEvent = deferredPromptRef.current;
+        deferredPromptRef.current = null;
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        setInstallStatus(choice.outcome === 'accepted' ? 'The app was installed.' : 'Installation canceled.');
+        if (!deferredPromptRef.current) {
+          setIsInstallable(false);
+        }
       }
-    } else if (deferredPrompt) {
-      deferredPrompt.prompt();
-      const choice = await deferredPrompt.userChoice;
-      if (choice.outcome === 'accepted') {
-        setIsInstallable(false);
+    } catch (err: unknown) {
+      const errorName = err instanceof Error ? err.name : '';
+      if (errorName === 'AbortError') {
+        setInstallStatus('Installation was canceled.');
+      } else {
+        setInstallStatus('Installation could not start.');
+        console.error(err);
       }
-      setDeferredPrompt(null);
+    } finally {
+      setIsInstalling(false);
     }
   };
 
@@ -89,7 +126,10 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
       className="w-12 bg-[var(--bg-primary)] border-r border-[var(--border-subtle)] flex flex-col items-center py-3 select-none z-30 shrink-0 justify-between"
       aria-label="Obsidian Ribbon Navigation"
     >
-      {/* Top Group: 3 Primary Hubs */}
+      {/* Accessible install status announcement */}
+      <span className="sr-only" role="status">{installStatus}</span>
+
+      {/* Top Group: 4 Primary Hubs */}
       <div className="flex flex-col items-center gap-2">
         {/* App Logo / Crystal Icon */}
         <div 
@@ -105,6 +145,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
 
         {/* 1. READER HUB (Library, Readers, Split, Audio) */}
         <button
+          type="button"
           id="tour-ribbon-reader-hub"
           onClick={() => {
             setPrimaryHub('reader');
@@ -127,6 +168,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
 
         {/* 2. VAULT HUB (Markdown Notes & Knowledge Graph) */}
         <button
+          type="button"
           id="tour-ribbon-vault-hub"
           onClick={() => {
             setPrimaryHub('vault');
@@ -147,8 +189,36 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
           )}
         </button>
 
-        {/* 3. GROWTH HUB (Habit Streaks, SM-2 Flashcards & Daily Wisdom) */}
+        {/* 3. ATELIER WRITING STUDIO HUB (Gamified Rater, Quests, Levels & Weekly Trial) */}
         <button
+          type="button"
+          id="tour-ribbon-writing-hub"
+          onClick={() => {
+            setPrimaryHub('writing');
+            setActiveView('writing-studio');
+          }}
+          title={`Atelier Writing Studio — Lv.${writingLevel} (Ctrl+4)`}
+          className={`p-2.5 rounded-md transition-colors relative ${
+            primaryHub === 'writing'
+              ? 'bg-gradient-to-br from-amber-600 to-rose-600 text-white shadow-sm'
+              : 'text-[var(--text-muted)] hover:text-amber-300 hover:bg-[var(--bg-tertiary)]'
+          }`}
+        >
+          <Feather className="w-4 h-4" />
+          <span
+            className="absolute -bottom-0.5 -right-0.5 px-1 rounded bg-amber-500 text-[9px] font-mono font-bold text-black leading-tight"
+            aria-hidden="true"
+          >
+            {writingLevel}
+          </span>
+          {primaryHub === 'writing' && (
+            <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-1 h-3 bg-white rounded-r-full" />
+          )}
+        </button>
+
+        {/* 4. GROWTH HUB (Unified Habits, SM-2 Flashcards & Daily Wisdom) */}
+        <button
+          type="button"
           id="tour-ribbon-growth-hub"
           onClick={() => {
             setPrimaryHub('growth');
@@ -156,7 +226,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
               setActiveView('habits');
             }
           }}
-          title="Growth Hub: Habits, Flashcards & Wisdom (Ctrl+3)"
+          title="Growth Hub: Unified Reading & Writing Habits, Flashcards & Wisdom (Ctrl+3)"
           className={`p-2.5 rounded-md transition-colors relative ${
             primaryHub === 'growth'
               ? 'bg-amber-600 text-white shadow-sm'
@@ -235,6 +305,8 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
         {/* PWA Install Button (conditional) */}
         {isInstallable && (
           <button
+            type="button"
+            aria-disabled={isInstalling ? 'true' : undefined}
             onClick={handleInstallClick}
             title="Install Obsidian Reader PWA"
             className="p-2.5 rounded-md text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/40 transition-colors"

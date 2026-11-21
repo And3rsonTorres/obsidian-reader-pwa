@@ -4,6 +4,8 @@ import { VaultNote } from '@/types/vault';
 import { AudiobookTranscript } from '@/types/transcript';
 import { WorkspaceSettings } from '@/types/workspace';
 import { Flashcard } from '@/types/flashcard';
+import { WritingEntry, WritingProfile } from '@/types/writing';
+import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 
 const KEYS = {
   BOOKS_LIST: 'obsidian_books_list',
@@ -13,7 +15,9 @@ const KEYS = {
   HIGHLIGHTS_PREFIX: 'obsidian_highlights_',
   TRANSCRIPT_PREFIX: 'obsidian_transcript_',
   SETTINGS: 'obsidian_settings',
-  VAULT_HANDLE: 'obsidian_vault_dir_handle'
+  VAULT_HANDLE: 'obsidian_vault_dir_handle',
+  WRITING_ENTRIES: 'obsidian_atelier_writing_entries',
+  WRITING_PROFILE: 'obsidian_atelier_writing_profile',
 };
 
 export const defaultSettings: WorkspaceSettings = {
@@ -73,6 +77,17 @@ export async function deleteBook(bookId: string): Promise<void> {
 export async function getHighlights(bookId: string): Promise<BookHighlight[]> {
   const highlights = await get<BookHighlight[]>(`${KEYS.HIGHLIGHTS_PREFIX}${bookId}`);
   return highlights || [];
+}
+
+export async function getAllHighlights(): Promise<BookHighlight[]> {
+  const allKeys = await keys();
+  const hlKeys = allKeys.filter(k => typeof k === 'string' && k.startsWith(KEYS.HIGHLIGHTS_PREFIX));
+  const results: BookHighlight[] = [];
+  for (const k of hlKeys) {
+    const list = await get<BookHighlight[]>(k);
+    if (Array.isArray(list)) results.push(...list);
+  }
+  return results;
 }
 
 export async function saveHighlight(highlight: BookHighlight): Promise<void> {
@@ -156,10 +171,47 @@ export async function deleteFlashcard(cardId: string): Promise<void> {
   await set('obsidian_flashcards', filtered);
 }
 
+// Atelier Writing Studio Entries & RPG Profile
+export async function getWritingEntries(): Promise<WritingEntry[]> {
+  const entries = await get<WritingEntry[]>(KEYS.WRITING_ENTRIES);
+  return entries || [];
+}
+
+export async function saveWritingEntry(entry: WritingEntry): Promise<void> {
+  const entries = await getWritingEntries();
+  const idx = entries.findIndex(e => e.id === entry.id);
+  if (idx >= 0) {
+    entries[idx] = entry;
+  } else {
+    entries.unshift(entry);
+  }
+  await set(KEYS.WRITING_ENTRIES, entries);
+}
+
+export async function saveWritingEntries(entries: WritingEntry[]): Promise<void> {
+  await set(KEYS.WRITING_ENTRIES, entries);
+}
+
+export async function deleteWritingEntry(entryId: string): Promise<void> {
+  const entries = await getWritingEntries();
+  await set(KEYS.WRITING_ENTRIES, entries.filter(e => e.id !== entryId));
+}
+
+export async function getWritingProfile(): Promise<WritingProfile> {
+  const stored = await get<WritingProfile>(KEYS.WRITING_PROFILE);
+  return stored || createEmptyWritingProfile();
+}
+
+export async function saveWritingProfile(profile: WritingProfile): Promise<void> {
+  await set(KEYS.WRITING_PROFILE, profile);
+}
+
 // Clear all (Clean Slate)
 export async function clearAllData(): Promise<void> {
   await set(KEYS.BOOKS_LIST, []);
   await set(KEYS.NOTES_LIST, []);
   await set('obsidian_flashcards', []);
   await set('obsidian_habit_logs', {});
+  await set(KEYS.WRITING_ENTRIES, []);
+  await set(KEYS.WRITING_PROFILE, createEmptyWritingProfile());
 }

@@ -3,6 +3,7 @@ import { VaultNote } from '@/types/vault';
 import { Book, BookHighlight } from '@/types/book';
 import { HabitDayLog } from '@/types/habit';
 import { SyncCodePayload } from '@/types/sync';
+import { WritingEntry, WritingProfile } from '@/types/writing';
 import { EncryptedPayload } from '@/lib/crypto/vaultCrypto';
 import { workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 
@@ -55,6 +56,15 @@ export async function initTursoSchema(client: Client): Promise<void> {
     CREATE TABLE IF NOT EXISTS encrypted_habit_logs (
       id TEXT PRIMARY KEY,
       date TEXT NOT NULL,
+      ciphertext TEXT NOT NULL,
+      iv TEXT NOT NULL,
+      salt TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS encrypted_writing_state (
+      id TEXT PRIMARY KEY,
       ciphertext TEXT NOT NULL,
       iv TEXT NOT NULL,
       salt TEXT NOT NULL,
@@ -251,6 +261,65 @@ export async function fetchHabitsFromTurso(
     }
   }
   return decryptedHabits;
+}
+
+// Writing Studio State Sync (Atelier Entries + RPG Profile)
+export interface EncryptedWritingStateBundle {
+  entries: WritingEntry[];
+  profile: WritingProfile;
+}
+
+export async function syncWritingStateToTurso(
+  client: Client,
+  state: EncryptedWritingStateBundle,
+  passphrase: string
+): Promise<boolean> {
+  const encrypted = await workerEncryptData(state, passphrase);
+  await client.execute({
+    sql: `
+      INSERT INTO encrypted_writing_state (id, ciphertext, iv, salt, version, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        ciphertext = excluded.ciphertext,
+        iv = excluded.iv,
+        salt = excluded.salt,
+        version = excluded.version,
+        updated_at = excluded.updated_at
+    `,
+    args: [
+      'atelier_primary_state',
+      encrypted.ciphertext,
+      encrypted.iv,
+      encrypted.salt,
+      encrypted.version,
+      Date.now()
+    ]
+  });
+  return true;
+}
+
+export async function fetchWritingStateFromTurso(
+  client: Client,
+  passphrase: string
+): Promise<EncryptedWritingStateBundle | null> {
+  const result = await client.execute({
+    sql: 'SELECT * FROM encrypted_writing_state WHERE id = ?',
+    args: ['atelier_primary_state']
+  });
+  if (result.rows.length === 0) return null;
+  const row = result.rows[0];
+  const payload: EncryptedPayload = {
+    ciphertext: row.ciphertext as string,
+    iv: row.iv as string,
+    salt: row.salt as string,
+    version: Number(row.version) || 1
+  };
+  try {
+    return await workerDecryptData<EncryptedWritingStateBundle>(payload, passphrase);
+  } catch (err) {
+    console.error('Failed to decrypt Atelier writing state from Turso', err);
+    return null;
+  }
 }
 
 // Device Sync Session Pairing
