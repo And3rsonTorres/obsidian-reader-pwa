@@ -13,6 +13,7 @@ import {
   HelpCircle,
   HardDrive,
   Flame,
+  Feather,
   Brain,
   Lightbulb,
   Maximize2,
@@ -74,6 +75,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   // Define static commands
   const staticCommands: CommandItem[] = [
+    {
+      id: 'cmd-writing-studio',
+      title: 'Open Atelier Writing Studio: Quests, Oracle, RPG Levels & Rater (Ctrl+4)',
+      category: 'Commands',
+      icon: <Feather className="w-4 h-4 text-amber-400" />,
+      action: () => { setActiveView('writing-studio'); onClose(); }
+    },
     {
       id: 'cmd-device-sync',
       title: 'Device Sync: Pair with Code & Access Books on Other Devices',
@@ -139,7 +147,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     },
     {
       id: 'cmd-habits',
-      title: 'Open Reading Habit Meter & Heatmap',
+      title: 'Open Unified Reading & Writing Habit Meter',
       category: 'Commands',
       icon: <Flame className="w-4 h-4 text-amber-400" />,
       action: () => { setActiveView('habits'); onClose(); }

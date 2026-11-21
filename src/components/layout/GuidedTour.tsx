@@ -7,6 +7,7 @@ import {
   Headphones, 
   Share2, 
   FileText, 
+  Feather,
   ArrowRight, 
   Check, 
   X,
@@ -144,6 +145,23 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
           <p className="text-xs text-[var(--text-muted)]">
             Drag nodes, zoom in and out, and hover over any concept to illuminate its web of connections.
           </p>
+        </div>
+      )
+    },
+    {
+      title: "Atelier Writing Studio & RPG Quests",
+      badge: "Writing Coach",
+      icon: <Feather className="w-5 h-5 text-amber-400" />,
+      content: (
+        <div className="space-y-2">
+          <p>
+            Turn everything you read into sharper writing—100% offline and time/date aware:
+          </p>
+          <ul className="list-disc list-inside text-[var(--text-muted)] space-y-1">
+            <li><strong>Hybrid Daily Quests &amp; Oracle:</strong> Auto-generates prompts from your Obsidian books, highlights, and local time of day—or click <strong>Ask Oracle</strong> for a 2-click mood &amp; format idea.</li>
+            <li><strong>RPG Levels &amp; 4 Craft Pillars:</strong> Earn XP to climb from Novice Scribe to Grand Laureate while leveling Clarity, Cadence, Voice, and Volume individually.</li>
+            <li><strong>Vault &amp; Graph Sync:</strong> Rated drafts save as Markdown with YAML frontmatter, link into your Knowledge Graph via <code className="text-purple-300">[[wikilinks]]</code>, and feed your unified Reading + Writing streak.</li>
+          </ul>
         </div>
       )
     },

@@ -31,7 +31,8 @@ import {
   Layers,
   Palette,
   ShieldCheck,
-  CloudUpload
+  CloudUpload,
+  Feather
 } from 'lucide-react';
 
 // Types
@@ -41,9 +42,12 @@ import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { PrimaryHub, ActiveView, SidebarTab, WorkspaceSettings } from '@/types/workspace';
 import { HabitGoal, HabitStats, HabitDayLog } from '@/types/habit';
 import { Flashcard, FlashcardGrade, HeadwayInspiration } from '@/types/flashcard';
+import { WritingEntry, WritingProfile } from '@/types/writing';
 import { SearchIndexItem } from '@/workers/cryptoSearchWorker';
 import { workerBuildSearchIndex } from '@/lib/workers/workerBridge';
 import { formatTime } from '@/lib/parsers/audioParser';
+import { ensureModernWebPolyfills, getLocalTodayIso } from '@/lib/modernWeb';
+import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 
 // Storage, Crypto & Turso Database
 import { 
@@ -58,6 +62,7 @@ import {
   saveNote as dbSaveNote, 
   deleteNote as dbDeleteNote,
   getHighlights,
+  getAllHighlights,
   saveHighlight as dbSaveHighlight,
   getTranscript,
   saveTranscript as dbSaveTranscript,
@@ -67,6 +72,11 @@ import {
   deleteFlashcard as dbDeleteFlashcard,
   getSettings,
   saveSettings as dbSaveSettings,
+  getWritingEntries,
+  saveWritingEntry as dbSaveWritingEntry,
+  saveWritingEntries as dbSaveWritingEntries,
+  getWritingProfile,
+  saveWritingProfile as dbSaveWritingProfile,
   clearAllData as dbClearAllData,
   defaultSettings
 } from '@/lib/storage/idb';
@@ -81,6 +91,7 @@ import {
   getHabitGoal, 
   saveHabitGoal, 
   logReadingSession, 
+  logWritingSession,
   computeHabitStats, 
   generateDailyReadingMarkdownNote,
   defaultGoal 
@@ -96,7 +107,9 @@ import {
   fetchHabitsFromTurso,
   uploadEncryptedBookToTurso,
   downloadEncryptedBookFromTurso,
-  getSyncedBookIdsFromTurso
+  getSyncedBookIdsFromTurso,
+  syncWritingStateToTurso,
+  fetchWritingStateFromTurso
 } from '@/lib/turso/tursoClient';
 import { calculateNextReview, isCardDue, createFlashcardFromHighlight } from '@/lib/spacedRepetition/sm2';
 import { HEADWAY_INSPIRATIONS } from '@/lib/inspirations/headwayInspirations';
@@ -119,10 +132,11 @@ import {
 import { BookCoverImage } from '@/components/common/BookCoverImage';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 
-// Readers, Editors, Habit Meter, Flashcards & Inspirations
+// Readers, Editors, Writing Studio, Habit Meter, Flashcards & Inspirations
 import { ActiveReader } from '@/components/readers/ActiveReader';
 import { MarkdownEditor } from '@/components/notes/MarkdownEditor';
 import { KnowledgeGraphView } from '@/components/notes/KnowledgeGraphView';
+import { WritingStudio } from '@/components/writing/WritingStudio';
 import { HabitMeter } from '@/components/habits/HabitMeter';
 import { StreakInfographicCard } from '@/components/habits/StreakInfographicCard';
 import { FlashcardDeck } from '@/components/spacedRepetition/FlashcardDeck';
@@ -142,18 +156,22 @@ export default function Home() {
   const [books, setBooks] = useState<Book[]>([]);
   const [notes, setNotes] = useState<VaultNote[]>([]);
   const [highlights, setHighlights] = useState<BookHighlight[]>([]);
+  const [allHighlights, setAllHighlights] = useState<BookHighlight[]>([]);
   const [transcripts, setTranscripts] = useState<Record<string, AudiobookTranscript>>({});
   const [settings, setSettings] = useState<WorkspaceSettings>(defaultSettings);
   const [habitLogs, setHabitLogs] = useState<Record<string, HabitDayLog>>({});
   const [habitGoal, setHabitGoal] = useState<HabitGoal>(defaultGoal);
   const [cards, setCards] = useState<Flashcard[]>([]);
+  const [writingEntries, setWritingEntries] = useState<WritingEntry[]>([]);
+  const [writingProfile, setWritingProfile] = useState<WritingProfile>(() => createEmptyWritingProfile());
   const [isStreakModalOpen, setIsStreakModalOpen] = useState(false);
   const [isWhispersyncActive, setIsWhispersyncActive] = useState(false);
   const [isSpotlightOpen, setIsSpotlightOpen] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
+  const clearSlateDialogRef = React.useRef<HTMLDialogElement>(null);
 
-  // 3-Hub Architecture & View Selection
+  // 4-Hub Architecture & View Selection
   const [primaryHub, setPrimaryHub] = useState<PrimaryHub>('reader');
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
   const [selectedNote, setSelectedNote] = useState<VaultNote | null>(null);
@@ -602,9 +620,11 @@ export default function Home() {
     };
   }, [selectedBook?.id, selectedBook?.format, selectedBook?.mimeType]);
 
-  // Load Initial Data from IndexedDB
+  // Load Initial Data from IndexedDB + conditional Modern Web polyfills (Temporal, Popover, Invoker)
   useEffect(() => {
     async function init() {
+      await ensureModernWebPolyfills();
+
       const storedSettings = await getSettings();
       setSettings(storedSettings);
       document.documentElement.setAttribute('data-theme', storedSettings.theme);
@@ -618,13 +638,18 @@ export default function Home() {
       const storedHabits = await getHabitLogs();
       const storedGoal = await getHabitGoal();
       const storedCards = await getFlashcards();
+      const storedWritingEntries = await getWritingEntries();
+      const storedWritingProfile = await getWritingProfile();
+      const storedAllHighlights = await getAllHighlights();
 
       setBooks(linkedBooks);
       setNotes(storedNotes);
       setHabitLogs(storedHabits);
       setHabitGoal(storedGoal);
-
       setCards(storedCards);
+      setWritingEntries(storedWritingEntries);
+      setWritingProfile(storedWritingProfile);
+      setAllHighlights(storedAllHighlights);
 
       if (linkedBooks.length > 0) {
         setSelectedBook(linkedBooks[0]);
@@ -641,6 +666,14 @@ export default function Home() {
           setSyncInitialCode(codeParam);
           setIsDeviceSyncModalOpen(true);
         }
+        const viewParam = urlParams.get('view');
+        if (viewParam === 'writing-studio') {
+          setPrimaryHub('writing');
+          setActiveView('writing-studio');
+        } else if (viewParam === 'habits') {
+          setPrimaryHub('growth');
+          setActiveView('habits');
+        }
       }
 
       setIsLoaded(true);
@@ -655,13 +688,29 @@ export default function Home() {
     init();
   }, [enqueueBackgroundEnrichment]);
 
+  // Sync native Clear Slate <dialog> open/close state via showModal()
+  useEffect(() => {
+    const dlg = clearSlateDialogRef.current;
+    if (!dlg) return;
+    if (isClearSlateModalOpen) {
+      if (!dlg.open) dlg.showModal();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [isClearSlateModalOpen]);
+
   // Compute Habit Stats on client mount
   const [habitStats, setHabitStats] = useState<HabitStats>(() => ({
     currentStreak: 0,
     longestStreak: 0,
     totalMinutesAllTime: 0,
+    totalWritingMinutesAllTime: 0,
+    totalWordsWrittenAllTime: 0,
     totalDaysRead: 0,
     todayMinutes: 0,
+    todayReadingMinutes: 0,
+    todayWritingMinutes: 0,
+    todayWordsWritten: 0,
     todayPages: 0,
     todayCompleted: false,
     history: {}
@@ -679,6 +728,8 @@ export default function Home() {
       setPrimaryHub('reader');
     } else if (activeView === 'note-editor' || activeView === 'graph') {
       setPrimaryHub('vault');
+    } else if (activeView === 'writing-studio') {
+      setPrimaryHub('writing');
     } else if (activeView === 'habits' || activeView === 'flashcards' || activeView === 'inspirations') {
       setPrimaryHub('growth');
     }
@@ -763,7 +814,7 @@ export default function Home() {
     await dbSaveTranscript(DEMO_TRANSCRIPT);
 
     // Seed sample flashcards
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getLocalTodayIso();
     const initialCards: Flashcard[] = [
       {
         id: 'card-init-1',
@@ -821,9 +872,12 @@ export default function Home() {
     setBooks([]);
     setNotes([]);
     setHighlights([]);
+    setAllHighlights([]);
     setTranscripts({});
     setCards([]);
     setHabitLogs({});
+    setWritingEntries([]);
+    setWritingProfile(createEmptyWritingProfile());
     setSelectedBook(null);
     setSelectedNote(null);
     setActiveView('library');
@@ -1051,7 +1105,51 @@ export default function Home() {
     };
     await dbSaveHighlight(newHighlight);
     setHighlights(prev => [...prev, newHighlight]);
+    setAllHighlights(prev => [...prev, newHighlight]);
   }, []);
+
+  // Atelier Writing Studio: Save rated draft to Vault + IDB + Local Disk + Unified Habit Log
+  const handleSaveWritingDraft = useCallback(async ({
+    entry,
+    updatedProfile,
+    vaultNote,
+    durationMinutes
+  }: {
+    entry: WritingEntry;
+    updatedProfile: WritingProfile;
+    vaultNote: VaultNote;
+    durationMinutes: number;
+  }) => {
+    await dbSaveWritingEntry(entry);
+    await dbSaveWritingProfile(updatedProfile);
+    await dbSaveNote(vaultNote);
+    if (dirHandle) {
+      await writeMarkdownFileToDir(dirHandle, vaultNote.path, vaultNote.content);
+    }
+
+    setWritingEntries(prev => [entry, ...prev.filter(e => e.id !== entry.id)]);
+    setWritingProfile(updatedProfile);
+    setNotes(prev => [vaultNote, ...prev.filter(n => n.id !== vaultNote.id)]);
+    setSelectedNote(vaultNote);
+
+    await logWritingSession(
+      durationMinutes,
+      entry.analysis.metrics.wordCount,
+      entry.xpEarned,
+      entry.title,
+      entry.dateKey
+    );
+    const updatedHabits = await getHabitLogs();
+    setHabitLogs(updatedHabits);
+  }, [dirHandle]);
+
+  const handleToggleStarEntry = useCallback(async (entryId: string) => {
+    const updated = writingEntries.map(e =>
+      e.id === entryId ? { ...e, starred: !e.starred } : e
+    );
+    setWritingEntries(updated);
+    await dbSaveWritingEntries(updated);
+  }, [writingEntries]);
 
   // Save Spoken/Text Quote to Note
   const handleSaveQuoteToNote = useCallback(async (quote: string, locationRef: string | number) => {
@@ -1133,7 +1231,7 @@ export default function Home() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Obsidian-Vault-Backup-${new Date().toISOString().split('T')[0]}.zip`;
+    a.download = `Obsidian-Vault-Backup-${getLocalTodayIso()}.zip`;
     a.click();
     URL.revokeObjectURL(url);
   }, [notes]);
@@ -1141,7 +1239,7 @@ export default function Home() {
   // Generate Daily Reading Note from Habit Meter
   const handleGenerateDailyReadingNote = useCallback(async () => {
     const markdownContent = generateDailyReadingMarkdownNote(habitStats, habitGoal);
-    const todayKey = new Date().toISOString().split('T')[0];
+    const todayKey = getLocalTodayIso();
     const dailyNote: VaultNote = {
       id: `Daily Reading Log - ${todayKey}.md`,
       title: `Daily Reading Log - ${todayKey}`,
@@ -1166,6 +1264,7 @@ export default function Home() {
       const noteCount = await syncNotesToTurso(client, notes, passphrase);
       const bookCount = await syncBooksToTurso(client, books, passphrase);
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogs), passphrase);
+      await syncWritingStateToTurso(client, { entries: writingEntries, profile: writingProfile }, passphrase);
 
       // Detect which non-demo books still need encrypted binary chunks uploaded
       const syncedIds = await getSyncedBookIdsFromTurso(client);
@@ -1199,14 +1298,14 @@ export default function Home() {
         success: true,
         message:
           booksNeedingBinarySync.length > 0
-            ? `Pushed ${noteCount} notes, ${bookCount} book records, ${habitCount} habit logs. Encrypting & uploading ${booksNeedingBinarySync.length} book files in background chunks!`
-            : `All ${noteCount} notes, ${bookCount} encrypted books, and ${habitCount} habit logs are fully synced to Turso!`
+            ? `Pushed ${noteCount} notes, ${bookCount} book records, ${habitCount} habit logs, and ${writingEntries.length} Atelier drafts. Encrypting & uploading ${booksNeedingBinarySync.length} book files in background chunks!`
+            : `All ${noteCount} notes, ${bookCount} encrypted books, ${habitCount} habit logs, and ${writingEntries.length} Atelier drafts are fully synced to Turso!`
       };
     } catch (err: any) {
       console.error('Turso sync error:', err);
       return { success: false, message: `Turso sync error: ${err.message || 'Check database URL and token'}` };
     }
-  }, [notes, books, habitLogs, enqueueTursoEncryptedUpload]);
+  }, [notes, books, habitLogs, writingEntries, writingProfile, enqueueTursoEncryptedUpload]);
 
   // Turso Encrypted Pull Sync (Re-links connected series & marks cloud-backed books for on-demand decryption)
   const handlePullTurso = useCallback(async (url: string, token: string, passphrase: string) => {
@@ -1217,6 +1316,7 @@ export default function Home() {
       const pulledBooks = await fetchBooksFromTurso(client, passphrase);
       const pulledHabits = await fetchHabitsFromTurso(client, passphrase);
       const syncedBookIds = await getSyncedBookIdsFromTurso(client);
+      const pulledWriting = await fetchWritingStateFromTurso(client, passphrase);
 
       const flaggedBooks = connectSeriesEpisodes(
         pulledBooks.map(b => ({
@@ -1236,10 +1336,17 @@ export default function Home() {
       for (const h of pulledHabits) habitMap[h.date] = h;
       setHabitLogs(habitMap);
 
+      if (pulledWriting) {
+        await dbSaveWritingEntries(pulledWriting.entries);
+        await dbSaveWritingProfile(pulledWriting.profile);
+        setWritingEntries(pulledWriting.entries);
+        setWritingProfile(pulledWriting.profile);
+      }
+
       setIsTursoConnected(true);
       return {
         success: true,
-        message: `Decrypted ${pulledNotes.length} notes, ${flaggedBooks.length} books (${syncedBookIds.size} encrypted in cloud), and ${pulledHabits.length} habit logs from Turso.`
+        message: `Decrypted ${pulledNotes.length} notes, ${flaggedBooks.length} books (${syncedBookIds.size} encrypted in cloud), ${pulledHabits.length} habit logs, and ${pulledWriting?.entries.length || 0} Atelier drafts from Turso.`
       };
     } catch (err: any) {
       console.error('Turso pull error:', err);
@@ -1361,6 +1468,10 @@ export default function Home() {
         e.preventDefault();
         setPrimaryHub('growth');
         setActiveView('habits');
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '4') {
+        e.preventDefault();
+        setPrimaryHub('writing');
+        setActiveView('writing-studio');
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         handleCreateNote();
@@ -1395,13 +1506,14 @@ export default function Home() {
             setPrimaryHub={setPrimaryHub}
             activeView={activeView}
             setActiveView={setActiveView}
+            writingLevel={writingProfile.level}
             onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
             onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
             onOpenImportModal={() => setIsImportModalOpen(true)}
             onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
             onStartTour={() => setIsTourOpen(true)}
             onLoadDemoData={handleLoadDemoData}
-            hasBooksOrNotes={books.length > 0 || notes.length > 0}
+            hasBooksOrNotes={books.length > 0 || notes.length > 0 || writingEntries.length > 0}
             onClearSlate={() => setIsClearSlateModalOpen(true)}
             onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
             onOpenAskBook={() => {
@@ -1553,7 +1665,39 @@ export default function Home() {
                   </>
                 )}
 
-                {/* 3. GROWTH HUB SUB-VIEWS */}
+                {/* 3. WRITING STUDIO HUB SUB-VIEWS */}
+                {primaryHub === 'writing' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('writing-studio')}
+                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 bg-gradient-to-r from-amber-600 to-rose-600 text-white shadow-sm"
+                    >
+                      <Feather className="w-3 h-3" />
+                      <span>Atelier Studio • Lv.{writingProfile.level} {writingProfile.rankTitle}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('graph')}
+                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 text-[var(--text-muted)] hover:text-purple-300"
+                    >
+                      <Share2 className="w-3 h-3" />
+                      <span>Knowledge Graph</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('habits')}
+                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 text-[var(--text-muted)] hover:text-amber-300"
+                    >
+                      <Flame className="w-3 h-3" />
+                      <span>Unified Heatmap</span>
+                    </button>
+                  </>
+                )}
+
+                {/* 4. GROWTH HUB SUB-VIEWS */}
                 {primaryHub === 'growth' && (
                   <>
                     <button
@@ -1744,12 +1888,25 @@ export default function Home() {
                       </button>
                     </div>
 
-                    <div className="pt-2">
+                    <div className="pt-2 flex flex-wrap items-center justify-center gap-4">
                       <button
+                        type="button"
+                        onClick={() => {
+                          setPrimaryHub('writing');
+                          setActiveView('writing-studio');
+                        }}
+                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-rose-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md"
+                      >
+                        <Feather className="w-3.5 h-3.5" />
+                        <span>Open Atelier Writing Studio (Quests &amp; Rater)</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={handleLoadDemoData}
                         className="text-xs text-[var(--text-faint)] hover:text-purple-300 underline transition-colors"
                       >
-                        Want to test features first? Click here to load interactive demo examples.
+                        Want to test features first? Load interactive demo examples.
                       </button>
                     </div>
                   </div>
@@ -1779,6 +1936,18 @@ export default function Home() {
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span className="hidden sm:inline">Clear Slate</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPrimaryHub('writing');
+                            setActiveView('writing-studio');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-600 to-rose-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all"
+                        >
+                          <Feather className="w-3.5 h-3.5" />
+                          <span>Writing Studio (Lv.{writingProfile.level})</span>
                         </button>
 
                         <button
@@ -2376,7 +2545,7 @@ export default function Home() {
               </div>
             )}
 
-            {/* 7. READING HABIT METER & STREAK TRACKER */}
+            {/* 7. READING & WRITING UNIFIED HABIT METER */}
             {activeView === 'habits' && (
               <div className="h-full overflow-y-auto">
                 <HabitMeter
@@ -2393,6 +2562,10 @@ export default function Home() {
                   }}
                   onGenerateDailyNote={handleGenerateDailyReadingNote}
                   onOpenStreakCard={() => setIsStreakModalOpen(true)}
+                  onOpenWritingStudio={() => {
+                    setPrimaryHub('writing');
+                    setActiveView('writing-studio');
+                  }}
                 />
               </div>
             )}
@@ -2416,6 +2589,28 @@ export default function Home() {
                   onSaveQuoteToNote={(quote, source) => handleSaveQuoteToNote(quote, source)}
                 />
               </div>
+            )}
+
+            {/* 10. ATELIER GAMIFIED WRITING STUDIO (Quests, Oracle, RPG Levels, Weekly Trial & Vault Sync) */}
+            {activeView === 'writing-studio' && (
+              <WritingStudio
+                books={books}
+                notes={notes}
+                highlights={allHighlights.length > 0 ? allHighlights : highlights}
+                writingEntries={writingEntries}
+                writingProfile={writingProfile}
+                habitStats={habitStats}
+                onSaveWritingDraft={handleSaveWritingDraft}
+                onOpenVaultNote={(noteId) => {
+                  const target = notes.find(n => n.id === noteId);
+                  if (target) {
+                    setSelectedNote(target);
+                    setPrimaryHub('vault');
+                    setActiveView('note-editor');
+                  }
+                }}
+                onToggleStarEntry={handleToggleStarEntry}
+              />
             )}
           </div>
         </main>
@@ -2450,13 +2645,20 @@ export default function Home() {
         )}
       </div>
 
-      {/* Obsidian Bottom Status Bar */}
+      {/* Obsidian Bottom Status Bar (with live Temporal clock + Atelier Level) */}
       {!isImmersiveReading && (
         <StatusBar
           currentBook={selectedBook}
           currentNote={selectedNote}
           hasFsaConnected={!!dirHandle}
           hasTursoConnected={isTursoConnected}
+          writingLevel={writingProfile.level}
+          writingRank={writingProfile.rankTitle}
+          writingXp={writingProfile.totalXp}
+          onOpenWritingStudio={() => {
+            setPrimaryHub('writing');
+            setActiveView('writing-studio');
+          }}
           audioState={audioPlayback.book ? {
             isPlaying: audioPlayback.isPlaying,
             currentTime: audioPlayback.currentTime,
@@ -2643,51 +2845,60 @@ export default function Home() {
         }}
       />
 
-      {/* Clear Slate Confirmation Modal */}
-      {isClearSlateModalOpen && (
-        <div 
-          className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center z-50 p-4"
-          onClick={() => setIsClearSlateModalOpen(false)}
-        >
-          <div 
-            className="w-full max-w-md bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl p-6 text-xs text-[var(--text-normal)] space-y-4 animate-in fade-in zoom-in-95"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-rose-950/60 border border-rose-800/50 flex items-center justify-center text-rose-400 shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-white">Reset to Clean Slate?</h3>
-                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">Start completely fresh with your own content.</p>
-              </div>
+      {/* Clear Slate Confirmation Modal (Native <dialog> per modern-web-guidance) */}
+      <dialog
+        ref={clearSlateDialogRef}
+        aria-labelledby="clear-slate-title"
+        {...({ closedby: 'any' } as Record<string, string>)}
+        onClose={(e) => {
+          const dlg = e.currentTarget;
+          const choice = dlg.returnValue;
+          dlg.returnValue = '';
+          setIsClearSlateModalOpen(false);
+          if (choice === 'clear') {
+            handleClearAll();
+          }
+        }}
+        className="mwg-dialog w-full"
+      >
+        <div className="w-full max-w-md bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl p-6 text-xs text-[var(--text-normal)] space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-rose-950/60 border border-rose-800/50 flex items-center justify-center text-rose-400 shrink-0">
+              <Trash2 className="w-5 h-5" />
             </div>
-
-            <p className="text-xs text-[var(--text-muted)] leading-relaxed bg-[var(--bg-primary)] p-3 rounded-lg border border-[var(--border-subtle)]">
-              This will remove all demo books, notes, flashcards, and reading records from local storage so you can upload your personal collection to a clean slate.
-            </p>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                onClick={() => setIsClearSlateModalOpen(false)}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--text-muted)] hover:text-white hover:bg-[var(--bg-tertiary)] transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={async () => {
-                  await handleClearAll();
-                  setIsClearSlateModalOpen(false);
-                }}
-                className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm transition-colors flex items-center gap-1.5"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Yes, Clear Slate</span>
-              </button>
+            <div>
+              <h2 id="clear-slate-title" className="text-sm font-bold text-[var(--text-normal)]">
+                Reset to Clean Slate?
+              </h2>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                Start completely fresh with your own content.
+              </p>
             </div>
           </div>
+
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed bg-[var(--bg-primary)] p-3 rounded-lg border border-[var(--border-subtle)]">
+            This will remove all books, notes, flashcards, Atelier writing drafts, RPG levels, and reading records from local storage so you can begin on a clean slate.
+          </p>
+
+          <form method="dialog" className="flex items-center justify-end gap-2 pt-2">
+            {/* Safe action receives autofocus per modern-web-guidance dialog guide */}
+            <button
+              value="cancel"
+              autoFocus
+              className="px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              value="clear"
+              className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm transition-colors flex items-center gap-1.5"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Yes, Clear Slate</span>
+            </button>
+          </form>
         </div>
-      )}
+      </dialog>
 
       {/* Metadata & Cover Thumbnail Enrichment Modal */}
       <MetadataEnrichModal

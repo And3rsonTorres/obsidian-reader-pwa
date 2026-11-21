@@ -7,9 +7,10 @@ export type ActiveView =
   | 'audio-transcripts'
   | 'habits'
   | 'flashcards'
-  | 'inspirations';
+  | 'inspirations'
+  | 'writing-studio';
 
-export type PrimaryHub = 'reader' | 'vault' | 'growth';
+export type PrimaryHub = 'reader' | 'vault' | 'writing' | 'growth';
 
 export type SidebarTab = 'books' | 'explorer' | 'search' | 'bookmarks' | 'tags' | 'outline';
 
