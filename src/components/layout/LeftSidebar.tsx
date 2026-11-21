@@ -15,7 +15,8 @@ import {
   Headphones,
   Image as ImageIcon,
   Trash2,
-  Upload
+  Upload,
+  X
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -39,6 +40,7 @@ interface LeftSidebarProps {
   currentBookToc?: { title: string; chapterIndex: number }[];
   onSelectTocChapter?: (index: number) => void;
   onOpenImportModal?: () => void;
+  onCloseMobile?: () => void;
 }
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
@@ -57,7 +59,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   setActiveTab,
   currentBookToc,
   onSelectTocChapter,
-  onOpenImportModal
+  onOpenImportModal,
+  onCloseMobile
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -80,16 +83,24 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     b.format.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-
-
   return (
     <div 
       id="obsidian-left-sidebar"
-      className="w-64 bg-[var(--bg-secondary)] border-r border-[var(--border-subtle)] flex flex-col h-full select-none text-xs shrink-0"
+      className="w-[min(20rem,84dvw)] md:w-64 bg-[var(--bg-secondary)] border-r border-[var(--border-subtle)] flex flex-col h-full select-none text-xs shrink-0 shadow-2xl md:shadow-none"
     >
       {/* Sidebar Header & Tab Switcher */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)] safe-top">
         <div className="flex items-center gap-1">
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Close sidebar"
+              className="md:hidden touch-target p-1.5 mr-1 rounded text-[var(--text-muted)] hover:text-white hover:bg-[var(--bg-tertiary)] flex items-center justify-center"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
           <button
             onClick={() => setActiveTab('books')}
             className={`p-1.5 rounded transition-colors ${activeTab === 'books' ? 'text-[var(--text-normal)] bg-[var(--bg-tertiary)]' : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'}`}

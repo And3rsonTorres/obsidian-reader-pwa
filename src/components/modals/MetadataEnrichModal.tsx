@@ -164,30 +164,34 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
         role="dialog"
         aria-modal="true"
         onClick={e => e.stopPropagation()}
-        className="w-full max-w-2xl bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-in fade-in zoom-in-95 text-xs text-[var(--text-normal)]"
+        className="w-full max-w-2xl bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] animate-in fade-in zoom-in-95 text-xs text-[var(--text-normal)]"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-purple-950/70 border border-purple-700/50 flex items-center justify-center text-purple-300">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-purple-950/70 border border-purple-700/50 flex items-center justify-center text-purple-300 shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="font-bold text-sm text-[var(--text-normal)]">
-                Thumbnail & Metadata Enrichment
+            <div className="min-w-0">
+              <h3 className="font-bold text-sm text-[var(--text-normal)] truncate">
+                Thumbnail &amp; Metadata Enrichment
               </h3>
-              <p className="text-[11px] text-[var(--text-muted)]">
+              <p className="text-[11px] text-[var(--text-muted)] truncate">
                 Auto-search book covers, fetch synopsis, and connect multi-episode series
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg text-[var(--text-faint)] hover:text-white hover:bg-[var(--bg-tertiary)]">
+          <button
+            onClick={onClose}
+            aria-label="Close modal"
+            className="touch-target p-1.5 rounded-lg text-[var(--text-faint)] hover:text-white hover:bg-[var(--bg-tertiary)] shrink-0 flex items-center justify-center"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Content Body */}
-        <div className="p-6 space-y-6 overflow-y-auto">
+        <div className="p-4 sm:p-6 space-y-6 overflow-y-auto flex-1 safe-bottom">
           {/* 1. Cover & Quick Search Row */}
           <div className="flex flex-col sm:flex-row gap-5">
             {/* Current Cover Preview */}

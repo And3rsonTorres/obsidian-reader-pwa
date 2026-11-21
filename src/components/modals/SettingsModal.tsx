@@ -111,24 +111,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         role="dialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95"
+        className="w-full max-w-xl max-h-[92dvh] bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] shrink-0">
           <div className="flex items-center gap-2">
             <Palette className="w-4 h-4 text-purple-400" />
-            <h2 className="text-base font-bold text-[var(--text-normal)]">Preferences & Database Settings</h2>
+            <h2 className="text-base font-bold text-[var(--text-normal)]">Preferences &amp; Database Settings</h2>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]"
+            aria-label="Close settings"
+            className="touch-target p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] flex items-center justify-center"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-6 text-xs max-h-[75vh] overflow-y-auto">
+        <div className="p-4 sm:p-6 space-y-6 text-xs flex-1 overflow-y-auto safe-bottom">
           {/* THEMES */}
           <div className="space-y-3">
             <div className="font-semibold text-xs text-[var(--text-faint)] uppercase tracking-wider">

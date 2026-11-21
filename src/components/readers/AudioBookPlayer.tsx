@@ -460,36 +460,37 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
       )}
 
       {/* Top Header */}
-      <div className="px-6 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-secondary)] gap-3">
+      <div className="px-3.5 sm:px-6 py-2.5 sm:py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-secondary)] gap-2 sm:gap-3 shrink-0">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-950/60 text-amber-400 border border-amber-800/40 uppercase">
               Audiobook
             </span>
             {seriesStats && (
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-950/70 text-purple-300 border border-purple-700/40 font-semibold">
-                Part {seriesStats.currentPartNumber} of {seriesStats.totalParts} • {seriesStats.percent}% Total
+                Part {seriesStats.currentPartNumber}/{seriesStats.totalParts} • {seriesStats.percent}%
               </span>
             )}
             {audioBlobUrl && (
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-800/40 font-semibold">
+              <span className="hidden sm:inline text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-800/40 font-semibold">
                 NATIVE AUDIO
               </span>
             )}
           </div>
-          <h1 className="text-base font-bold text-[var(--text-normal)] mt-1 truncate">{book.title}</h1>
-          <p className="text-xs text-[var(--text-muted)] truncate">
+          <h1 className="text-sm sm:text-base font-bold text-[var(--text-normal)] mt-0.5 truncate">{book.title}</h1>
+          <p className="text-[11px] sm:text-xs text-[var(--text-muted)] truncate">
             {book.author}
             {book.seriesTitle ? ` • ${book.seriesTitle}` : ''}
           </p>
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             onClick={handleToggleLiveTranscribe}
             title="Toggle Web Speech live auto-transcription engine"
-            className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border transition-all ${
+            aria-label="Toggle live transcription"
+            className={`touch-target px-2.5 sm:px-3 py-1.5 rounded-lg text-xs flex items-center justify-center gap-1.5 border transition-all ${
               isLiveTranscribing
                 ? 'bg-rose-600 text-white border-rose-400 animate-pulse shadow-lg shadow-rose-950/50'
                 : 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
@@ -502,7 +503,8 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
           <button
             onClick={handleToggleTts}
             title="Toggle browser Speech Synthesis voice reading"
-            className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 border transition-colors ${
+            aria-label="Toggle text to speech"
+            className={`touch-target px-2.5 sm:px-3 py-1.5 rounded-lg text-xs flex items-center justify-center gap-1.5 border transition-colors ${
               isTtsActive
                 ? 'bg-amber-600 text-white border-amber-500'
                 : 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
@@ -514,35 +516,42 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
         </div>
       </div>
 
-      {/* Main Content: Left Player Card + Right Parts / Transcript */}
-      <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
+      {/* Main Content: Responsive Mobile Stack -> Desktop Side-by-Side */}
+      <div className="flex-1 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
         {/* Left Player Card */}
-        <div className="w-full md:w-80 border-r border-[var(--border-subtle)] bg-[var(--bg-primary)] p-5 flex flex-col justify-between shrink-0 overflow-y-auto">
-          <div className="space-y-4">
-            {/* Cover & Visualizer */}
-            <div className="w-full aspect-square rounded-2xl bg-gradient-to-br from-purple-900/60 to-indigo-950/80 border border-purple-500/20 shadow-xl flex flex-col items-center justify-center p-6 text-center relative overflow-hidden">
+        <div className="w-full md:w-80 border-b md:border-b-0 md:border-r border-[var(--border-subtle)] bg-[var(--bg-primary)] p-3.5 md:p-5 flex flex-col justify-between shrink-0 md:overflow-y-auto">
+          <div className="space-y-3 md:space-y-4">
+            {/* Cover & Visualizer (Compact banner on mobile, square card on desktop) */}
+            <div className="w-full h-28 md:h-auto md:aspect-square rounded-2xl bg-gradient-to-br from-purple-900/60 to-indigo-950/80 border border-purple-500/20 shadow-xl flex flex-row md:flex-col items-center justify-start md:justify-center gap-3 md:gap-0 p-3 md:p-6 text-left md:text-center relative overflow-hidden">
               {book.coverUrl && !book.coverUrl.startsWith('blob:') ? (
-                <img
-                  src={book.coverUrl}
-                  alt={book.title}
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
+                <>
+                  <img
+                    src={book.coverUrl}
+                    alt={book.title}
+                    className="w-20 h-20 md:w-full md:h-full rounded-xl md:rounded-none object-cover md:absolute md:inset-0 shrink-0 shadow-md"
+                  />
+                  <div className="md:hidden min-w-0 flex-1 pr-1">
+                    <div className="font-bold text-xs text-white line-clamp-2">{book.title}</div>
+                    <div className="text-[11px] text-purple-200/80 truncate mt-0.5">{book.author}</div>
+                  </div>
+                </>
               ) : (
                 <>
-                  <div className="w-20 h-20 rounded-full bg-purple-500/20 border border-purple-400/30 flex items-center justify-center mb-3">
-                    <span className="text-3xl text-purple-300">🎧</span>
+                  <div className="w-16 h-16 md:w-20 md:h-20 rounded-full bg-purple-500/20 border border-purple-400/30 flex items-center justify-center md:mb-3 shrink-0">
+                    <span className="text-2xl md:text-3xl text-purple-300">🎧</span>
                   </div>
-                  <div className="font-semibold text-sm text-[var(--text-normal)] line-clamp-2">{book.title}</div>
-                  <div className="text-xs text-[var(--text-faint)] mt-1">{book.author}</div>
+                  <div className="min-w-0 flex-1 md:flex-none">
+                    <div className="font-semibold text-xs md:text-sm text-[var(--text-normal)] line-clamp-2">{book.title}</div>
+                    <div className="text-[11px] md:text-xs text-[var(--text-faint)] mt-0.5 truncate">{book.author}</div>
+                  </div>
                 </>
               )}
 
               {/* Encrypted Turso Cloud Download Overlay */}
               {cloudDownloadPercent !== null && (
-                <div className="absolute inset-0 bg-black/80 backdrop-blur-xs flex flex-col items-center justify-center p-4 text-center space-y-2 z-20">
-                  <CloudDownload className="w-7 h-7 text-cyan-400 animate-bounce" />
-                  <span className="text-xs font-semibold text-white">Decrypting from Turso</span>
-                  <span className="font-mono text-lg font-bold text-cyan-300">{cloudDownloadPercent}%</span>
+                <div className="absolute inset-0 bg-black/85 backdrop-blur-xs flex flex-col items-center justify-center p-3 text-center space-y-1.5 z-20">
+                  <CloudDownload className="w-6 h-6 text-cyan-400 animate-bounce" />
+                  <span className="text-xs font-semibold text-white">Decrypting from Turso • {cloudDownloadPercent}%</span>
                   <progress
                     value={cloudDownloadPercent}
                     max={100}
@@ -552,7 +561,7 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
               )}
 
               {/* Animated waveform bars */}
-              <div className="absolute bottom-3 left-4 right-4 flex items-end justify-center gap-1 h-6 bg-black/55 backdrop-blur-xs py-1 px-3 rounded-xl border border-white/10">
+              <div className="hidden md:flex absolute bottom-3 left-4 right-4 items-end justify-center gap-1 h-6 bg-black/55 backdrop-blur-xs py-1 px-3 rounded-xl border border-white/10">
                 {[12, 24, 18, 30, 16, 28, 22, 14, 26, 20].map((h, i) => (
                   <div
                     key={i}
@@ -760,31 +769,31 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
         </div>
 
         {/* Right Pane: Connected Parts Playlist & Synced Transcript */}
-        <div className="flex-1 flex flex-col bg-[var(--surface-pane)] overflow-hidden">
+        <div className="min-h-[300px] md:min-h-0 flex-1 flex flex-col bg-[var(--surface-pane)] md:overflow-hidden">
           {/* Subheader Tabs */}
-          <div className="px-5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs gap-2">
+          <div className="px-3.5 sm:px-5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs gap-2 flex-wrap">
             <div className="flex items-center gap-1.5">
               <button
                 onClick={() => setRightTab('parts')}
-                className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${
                   rightTab === 'parts'
                     ? 'bg-[var(--accent)] text-white shadow-xs'
                     : 'text-[var(--text-muted)] hover:text-white hover:bg-[var(--bg-tertiary)]'
                 }`}
               >
                 <Layers className="w-3.5 h-3.5" />
-                <span>Parts Playlist ({Math.max(1, seriesParts.length)})</span>
+                <span>Parts ({Math.max(1, seriesParts.length)})</span>
               </button>
               <button
                 onClick={() => setRightTab('transcript')}
-                className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${
                   rightTab === 'transcript'
                     ? 'bg-[var(--accent)] text-white shadow-xs'
                     : 'text-[var(--text-muted)] hover:text-white hover:bg-[var(--bg-tertiary)]'
                 }`}
               >
                 <List className="w-3.5 h-3.5" />
-                <span>Synced Transcript</span>
+                <span>Transcript</span>
               </button>
             </div>
 

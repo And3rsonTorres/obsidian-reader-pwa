@@ -44,7 +44,7 @@ import { HabitGoal, HabitStats, HabitDayLog } from '@/types/habit';
 import { Flashcard, FlashcardGrade, HeadwayInspiration } from '@/types/flashcard';
 import { WritingEntry, WritingProfile } from '@/types/writing';
 import { SearchIndexItem } from '@/workers/cryptoSearchWorker';
-import { workerBuildSearchIndex } from '@/lib/workers/workerBridge';
+import { workerBuildSearchIndex, workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 import { formatTime } from '@/lib/parsers/audioParser';
 import { ensureModernWebPolyfills, getLocalTodayIso } from '@/lib/modernWeb';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
@@ -87,7 +87,8 @@ import { parseEpub, ParsedEpub } from '@/lib/parsers/epubParser';
 import { connectSeriesEpisodes, normalizeSeriesKey, compareNatural } from '@/lib/metadata/seriesDetector';
 import { autoEnrichBook } from '@/lib/metadata/metadataService';
 import { 
-  getHabitLogs, 
+  getHabitLogs,
+  saveHabitLogs,
   getHabitGoal, 
   saveHabitGoal, 
   logReadingSession, 
@@ -119,6 +120,7 @@ import { RibbonBar } from '@/components/layout/RibbonBar';
 import { LeftSidebar } from '@/components/layout/LeftSidebar';
 import { RightSidebar } from '@/components/layout/RightSidebar';
 import { StatusBar } from '@/components/layout/StatusBar';
+import { MobileBottomNav } from '@/components/layout/MobileBottomNav';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { GuidedTour } from '@/components/layout/GuidedTour';
 import {
@@ -660,11 +662,28 @@ export default function Home() {
         setSelectedNote(storedNotes[0]);
       }
       if (typeof window !== 'undefined') {
+        // Collapse left sidebar by default on phones/small tablets so main content gets full viewport width
+        if (!window.matchMedia('(min-width: 768px)').matches) {
+          setIsLeftSidebarOpen(false);
+        }
+
         const urlParams = new URLSearchParams(window.location.search);
-        const codeParam = urlParams.get('sync') || urlParams.get('code');
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+        const codeParam =
+          hashParams.get('sync') ||
+          hashParams.get('code') ||
+          urlParams.get('sync') ||
+          urlParams.get('code');
+
         if (codeParam) {
           setSyncInitialCode(codeParam);
           setIsDeviceSyncModalOpen(true);
+          // Immediately scrub the encrypted pairing payload from URL / browser history
+          urlParams.delete('sync');
+          urlParams.delete('code');
+          const cleanQuery = urlParams.toString();
+          const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}`;
+          window.history.replaceState({}, '', cleanUrl);
         }
         const viewParam = urlParams.get('view');
         if (viewParam === 'writing-studio') {
@@ -687,6 +706,22 @@ export default function Home() {
     }
     init();
   }, [enqueueBackgroundEnrichment]);
+
+  // Listen for #sync= Magic Link hash changes when the PWA tab is already open
+  useEffect(() => {
+    const handleHashSync = () => {
+      if (typeof window === 'undefined' || !window.location.hash) return;
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const codeParam = hashParams.get('sync') || hashParams.get('code');
+      if (codeParam) {
+        setSyncInitialCode(codeParam);
+        setIsDeviceSyncModalOpen(true);
+        window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
+      }
+    };
+    window.addEventListener('hashchange', handleHashSync);
+    return () => window.removeEventListener('hashchange', handleHashSync);
+  }, []);
 
   // Sync native Clear Slate <dialog> open/close state via showModal()
   useEffect(() => {
@@ -942,6 +977,9 @@ export default function Home() {
         setActiveView('reader');
       }
     }
+    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+      setIsLeftSidebarOpen(false);
+    }
   }, [activeView]);
 
   // Toggle Zen Immersive Read-Only Mode (Content-First, No Split Screen)
@@ -995,6 +1033,9 @@ export default function Home() {
     setSelectedNote(note);
     if (activeView === 'library' || activeView === 'graph') {
       setActiveView('note-editor');
+    }
+    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+      setIsLeftSidebarOpen(false);
     }
   }, [activeView]);
 
@@ -1334,6 +1375,7 @@ export default function Home() {
 
       const habitMap: Record<string, HabitDayLog> = {};
       for (const h of pulledHabits) habitMap[h.date] = h;
+      await saveHabitLogs(habitMap);
       setHabitLogs(habitMap);
 
       if (pulledWriting) {
@@ -1353,6 +1395,124 @@ export default function Home() {
       return { success: false, message: `Turso pull error: ${err.message || 'Incorrect passphrase or database credentials'}` };
     }
   }, []);
+
+  // Offline Zero-Server Encrypted .vaultsync File Export (AirDrop / Email / Files transfer)
+  const handleExportVaultSyncFile = useCallback(async (passphrase: string) => {
+    const bundle = {
+      version: 1,
+      exportedAt: Date.now(),
+      notes,
+      books,
+      habitLogs,
+      cards,
+      writingEntries,
+      writingProfile
+    };
+    const encrypted = await workerEncryptData(bundle, passphrase);
+    const envelope = {
+      format: 'obsidian-vaultsync',
+      version: 1,
+      exportedAt: bundle.exportedAt,
+      payload: encrypted
+    };
+    const blob = new Blob([JSON.stringify(envelope)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `obsidian-vault-${getLocalTodayIso()}.vaultsync`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [notes, books, habitLogs, cards, writingEntries, writingProfile]);
+
+  // Offline Zero-Server Encrypted .vaultsync File Import
+  const handleImportVaultSyncFile = useCallback(
+    async (file: File, passphrase: string): Promise<{ success: boolean; message: string }> => {
+      try {
+        const rawText = await file.text();
+        const parsed = JSON.parse(rawText);
+        const encryptedPayload = parsed?.payload ?? parsed;
+        if (!encryptedPayload?.ciphertext || !encryptedPayload?.iv || !encryptedPayload?.salt) {
+          return { success: false, message: 'Invalid .vaultsync file format.' };
+        }
+
+        const decrypted = await workerDecryptData<{
+          notes?: VaultNote[];
+          books?: Book[];
+          habitLogs?: Record<string, HabitDayLog>;
+          cards?: Flashcard[];
+          writingEntries?: WritingEntry[];
+          writingProfile?: WritingProfile;
+        }>(encryptedPayload, passphrase);
+
+        // 1. Merge Notes
+        const mergedNotesMap = new Map<string, VaultNote>(notes.map(n => [n.id, n]));
+        for (const n of decrypted.notes || []) {
+          mergedNotesMap.set(n.id, n);
+          await dbSaveNote(n);
+        }
+        const mergedNotes = Array.from(mergedNotesMap.values());
+        setNotes(mergedNotes);
+
+        // 2. Merge Books & reconnect series episodes
+        const mergedBooksMap = new Map<string, Book>(booksRef.current.map(b => [b.id, b]));
+        for (const b of decrypted.books || []) {
+          mergedBooksMap.set(b.id, b);
+        }
+        const linkedBooks = connectSeriesEpisodes(Array.from(mergedBooksMap.values()));
+        await saveBooksList(linkedBooks);
+        setBooks(linkedBooks);
+
+        // 3. Merge Habit Logs
+        const mergedHabits: Record<string, HabitDayLog> = {
+          ...habitLogs,
+          ...(decrypted.habitLogs || {})
+        };
+        await saveHabitLogs(mergedHabits);
+        setHabitLogs(mergedHabits);
+
+        // 4. Merge Flashcards
+        const mergedCardsMap = new Map<string, Flashcard>(cards.map(c => [c.id, c]));
+        for (const c of decrypted.cards || []) {
+          mergedCardsMap.set(c.id, c);
+        }
+        const mergedCards = Array.from(mergedCardsMap.values());
+        await dbSaveFlashcards(mergedCards);
+        setCards(mergedCards);
+
+        // 5. Merge Atelier Writing Studio entries & profile
+        const mergedWritingMap = new Map<string, WritingEntry>(writingEntries.map(e => [e.id, e]));
+        for (const e of decrypted.writingEntries || []) {
+          mergedWritingMap.set(e.id, e);
+        }
+        const mergedWriting = Array.from(mergedWritingMap.values());
+        await dbSaveWritingEntries(mergedWriting);
+        setWritingEntries(mergedWriting);
+
+        if (decrypted.writingProfile && decrypted.writingProfile.totalXp >= writingProfile.totalXp) {
+          await dbSaveWritingProfile(decrypted.writingProfile);
+          setWritingProfile(decrypted.writingProfile);
+        }
+
+        if (linkedBooks.length > 0 && !selectedBookRef.current) {
+          setSelectedBook(linkedBooks[0]);
+        }
+
+        return {
+          success: true,
+          message: `Imported ${decrypted.notes?.length || 0} notes, ${decrypted.books?.length || 0} books, ${Object.keys(decrypted.habitLogs || {}).length} habit days, ${decrypted.cards?.length || 0} flashcards, and ${decrypted.writingEntries?.length || 0} Atelier drafts.`
+        };
+      } catch (err: any) {
+        console.error('VaultSync import error:', err);
+        return {
+          success: false,
+          message: 'Could not decrypt .vaultsync file. Check your passphrase and try again.'
+        };
+      }
+    },
+    [notes, habitLogs, cards, writingEntries, writingProfile]
+  );
 
   // Spaced Repetition (SM-2) Handlers
   const handleReviewCard = useCallback(async (cardId: string, grade: FlashcardGrade) => {
@@ -1486,7 +1646,7 @@ export default function Home() {
 
   if (!isLoaded) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#16161a] text-purple-400 font-mono text-sm">
+      <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#16161a] text-purple-400 font-mono text-sm">
         <div className="flex flex-col items-center gap-3">
           <div className="w-8 h-8 rounded-full border-2 border-purple-500 border-t-transparent animate-spin" />
           <span>Loading Obsidian Vault...</span>
@@ -1496,10 +1656,10 @@ export default function Home() {
   }
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[var(--bg-primary)] overflow-hidden">
+    <div className="h-[100dvh] w-[100dvw] flex flex-col bg-[var(--bg-primary)] overflow-hidden">
       {/* Primary Workspace Row */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Obsidian Left Ribbon Bar */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Obsidian Left Ribbon Bar (desktop only; replaced by MobileBottomNav on phones) */}
         {!isImmersiveReading && (
           <RibbonBar
             primaryHub={primaryHub}
@@ -1525,60 +1685,77 @@ export default function Home() {
           />
         )}
 
-        {/* Left Collapsible Sidebar */}
+        {/* Left Collapsible Sidebar (Slide-over drawer on mobile, static rail on md+) */}
         {!isImmersiveReading && isLeftSidebarOpen && (
-          <LeftSidebar
-            books={books}
-            notes={notes}
-            selectedBookId={selectedBook?.id || null}
-            selectedNoteId={selectedNote?.id || null}
-            onSelectBook={handleSelectBook}
-            onSelectNote={handleSelectNote}
-            onCreateNote={handleCreateNote}
-            onDeleteNote={handleDeleteNote}
-            onDeleteBook={handleDeleteBook}
-            onConnectLocalFolder={handleConnectLocalFolder}
-            hasFsaConnected={!!dirHandle}
-            activeTab={sidebarTab}
-            setActiveTab={setSidebarTab}
-            onOpenImportModal={() => setIsImportModalOpen(true)}
-          />
+          <div
+            className="fixed inset-0 z-40 flex bg-black/60 backdrop-blur-xs md:static md:inset-auto md:z-auto md:bg-transparent md:backdrop-blur-none"
+            onClick={() => setIsLeftSidebarOpen(false)}
+          >
+            <div className="h-full flex" onClick={(e) => e.stopPropagation()}>
+              <LeftSidebar
+                books={books}
+                notes={notes}
+                selectedBookId={selectedBook?.id || null}
+                selectedNoteId={selectedNote?.id || null}
+                onSelectBook={handleSelectBook}
+                onSelectNote={handleSelectNote}
+                onCreateNote={handleCreateNote}
+                onDeleteNote={handleDeleteNote}
+                onDeleteBook={handleDeleteBook}
+                onConnectLocalFolder={handleConnectLocalFolder}
+                hasFsaConnected={!!dirHandle}
+                activeTab={sidebarTab}
+                setActiveTab={setSidebarTab}
+                onOpenImportModal={() => {
+                  if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+                    setIsLeftSidebarOpen(false);
+                  }
+                  setIsImportModalOpen(true);
+                }}
+                onCloseMobile={() => setIsLeftSidebarOpen(false)}
+              />
+            </div>
+          </div>
         )}
 
         {/* Central Panes */}
-        <main className="flex-1 flex flex-col h-full bg-[var(--surface-pane)] overflow-hidden relative">
+        <main className="flex-1 min-w-0 flex flex-col h-full bg-[var(--surface-pane)] overflow-hidden relative">
           {/* Top Bar for Hub Sub-Views & Sidebar Toggles */}
           {!isImmersiveReading && (
-            <div className="h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] flex items-center justify-between px-3 text-xs select-none z-10 shrink-0">
-            <div className="flex items-center gap-2">
+            <div className="min-h-11 md:min-h-9 py-1 safe-top bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-1.5 px-2 sm:px-3 text-xs select-none z-10 shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <button
+                type="button"
                 onClick={() => setIsLeftSidebarOpen(!isLeftSidebarOpen)}
-                className="p-1 rounded text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]"
+                className="touch-target md:min-w-0 md:min-h-0 p-1.5 md:p-1 rounded text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] shrink-0 flex items-center justify-center"
                 title={isLeftSidebarOpen ? "Collapse Left Sidebar" : "Expand Left Sidebar"}
+                aria-label={isLeftSidebarOpen ? "Collapse Left Sidebar" : "Expand Left Sidebar"}
               >
-                {isLeftSidebarOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
+                {isLeftSidebarOpen ? <PanelLeftClose className="w-4 h-4 md:w-3.5 md:h-3.5" /> : <PanelLeftOpen className="w-4 h-4 md:w-3.5 md:h-3.5" />}
               </button>
 
-              <div className="w-px h-3.5 bg-[var(--border-subtle)]" />
+              <div className="w-px h-3.5 bg-[var(--border-subtle)] shrink-0" />
 
-              {/* Segmented Pill Switcher for Active Hub */}
-              <div className="flex items-center bg-[var(--bg-primary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
+              {/* Segmented Pill Switcher for Active Hub (horizontally scrollable on small phones) */}
+              <div className="flex items-center bg-[var(--bg-primary)] p-0.5 rounded-lg border border-[var(--border-subtle)] overflow-x-auto no-scrollbar max-w-full min-w-0">
                 {/* 1. READER HUB SUB-VIEWS */}
                 {primaryHub === 'reader' && (
                   <>
                     <button
+                      type="button"
                       onClick={() => setActiveView('library')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'library'
                           ? 'bg-[var(--accent)] text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-white'
                       }`}
                     >
-                      <BookOpen className="w-3 h-3" />
+                      <BookOpen className="w-3 h-3 shrink-0" />
                       <span>Library</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => {
                         if (selectedBook) {
                           if (selectedBook.format === 'audio') setActiveView('audio-transcripts');
@@ -1587,51 +1764,57 @@ export default function Home() {
                           setActiveView('library');
                         }
                       }}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'reader'
                           ? 'bg-[var(--accent)] text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-white'
                       }`}
                     >
-                      <span>{selectedBook ? selectedBook.title : 'Reader'}</span>
+                      <span className="max-w-[96px] sm:max-w-[160px] truncate">{selectedBook ? selectedBook.title : 'Reader'}</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => setActiveView('split-reader-note')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'split-reader-note'
                           ? 'bg-[var(--accent)] text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-white'
                       }`}
                     >
-                      <Columns className="w-3 h-3" />
-                      <span>Split View</span>
+                      <Columns className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Split</span>
+                      <span className="hidden sm:inline">Split View</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => setActiveView('audio-transcripts')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'audio-transcripts'
                           ? 'bg-amber-600 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-amber-400'
                       }`}
                     >
-                      <Headphones className="w-3 h-3" />
-                      <span>Audiobook & Transcripts</span>
+                      <Headphones className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Audio</span>
+                      <span className="hidden sm:inline">Audiobook &amp; Transcripts</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => {
                         if (selectedBook) {
                           setDrawerBook(selectedBook);
                           setIsDetailsDrawerOpen(true);
                         }
                       }}
-                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 text-amber-300 hover:text-amber-200 bg-amber-950/40 hover:bg-amber-900/40 border border-amber-800/40 shadow-sm"
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 text-amber-300 hover:text-amber-200 bg-amber-950/40 hover:bg-amber-900/40 border border-amber-800/40 shadow-sm"
                       title="View Synopsis, Executive Takeaways & Flashcards"
                     >
-                      <Sparkles className="w-3 h-3 text-amber-400" />
-                      <span>Takeaways & Details</span>
+                      <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
+                      <span className="sm:hidden">Details</span>
+                      <span className="hidden sm:inline">Takeaways &amp; Details</span>
                     </button>
                   </>
                 )}
@@ -1640,27 +1823,29 @@ export default function Home() {
                 {primaryHub === 'vault' && (
                   <>
                     <button
+                      type="button"
                       onClick={() => setActiveView('note-editor')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'note-editor'
                           ? 'bg-purple-600 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-white'
                       }`}
                     >
-                      <FileText className="w-3 h-3" />
-                      <span>{selectedNote ? selectedNote.title : 'Markdown Notes'}</span>
+                      <FileText className="w-3 h-3 shrink-0" />
+                      <span className="max-w-[110px] sm:max-w-[180px] truncate">{selectedNote ? selectedNote.title : 'Markdown Notes'}</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => setActiveView('graph')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'graph'
                           ? 'bg-purple-600 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-white'
                       }`}
                     >
-                      <Share2 className="w-3 h-3" />
-                      <span>Knowledge Graph</span>
+                      <Share2 className="w-3 h-3 shrink-0" />
+                      <span>Graph</span>
                     </button>
                   </>
                 )}
@@ -1671,28 +1856,31 @@ export default function Home() {
                     <button
                       type="button"
                       onClick={() => setActiveView('writing-studio')}
-                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 bg-gradient-to-r from-amber-600 to-rose-600 text-white shadow-sm"
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-gradient-to-r from-amber-600 to-rose-600 text-white shadow-sm"
                     >
-                      <Feather className="w-3 h-3" />
-                      <span>Atelier Studio • Lv.{writingProfile.level} {writingProfile.rankTitle}</span>
+                      <Feather className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Atelier • Lv.{writingProfile.level}</span>
+                      <span className="hidden sm:inline">Atelier Studio • Lv.{writingProfile.level} {writingProfile.rankTitle}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setActiveView('graph')}
-                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 text-[var(--text-muted)] hover:text-purple-300"
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 text-[var(--text-muted)] hover:text-purple-300"
                     >
-                      <Share2 className="w-3 h-3" />
-                      <span>Knowledge Graph</span>
+                      <Share2 className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Graph</span>
+                      <span className="hidden sm:inline">Knowledge Graph</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setActiveView('habits')}
-                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 text-[var(--text-muted)] hover:text-amber-300"
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 text-[var(--text-muted)] hover:text-amber-300"
                     >
-                      <Flame className="w-3 h-3" />
-                      <span>Unified Heatmap</span>
+                      <Flame className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Heatmap</span>
+                      <span className="hidden sm:inline">Unified Heatmap</span>
                     </button>
                   </>
                 )}
@@ -1701,103 +1889,119 @@ export default function Home() {
                 {primaryHub === 'growth' && (
                   <>
                     <button
+                      type="button"
                       onClick={() => setActiveView('habits')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'habits'
                           ? 'bg-amber-600 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-amber-400'
                       }`}
                     >
-                      <Flame className="w-3 h-3" />
-                      <span>Habit Meter & Streaks</span>
+                      <Flame className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Habits</span>
+                      <span className="hidden sm:inline">Habit Meter &amp; Streaks</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => setActiveView('flashcards')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'flashcards'
                           ? 'bg-indigo-600 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-indigo-400'
                       }`}
                     >
-                      <Brain className="w-3 h-3" />
-                      <span>SM-2 Flashcards</span>
+                      <Brain className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Cards</span>
+                      <span className="hidden sm:inline">SM-2 Flashcards</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => setActiveView('inspirations')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'inspirations'
                           ? 'bg-amber-500 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-amber-300'
                       }`}
                     >
-                      <Lightbulb className="w-3 h-3" />
-                      <span>Headway Wisdom</span>
+                      <Lightbulb className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Wisdom</span>
+                      <span className="hidden sm:inline">Headway Wisdom</span>
                     </button>
                   </>
                 )}
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <button
+                type="button"
                 onClick={() => setIsImportModalOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--accent)] hover:opacity-90 text-white shadow-sm transition-all"
+                className="flex items-center justify-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1 rounded-md text-[11px] font-semibold bg-[var(--accent)] hover:opacity-90 text-white shadow-sm transition-all"
                 title="Upload Content: EPUB, PDF, Audiobook, Comics, or Markdown notes"
+                aria-label="Upload Content"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Upload Content</span>
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline lg:hidden">Upload</span>
+                <span className="hidden lg:inline">Upload Content</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setIsDeviceSyncModalOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-cyan-950/40 hover:bg-cyan-900/50 border border-cyan-800/40 text-cyan-300 transition-all shadow-sm"
-                title="Cross-Device Vault Sync: Pair with Code & Access Books on Other Devices"
+                className="flex items-center justify-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1 rounded-md text-[11px] font-medium bg-cyan-950/40 hover:bg-cyan-900/50 border border-cyan-800/40 text-cyan-300 transition-all shadow-sm"
+                title="Cross-Device Vault Sync: Pair with QR, Magic Link, or Code"
+                aria-label="Device Sync"
               >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Device Sync</span>
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden lg:inline">Device Sync</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => toggleImmersiveReading(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/40 border border-emerald-800/40 transition-all shadow-sm"
+                className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/40 border border-emerald-800/40 transition-all shadow-sm"
                 title="Enter Read-Only Zen Mode (Distraction-Free, No Split Screen)"
               >
-                <Maximize2 className="w-3 h-3" />
-                <span className="hidden md:inline font-sans">Zen Read-Only</span>
+                <Maximize2 className="w-3 h-3 shrink-0" />
+                <span className="hidden lg:inline font-sans">Zen Read-Only</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setIsSpotlightOpen(true)}
-                className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] text-[var(--text-muted)] hover:text-purple-300 hover:bg-[var(--bg-tertiary)] border border-transparent hover:border-[var(--border-subtle)] transition-all"
+                className="hidden md:flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] text-[var(--text-muted)] hover:text-purple-300 hover:bg-[var(--bg-tertiary)] border border-transparent hover:border-[var(--border-subtle)] transition-all"
                 title="Global Spotlight Search (Ctrl+Shift+F)"
               >
-                <Search className="w-3 h-3" />
-                <span className="hidden sm:inline font-mono text-[10px]">Spotlight</span>
+                <Search className="w-3 h-3 shrink-0" />
+                <span className="hidden xl:inline font-mono text-[10px]">Spotlight</span>
               </button>
 
               {(books.length > 0 || notes.length > 0) && (
                 <button
+                  type="button"
                   onClick={() => setIsClearSlateModalOpen(true)}
-                  className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--text-faint)] hover:text-rose-400 hover:bg-rose-950/30 transition-all"
+                  className="hidden md:flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--text-faint)] hover:text-rose-400 hover:bg-rose-950/30 transition-all"
                   title="Clear Slate: Reset to empty vault so you can add your content"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span className="hidden lg:inline">Clear Slate</span>
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden xl:inline">Clear Slate</span>
                 </button>
               )}
 
               <button
+                type="button"
                 onClick={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
-                className={`p-1 rounded transition-colors ${
+                className={`touch-target md:min-w-0 md:min-h-0 p-1.5 md:p-1 rounded transition-colors shrink-0 flex items-center justify-center ${
                   isRightSidebarOpen 
                     ? 'text-purple-400 bg-purple-950/30' 
                     : 'text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
                 }`}
                 title={isRightSidebarOpen ? "Collapse Context Sidebar" : "Expand Backlinks & Highlights"}
+                aria-label={isRightSidebarOpen ? "Collapse Context Sidebar" : "Expand Backlinks & Highlights"}
               >
-                {isRightSidebarOpen ? <PanelRightClose className="w-3.5 h-3.5" /> : <PanelRightOpen className="w-3.5 h-3.5" />}
+                {isRightSidebarOpen ? <PanelRightClose className="w-4 h-4 md:w-3.5 md:h-3.5" /> : <PanelRightOpen className="w-4 h-4 md:w-3.5 md:h-3.5" />}
               </button>
             </div>
           </div>
@@ -1805,10 +2009,10 @@ export default function Home() {
 
           {/* Floating Zen Read-Only Controls (Active during immersive reading) */}
           {isImmersiveReading && (
-            <div className="fixed top-4 right-6 z-50 flex items-center gap-2 bg-[var(--bg-secondary)]/90 backdrop-blur-md border border-[var(--border-subtle)] px-3 py-1.5 rounded-full shadow-2xl opacity-40 hover:opacity-100 transition-all duration-300 group">
+            <div className="fixed top-4 right-4 sm:right-6 safe-top z-50 flex items-center gap-2 bg-[var(--bg-secondary)]/90 backdrop-blur-md border border-[var(--border-subtle)] px-3 py-1.5 rounded-full shadow-2xl opacity-75 hover:opacity-100 transition-all duration-300 group">
               <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] group-hover:text-[var(--text-normal)]">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="font-semibold text-[11px] uppercase tracking-wider text-emerald-400">Zen Read-Only</span>
+                <span className="font-semibold text-[11px] uppercase tracking-wider text-emerald-400">Zen</span>
                 {selectedBook && (
                   <span className="hidden sm:inline text-xs text-[var(--text-faint)] border-l border-[var(--border-subtle)] pl-2 max-w-[200px] truncate">
                     {selectedBook.title}
@@ -1817,6 +2021,7 @@ export default function Home() {
               </div>
               <div className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
               <button
+                type="button"
                 onClick={() => toggleImmersiveReading(false)}
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors shadow-sm"
                 title="Exit Read-Only Mode (Esc)"
@@ -1828,10 +2033,10 @@ export default function Home() {
           )}
 
           {/* VIEW RENDERER */}
-          <div className="flex-1 overflow-hidden relative">
+          <div className="flex-1 min-h-0 overflow-hidden relative">
             {/* 1. LIBRARY VIEW */}
             {activeView === 'library' && (
-              <div className="h-full overflow-y-auto p-8">
+              <div className="h-full overflow-y-auto p-4 sm:p-6 md:p-8">
                 {books.length === 0 && notes.length === 0 ? (
                   <div className="max-w-2xl mx-auto py-12 text-center space-y-6">
                     <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-900 mx-auto flex items-center justify-center shadow-xl shadow-purple-950/50">
@@ -1911,17 +2116,18 @@ export default function Home() {
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-6 max-w-6xl mx-auto">
-                    <div className="flex items-center justify-between pb-4 border-b border-[var(--border-subtle)]">
+                  <div className="space-y-5 sm:space-y-6 max-w-6xl mx-auto">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
                       <div>
-                        <h1 className="text-xl font-bold text-[var(--text-normal)]">Your Reading Vault</h1>
+                        <h1 className="text-lg sm:text-xl font-bold text-[var(--text-normal)]">Your Reading Vault</h1>
                         <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                          {books.length} Books & Media • {notes.length} Obsidian Notes • 🔥 {habitStats.currentStreak} Day Streak
+                          {books.length} Books &amp; Media • {notes.length} Obsidian Notes • 🔥 {habitStats.currentStreak} Day Streak
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <button
+                          type="button"
                           onClick={() => setIsImportModalOpen(true)}
                           className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all"
                         >
@@ -1930,6 +2136,7 @@ export default function Home() {
                         </button>
 
                         <button
+                          type="button"
                           onClick={() => setIsClearSlateModalOpen(true)}
                           className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-faint)] hover:text-rose-400 hover:border-rose-800/40 text-xs font-medium flex items-center gap-1.5 transition-all"
                           title="Clear slate so you can start completely fresh"
@@ -1951,6 +2158,7 @@ export default function Home() {
                         </button>
 
                         <button
+                          type="button"
                           onClick={() => setActiveView('habits')}
                           className="px-3 py-1.5 rounded-lg bg-amber-950/40 border border-amber-800/40 text-amber-300 text-xs font-medium flex items-center gap-1.5 hover:bg-amber-900/40"
                         >
@@ -1962,7 +2170,7 @@ export default function Home() {
 
                     {/* Format & Series Filter Bar + Series Grouping Toggle */}
                     <div className="flex items-center justify-between gap-2 flex-wrap pb-1 text-xs">
-                      <div className="flex items-center gap-1.5 overflow-x-auto">
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
                         {[
                           { id: 'all', label: 'All Items', count: books.length },
                           { id: 'series', label: '⚡ Series & Parts', count: books.filter(b => !!b.seriesTitle).length },
@@ -2261,65 +2469,70 @@ export default function Home() {
               <div className="h-full flex flex-col overflow-hidden">
                 {/* Connected Series Episodes Bar if part of a multi-episode collection */}
                 {selectedBook.seriesTitle && (
-                  <div className="h-8 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-4 flex items-center justify-between text-xs select-none shrink-0 z-10">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/40 font-semibold shrink-0">
+                  <div className="min-h-9 py-1 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-2.5 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
+                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                      <span className="text-[10px] font-mono px-1.5 sm:px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/40 font-semibold shrink-0">
                         SERIES
                       </span>
                       <span className="font-semibold text-[var(--text-normal)] truncate">
                         {selectedBook.seriesTitle}
                       </span>
                       {selectedBook.episodeNumber && (
-                        <span className="text-[var(--text-faint)] shrink-0">
-                          • Episode {selectedBook.episodeNumber}{selectedBook.totalEpisodes ? ` of ${selectedBook.totalEpisodes}` : ''}
+                        <span className="text-[var(--text-faint)] shrink-0 text-[11px]">
+                          <span className="sm:hidden">• {selectedBook.episodeNumber}{selectedBook.totalEpisodes ? `/${selectedBook.totalEpisodes}` : ''}</span>
+                          <span className="hidden sm:inline">• Episode {selectedBook.episodeNumber}{selectedBook.totalEpisodes ? ` of ${selectedBook.totalEpisodes}` : ''}</span>
                         </span>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                       {selectedBook.prevEpisodeId && (
                         <button
+                          type="button"
                           onClick={() => {
                             const prevEp = books.find(b => b.id === selectedBook.prevEpisodeId);
                             if (prevEp) handleSelectBook(prevEp);
                           }}
-                          className="flex items-center gap-1 px-2.5 py-0.5 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--accent)] hover:text-white text-[var(--text-muted)] text-[11px] transition-colors"
+                          className="flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--accent)] hover:text-white text-[var(--text-muted)] text-[11px] transition-colors"
                           title="Switch to previous episode"
                         >
-                          <span>← Prev Ep</span>
+                          <span>← Prev</span>
                         </button>
                       )}
 
                       {selectedBook.nextEpisodeId && (
                         <button
+                          type="button"
                           onClick={() => {
                             const nextEp = books.find(b => b.id === selectedBook.nextEpisodeId);
                             if (nextEp) handleSelectBook(nextEp);
                           }}
-                          className="flex items-center gap-1 px-2.5 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium text-[11px] transition-colors shadow-sm"
+                          className="flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium text-[11px] transition-colors shadow-sm"
                           title="Switch to next episode"
                         >
-                          <span>Next Ep →</span>
+                          <span>Next →</span>
                         </button>
                       )}
 
                       <button
+                        type="button"
                         onClick={() => {
                           setMetadataTargetBook(selectedBook);
                           setIsMetadataModalOpen(true);
                         }}
-                        className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 text-[11px] transition-colors ml-1"
+                        className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 text-[11px] transition-colors ml-0.5"
                         title="Enrich Metadata & Cover Artwork"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                       </button>
 
                       <button
+                        type="button"
                         onClick={() => {
                           setAskBookSelectedText('');
                           setIsAskBookOpen(true);
                         }}
-                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/70 border border-purple-700/50 text-purple-300 hover:text-white hover:bg-purple-900/60 text-[11px] font-medium transition-colors ml-1"
+                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/70 border border-purple-700/50 text-purple-300 hover:text-white hover:bg-purple-900/60 text-[11px] font-medium transition-colors"
                         title="Ask this Book (AI Assistant)"
                       >
                         <Sparkles className="w-3.5 h-3.5 text-purple-400" />
@@ -2329,7 +2542,7 @@ export default function Home() {
                   </div>
                 )}
 
-                <div className="flex-1 overflow-hidden">
+                <div className="flex-1 min-h-0 overflow-hidden">
                   <ActiveReader
                     book={selectedBook}
                     allBooks={books}
@@ -2368,10 +2581,10 @@ export default function Home() {
               </div>
             )}
 
-            {/* 3. SPLIT WORKSPACE VIEW */}
+            {/* 3. SPLIT WORKSPACE VIEW (Stacked vertically on mobile, side-by-side on md+) */}
             {activeView === 'split-reader-note' && (
-              <div className="h-full flex overflow-hidden">
-                <div className="w-1/2 h-full border-r border-[var(--border-subtle)]">
+              <div className="h-full flex flex-col md:flex-row overflow-hidden">
+                <div className="w-full h-1/2 md:w-1/2 md:h-full border-b md:border-b-0 md:border-r border-[var(--border-subtle)] overflow-hidden">
                   {selectedBook ? (
                     <ActiveReader
                       book={selectedBook}
@@ -2406,13 +2619,13 @@ export default function Home() {
                       }}
                     />
                   ) : (
-                    <div className="h-full flex items-center justify-center text-xs text-[var(--text-faint)]">
+                    <div className="h-full flex items-center justify-center p-4 text-center text-xs text-[var(--text-faint)]">
                       Select a book from the Library to read side-by-side.
                     </div>
                   )}
                 </div>
 
-                <div className="w-1/2 h-full">
+                <div className="w-full h-1/2 md:w-1/2 md:h-full overflow-hidden">
                   {selectedNote ? (
                     <MarkdownEditor
                       note={selectedNote}
@@ -2615,37 +2828,58 @@ export default function Home() {
           </div>
         </main>
 
-        {/* Right Context Sidebar */}
+        {/* Right Context Sidebar (Slide-over drawer on mobile, static rail on md+) */}
         {!isImmersiveReading && isRightSidebarOpen && (
-          <RightSidebar
-            currentNote={selectedNote}
-            currentBook={selectedBook}
-            allNotes={notes}
-            highlights={highlights}
-            onSelectNoteByTitle={(title) => {
-              const note = notes.find(n => n.title.toLowerCase() === title.toLowerCase());
-              if (note) setSelectedNote(note);
-            }}
-            onSelectBookById={(id) => {
-              const book = books.find(b => b.id === id);
-              if (book) handleSelectBook(book);
-            }}
-            audioState={audioPlayback.book ? {
-              isPlaying: audioPlayback.isPlaying,
-              currentTime: audioPlayback.currentTime,
-              duration: audioPlayback.duration,
-              bookTitle: audioPlayback.book.title,
-              onTogglePlay: () => setAudioPlayback(prev => ({ ...prev, isPlaying: !prev.isPlaying })),
-              onOpenAudioView: () => {
-                if (audioPlayback.book) handleSelectBook(audioPlayback.book);
-                setActiveView('audio-transcripts');
-              }
-            } : undefined}
-          />
+          <div
+            className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-xs md:static md:inset-auto md:z-auto md:bg-transparent md:backdrop-blur-none"
+            onClick={() => setIsRightSidebarOpen(false)}
+          >
+            <div className="h-full flex" onClick={(e) => e.stopPropagation()}>
+              <RightSidebar
+                currentNote={selectedNote}
+                currentBook={selectedBook}
+                allNotes={notes}
+                highlights={highlights}
+                onSelectNoteByTitle={(title) => {
+                  const note = notes.find(n => n.title.toLowerCase() === title.toLowerCase());
+                  if (note) {
+                    setSelectedNote(note);
+                    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+                      setIsRightSidebarOpen(false);
+                    }
+                  }
+                }}
+                onSelectBookById={(id) => {
+                  const book = books.find(b => b.id === id);
+                  if (book) {
+                    handleSelectBook(book);
+                    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+                      setIsRightSidebarOpen(false);
+                    }
+                  }
+                }}
+                audioState={audioPlayback.book ? {
+                  isPlaying: audioPlayback.isPlaying,
+                  currentTime: audioPlayback.currentTime,
+                  duration: audioPlayback.duration,
+                  bookTitle: audioPlayback.book.title,
+                  onTogglePlay: () => setAudioPlayback(prev => ({ ...prev, isPlaying: !prev.isPlaying })),
+                  onOpenAudioView: () => {
+                    if (audioPlayback.book) handleSelectBook(audioPlayback.book);
+                    setActiveView('audio-transcripts');
+                    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+                      setIsRightSidebarOpen(false);
+                    }
+                  }
+                } : undefined}
+                onCloseMobile={() => setIsRightSidebarOpen(false)}
+              />
+            </div>
+          </div>
         )}
       </div>
 
-      {/* Obsidian Bottom Status Bar (with live Temporal clock + Atelier Level) */}
+      {/* Obsidian Bottom Status Bar (Desktop md+ only) */}
       {!isImmersiveReading && (
         <StatusBar
           currentBook={selectedBook}
@@ -2667,6 +2901,30 @@ export default function Home() {
           } : undefined}
           onStartTour={() => setIsTourOpen(true)}
           onLoadDemoData={handleLoadDemoData}
+        />
+      )}
+
+      {/* Mobile Primary Bottom Navigation Bar (< md screens) */}
+      {!isImmersiveReading && (
+        <MobileBottomNav
+          primaryHub={primaryHub}
+          setPrimaryHub={setPrimaryHub}
+          activeView={activeView}
+          setActiveView={setActiveView}
+          writingLevel={writingProfile.level}
+          hasTursoConnected={isTursoConnected}
+          onOpenImportModal={() => setIsImportModalOpen(true)}
+          onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
+          onOpenAskBook={() => {
+            if (!selectedBook && books.length > 0) {
+              setSelectedBook(books[0]);
+            }
+            setIsAskBookOpen(true);
+          }}
+          onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
+          onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
+          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+          onStartTour={() => setIsTourOpen(true)}
         />
       )}
 
@@ -2765,10 +3023,13 @@ export default function Home() {
         }}
       />
 
-      {/* Cross-Device Vault Sync Modal (Pair with Code) */}
+      {/* Cross-Device Vault Sync Modal (QR, #sync Magic Link, Zero-Knowledge Relay Code, Offline .vaultsync) */}
       <DeviceSyncModal
         isOpen={isDeviceSyncModalOpen}
-        onClose={() => setIsDeviceSyncModalOpen(false)}
+        onClose={() => {
+          setIsDeviceSyncModalOpen(false);
+          setSyncInitialCode('');
+        }}
         settings={settings}
         onUpdateSettings={async (newSettings) => {
           settingsRef.current = newSettings;
@@ -2778,11 +3039,21 @@ export default function Home() {
             setIsTursoConnected(true);
           }
         }}
+        onPushBeforeSync={handleSyncTurso}
+        onExportVaultFile={handleExportVaultSyncFile}
+        onImportVaultFile={handleImportVaultSyncFile}
         onSyncComplete={async () => {
           const latest = await getSettings();
           settingsRef.current = latest;
           if (latest.tursoUrl && latest.tursoAuthToken && latest.encryptionPassphrase) {
-            await handlePullTurso(latest.tursoUrl, latest.tursoAuthToken, latest.encryptionPassphrase);
+            const pullRes = await handlePullTurso(
+              latest.tursoUrl,
+              latest.tursoAuthToken,
+              latest.encryptionPassphrase
+            );
+            if (!pullRes.success) {
+              throw new Error(pullRes.message);
+            }
           }
           const updatedBooks = connectSeriesEpisodes(await getBooks());
           const updatedNotes = await getNotes();

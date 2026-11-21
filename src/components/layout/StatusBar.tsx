@@ -55,7 +55,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   return (
     <footer 
       id="obsidian-status-bar"
-      className="h-6 bg-[var(--bg-primary)] border-t border-[var(--border-subtle)] flex items-center justify-between px-3 text-[11px] text-[var(--text-faint)] select-none shrink-0 z-20 font-mono"
+      className="hidden md:flex h-6 bg-[var(--bg-primary)] border-t border-[var(--border-subtle)] items-center justify-between px-3 text-[11px] text-[var(--text-faint)] select-none shrink-0 z-20 font-mono"
     >
       {/* Left items */}
       <div className="flex items-center gap-3 truncate">

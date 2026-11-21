@@ -460,10 +460,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         aria-modal="true"
         aria-labelledby="import-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95"
+        className="w-full max-w-lg max-h-[92dvh] bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] shrink-0">
           <div>
             <h2 id="import-modal-title" className="text-base font-bold text-[var(--text-normal)] flex items-center gap-2">
               <span>Import Books &amp; Vault Files</span>
@@ -478,7 +478,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               EPUB, PDF, Multi-Part Audiobooks (MP3/M4B/M4A/AAC), Comics (CBZ), Transcripts, Markdown
             </p>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {isUploading && (
               <button
                 onClick={onClose}
@@ -495,7 +495,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 onClose();
               }}
               aria-label="Close modal"
-              className="p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] transition-colors"
+              className="touch-target p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] transition-colors flex items-center justify-center"
             >
               <X className="w-4 h-4" />
             </button>
@@ -503,7 +503,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 space-y-4 text-xs">
+        <div className="p-4 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1 safe-bottom">
           {/* Mode 1: Active Upload & Processing Progress Bar */}
           {isUploading ? (
             <div className="border border-purple-500/30 rounded-2xl p-6 bg-purple-950/20 space-y-4">

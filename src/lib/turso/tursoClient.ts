@@ -638,43 +638,115 @@ export async function redeemDeviceSyncSession(
   }
 }
 
-// Direct URL/QR Code Serialization (fallback or direct device-to-device)
+// Zero-knowledge Next.js Relay API (lets fresh devices redeem 6-char codes with zero pre-config)
+export async function registerRelaySyncSession(
+  code: string,
+  payload: SyncCodePayload,
+  pin: string
+): Promise<boolean> {
+  const encrypted = await workerEncryptData(payload, pin);
+  const res = await fetch('/api/device-sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      code: code.toUpperCase().trim(),
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      salt: encrypted.salt,
+      version: encrypted.version
+    })
+  });
+  return res.ok;
+}
+
+export async function redeemRelaySyncSession(
+  code: string,
+  pin: string
+): Promise<SyncCodePayload | null> {
+  const res = await fetch(`/api/device-sync?code=${encodeURIComponent(code.toUpperCase().trim())}`);
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!data?.found || !data?.session) return null;
+
+  const encrypted: EncryptedPayload = {
+    ciphertext: data.session.ciphertext,
+    iv: data.session.iv,
+    salt: data.session.salt,
+    version: Number(data.session.version) || 1
+  };
+  return await workerDecryptData<SyncCodePayload>(encrypted, pin);
+}
+
+// Extract raw sync token if user pasted a full Magic Link URL (e.g. https://.../#sync=... or ?sync=...)
+export function extractSyncTokenFromInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      const parsed = new URL(trimmed);
+      if (parsed.hash) {
+        const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+        const hSync = hashParams.get('sync') || hashParams.get('code');
+        if (hSync) return hSync.trim();
+      }
+      const qSync = parsed.searchParams.get('sync') || parsed.searchParams.get('code');
+      if (qSync) return qSync.trim();
+    }
+  } catch {
+    // Not a URL, treat as raw code or direct sync key
+  }
+  return trimmed.replace(/^#?(?:sync|code)=/i, '').trim();
+}
+
+// Direct URL/QR Code Serialization (compact UTF-8 Base64URL, immune to serverless cold starts)
 export function encodeDirectSyncCode(payload: SyncCodePayload): string {
   try {
-    const jsonStr = JSON.stringify(payload);
-    // Base64 URL-safe encode
-    if (typeof window !== 'undefined') {
-      return window.btoa(encodeURIComponent(jsonStr))
-        .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/, '');
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
+    let binary = '';
+    const CHUNK = 0x8000;
+    for (let i = 0; i < jsonBytes.length; i += CHUNK) {
+      binary += String.fromCharCode.apply(null, Array.from(jsonBytes.subarray(i, i + CHUNK)));
     }
-    return Buffer.from(encodeURIComponent(jsonStr)).toString('base64url');
+    const base64 = typeof btoa === 'function' ? btoa(binary) : Buffer.from(jsonBytes).toString('base64');
+    return `OBSYNC1_${base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
   } catch (e) {
     console.error('Failed to encode direct sync code', e);
     return '';
   }
 }
 
-export function decodeDirectSyncCode(codeStr: string): SyncCodePayload | null {
+export function decodeDirectSyncCode(rawInput: string): SyncCodePayload | null {
   try {
-    let base64 = codeStr.replace(/-/g, '+').replace(/_/g, '/');
+    const extracted = extractSyncTokenFromInput(rawInput);
+    if (!extracted) return null;
+
+    const isV1Prefixed = extracted.startsWith('OBSYNC1_');
+    const token = isV1Prefixed ? extracted.slice('OBSYNC1_'.length) : extracted;
+    if (token.length < 16) return null;
+
+    let base64 = token.replace(/-/g, '+').replace(/_/g, '/');
     while (base64.length % 4) {
       base64 += '=';
     }
+
     let jsonStr = '';
-    if (typeof window !== 'undefined') {
-      jsonStr = decodeURIComponent(window.atob(base64));
+    if (isV1Prefixed) {
+      const binary = typeof atob === 'function' ? atob(base64) : Buffer.from(base64, 'base64').toString('binary');
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      jsonStr = new TextDecoder().decode(bytes);
     } else {
-      jsonStr = decodeURIComponent(Buffer.from(base64, 'base64').toString('utf-8'));
+      // Backward compatibility with legacy encodeURIComponent tokens
+      const decoded = typeof atob === 'function' ? atob(base64) : Buffer.from(base64, 'base64').toString('utf-8');
+      jsonStr = decoded.startsWith('%7B') ? decodeURIComponent(decoded) : decoded;
     }
+
     const parsed = JSON.parse(jsonStr) as SyncCodePayload;
-    if (parsed && parsed.version) {
+    if (parsed && parsed.version && (parsed.tursoUrl || parsed.tursoAuthToken || parsed.encryptionPassphrase)) {
       return parsed;
     }
     return null;
-  } catch (e) {
-    console.error('Failed to decode direct sync code', e);
+  } catch {
     return null;
   }
 }

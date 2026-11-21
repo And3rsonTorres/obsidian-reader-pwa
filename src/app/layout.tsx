@@ -17,6 +17,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
+  viewportFit: "cover",
   colorScheme: "dark light"
 };
 
@@ -32,7 +33,7 @@ export default function RootLayout({
         <link rel="icon" href="/icons/icon-192.svg" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="/icons/icon-192.svg" />
       </head>
-      <body className="antialiased bg-[var(--bg-primary)] text-[var(--text-normal)] h-screen w-screen overflow-hidden flex flex-col">
+      <body className="antialiased bg-[var(--bg-primary)] text-[var(--text-normal)] h-[100dvh] w-[100dvw] overflow-hidden flex flex-col">
         {children}
         <script
           dangerouslySetInnerHTML={{

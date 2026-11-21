@@ -128,7 +128,7 @@ export const BackgroundTaskDock: React.FC<BackgroundTaskDockProps> = ({
     <div
       role="region"
       aria-label="Background uploads and cloud sync"
-      className="fixed bottom-10 right-4 z-40 w-80 max-w-[calc(100vw-2rem)] space-y-2 pointer-events-auto"
+      className="fixed bottom-20 md:bottom-10 right-3 sm:right-4 z-40 w-80 max-w-[calc(100dvw-1.5rem)] space-y-2 pointer-events-auto"
     >
       {/* Hidden ARIA live region fallback for browsers without ariaNotify() */}
       <div ref={liveRegionRef} aria-live="polite" className="sr-only" />
