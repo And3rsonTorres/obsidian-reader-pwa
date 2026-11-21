@@ -76,13 +76,16 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
     setCurrentChapterIndex(0);
   }, [book.id]);
 
+  const onUpdateProgressRef = useRef(onUpdateProgress);
+  onUpdateProgressRef.current = onUpdateProgress;
+
   // Update progress based on chapter
   useEffect(() => {
     if (chapters.length > 0) {
       const progress = (currentChapterIndex + 1) / chapters.length;
-      onUpdateProgress(progress);
+      onUpdateProgressRef.current(progress);
     }
-  }, [currentChapterIndex, chapters.length, onUpdateProgress]);
+  }, [currentChapterIndex, chapters.length, book.id]);
 
   // Handle text selection for highlights & Obsidian quotes
   const handleMouseUp = () => {

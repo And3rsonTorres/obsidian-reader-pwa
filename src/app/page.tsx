@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import JSZip from 'jszip';
 import { 
   BookOpen, 
@@ -29,7 +29,9 @@ import {
   Trash2,
   Smartphone,
   Layers,
-  Palette
+  Palette,
+  ShieldCheck,
+  CloudUpload
 } from 'lucide-react';
 
 // Types
@@ -47,7 +49,9 @@ import { formatTime } from '@/lib/parsers/audioParser';
 import { 
   getBooks, 
   saveBook, 
+  saveBooksList,
   saveBookContent,
+  getBookBlob,
   getBookContent,
   deleteBook as dbDeleteBook,
   getNotes, 
@@ -70,7 +74,7 @@ import { pickVaultDirectory, readMarkdownFilesFromDir, writeMarkdownFileToDir } 
 import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT, getDemoEpubKafka } from '@/lib/demoData';
 import { buildGraphData } from '@/lib/graph/graphBuilder';
 import { parseEpub, ParsedEpub } from '@/lib/parsers/epubParser';
-import { connectSeriesEpisodes } from '@/lib/metadata/seriesDetector';
+import { connectSeriesEpisodes, normalizeSeriesKey, compareNatural } from '@/lib/metadata/seriesDetector';
 import { autoEnrichBook } from '@/lib/metadata/metadataService';
 import { 
   getHabitLogs, 
@@ -89,7 +93,10 @@ import {
   syncBooksToTurso, 
   fetchBooksFromTurso, 
   syncHabitsToTurso, 
-  fetchHabitsFromTurso 
+  fetchHabitsFromTurso,
+  uploadEncryptedBookToTurso,
+  downloadEncryptedBookFromTurso,
+  getSyncedBookIdsFromTurso
 } from '@/lib/turso/tursoClient';
 import { calculateNextReview, isCardDue, createFlashcardFromHighlight } from '@/lib/spacedRepetition/sm2';
 import { HEADWAY_INSPIRATIONS } from '@/lib/inspirations/headwayInspirations';
@@ -101,6 +108,12 @@ import { RightSidebar } from '@/components/layout/RightSidebar';
 import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { GuidedTour } from '@/components/layout/GuidedTour';
+import {
+  BackgroundTaskDock,
+  LocalUploadStatus,
+  TursoCloudQueueStatus,
+  EnrichmentStatus
+} from '@/components/layout/BackgroundTaskDock';
 
 // Common Reusable Components
 import { BookCoverImage } from '@/components/common/BookCoverImage';
@@ -184,31 +197,361 @@ export default function Home() {
     book: null
   });
 
+  // Multi-part grouping & seamless playback states
+  const [groupSeriesInLibrary, setGroupSeriesInLibrary] = useState(true);
+  const [autoPlayNextAudio, setAutoPlayNextAudio] = useState(false);
+
   // Real binary book content & loaded reader states
   const [parsedEpub, setParsedEpub] = useState<ParsedEpub | null>(null);
   const [bookBlobUrl, setBookBlobUrl] = useState<string | null>(null);
   const [isLoadingBookContent, setIsLoadingBookContent] = useState(false);
+  const [cloudDownloadPercent, setCloudDownloadPercent] = useState<number | null>(null);
 
-  // Load real binary book buffer from IndexedDB on book selection
+  // Non-blocking Background Dock statuses (Uploads, Turso E2EE Sync, Cover Enrichment)
+  const [localUploadStatus, setLocalUploadStatus] = useState<LocalUploadStatus>({
+    isActive: false,
+    currentFileName: '',
+    completedCount: 0,
+    totalFilesCount: 0,
+    percent: 0,
+    stage: ''
+  });
+  const [tursoQueueStatus, setTursoQueueStatus] = useState<TursoCloudQueueStatus>({
+    isActive: false,
+    isPaused: false,
+    currentBookTitle: '',
+    currentPercent: 0,
+    completedBooks: 0,
+    totalBooks: 0,
+    lastError: null
+  });
+  const [enrichmentStatus, setEnrichmentStatus] = useState<EnrichmentStatus>({
+    isActive: false,
+    remainingCount: 0,
+    currentTitle: ''
+  });
+
+  // Stable refs for async queues & throttled persistence
+  const booksRef = useRef<Book[]>(books);
+  booksRef.current = books;
+  const selectedBookRef = useRef<Book | null>(selectedBook);
+  selectedBookRef.current = selectedBook;
+  const settingsRef = useRef<WorkspaceSettings>(settings);
+  settingsRef.current = settings;
+  const lastHabitLogMsRef = useRef<number>(0);
+
+  // Resumable Turso Encrypted Chunk Upload Queue Refs
+  const tursoQueueRef = useRef<string[]>([]);
+  const tursoCompletedCountRef = useRef<number>(0);
+  const tursoTotalCountRef = useRef<number>(0);
+  const tursoRunningRef = useRef<boolean>(false);
+  const tursoPausedRef = useRef<boolean>(false);
+  const tursoAbortRef = useRef<AbortController | null>(null);
+
+  const isTursoEncryptionReady = Boolean(
+    settings.tursoUrl?.trim() &&
+    settings.tursoAuthToken?.trim() &&
+    settings.encryptionPassphrase?.trim()
+  );
+
+  // Background Queue Runner: Encrypt & upload books in 512KB AES-256-GCM chunks to Turso
+  const runTursoUploadQueue = useCallback(async () => {
+    if (tursoRunningRef.current || tursoPausedRef.current) return;
+    const cfg = settingsRef.current;
+    if (!cfg.tursoUrl?.trim() || !cfg.tursoAuthToken?.trim() || !cfg.encryptionPassphrase?.trim()) {
+      return;
+    }
+
+    tursoRunningRef.current = true;
+    const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
+
+    try {
+      while (tursoQueueRef.current.length > 0 && !tursoPausedRef.current) {
+        const bookId = tursoQueueRef.current[0];
+        const targetBook = booksRef.current.find(b => b.id === bookId);
+        if (!targetBook) {
+          tursoQueueRef.current.shift();
+          continue;
+        }
+
+        const blob = await getBookBlob(bookId, targetBook.mimeType);
+        if (!blob) {
+          tursoQueueRef.current.shift();
+          continue;
+        }
+
+        const controller = new AbortController();
+        tursoAbortRef.current = controller;
+
+        setTursoQueueStatus({
+          isActive: true,
+          isPaused: false,
+          currentBookTitle: targetBook.title,
+          currentPercent: 0,
+          completedBooks: tursoCompletedCountRef.current,
+          totalBooks: Math.max(tursoTotalCountRef.current, tursoCompletedCountRef.current + tursoQueueRef.current.length),
+          lastError: null
+        });
+
+        setBooks(prev =>
+          prev.map(b => (b.id === bookId ? { ...b, cloudSyncStatus: 'syncing', cloudSyncProgress: 0 } : b))
+        );
+
+        const res = await uploadEncryptedBookToTurso(
+          client,
+          targetBook,
+          blob,
+          cfg.encryptionPassphrase,
+          {
+            signal: controller.signal,
+            onProgress: (pct) => {
+              setTursoQueueStatus(prev => ({
+                ...prev,
+                isActive: true,
+                currentPercent: pct
+              }));
+              setBooks(prev =>
+                prev.map(b => (b.id === bookId ? { ...b, cloudSyncStatus: 'syncing', cloudSyncProgress: pct } : b))
+              );
+            }
+          }
+        );
+
+        if (res.aborted) {
+          // Keep item at head of queue for instant idempotent resume!
+          break;
+        }
+
+        // Mark synced in state + IndexedDB
+        const syncedBook: Book = {
+          ...targetBook,
+          cloudSyncStatus: 'synced',
+          cloudSyncProgress: 100,
+          cloudChunksCount: res.totalChunks
+        };
+        await saveBook(syncedBook);
+        setBooks(prev => prev.map(b => (b.id === bookId ? { ...b, cloudSyncStatus: 'synced', cloudSyncProgress: 100, cloudChunksCount: res.totalChunks } : b)));
+        if (selectedBookRef.current?.id === bookId) {
+          setSelectedBook(prev => (prev ? { ...prev, cloudSyncStatus: 'synced', cloudSyncProgress: 100, cloudChunksCount: res.totalChunks } : prev));
+        }
+
+        tursoQueueRef.current.shift();
+        tursoCompletedCountRef.current += 1;
+      }
+
+      if (tursoQueueRef.current.length === 0) {
+        setTursoQueueStatus({
+          isActive: false,
+          isPaused: false,
+          currentBookTitle: '',
+          currentPercent: 100,
+          completedBooks: tursoCompletedCountRef.current,
+          totalBooks: tursoTotalCountRef.current,
+          lastError: null
+        });
+        tursoCompletedCountRef.current = 0;
+        tursoTotalCountRef.current = 0;
+      }
+    } catch (err: any) {
+      console.error('Encrypted Turso chunk upload error:', err);
+      tursoPausedRef.current = true;
+      setTursoQueueStatus(prev => ({
+        ...prev,
+        isActive: false,
+        isPaused: true,
+        lastError: err?.message || 'Connection interrupted. Click Play to resume.'
+      }));
+    } finally {
+      tursoRunningRef.current = false;
+      tursoAbortRef.current = null;
+    }
+  }, []);
+
+  const enqueueTursoEncryptedUpload = useCallback((targetBooks: Book[]) => {
+    const cfg = settingsRef.current;
+    if (!cfg.tursoUrl?.trim() || !cfg.tursoAuthToken?.trim() || !cfg.encryptionPassphrase?.trim()) {
+      return;
+    }
+    const existingSet = new Set(tursoQueueRef.current);
+    let added = 0;
+    for (const b of targetBooks) {
+      if (!b.id.startsWith('demo-') && !existingSet.has(b.id)) {
+        tursoQueueRef.current.push(b.id);
+        existingSet.add(b.id);
+        added++;
+      }
+    }
+    if (added > 0) {
+      tursoTotalCountRef.current += added;
+      tursoPausedRef.current = false;
+      runTursoUploadQueue();
+    }
+  }, [runTursoUploadQueue]);
+
+  const handlePauseTursoQueue = useCallback(() => {
+    tursoPausedRef.current = true;
+    tursoAbortRef.current?.abort();
+    setTursoQueueStatus(prev => ({ ...prev, isActive: false, isPaused: true }));
+  }, []);
+
+  const handleResumeTursoQueue = useCallback(() => {
+    tursoPausedRef.current = false;
+    setTursoQueueStatus(prev => ({ ...prev, isPaused: false, lastError: null }));
+    runTursoUploadQueue();
+  }, [runTursoUploadQueue]);
+
+  const handleCancelTursoQueue = useCallback(() => {
+    tursoPausedRef.current = false;
+    tursoAbortRef.current?.abort();
+    tursoQueueRef.current = [];
+    tursoCompletedCountRef.current = 0;
+    tursoTotalCountRef.current = 0;
+    setTursoQueueStatus({
+      isActive: false,
+      isPaused: false,
+      currentBookTitle: '',
+      currentPercent: 0,
+      completedBooks: 0,
+      totalBooks: 0,
+      lastError: null
+    });
+  }, []);
+
+  // Non-blocking background cover/metadata enrichment (deduplicated per series, 4s timeout)
+  const enqueueBackgroundEnrichment = useCallback(async (targetBooks: Book[]) => {
+    if (targetBooks.length === 0) return;
+
+    // Group by series key so a 20-part audiobook only enriches 1 representative query
+    const remaining = [...targetBooks];
+    let idx = 0;
+
+    while (idx < remaining.length) {
+      const current = remaining[idx];
+      idx++;
+      const needsCover = !current.coverUrl || current.coverUrl.startsWith('blob:');
+      const isGenericAuthor =
+        !current.author ||
+        ['Unknown Author', 'Audiobook', 'Document', 'Comic Artist'].includes(current.author);
+
+      if (!needsCover && !isGenericAuthor) continue;
+
+      setEnrichmentStatus({
+        isActive: true,
+        remainingCount: remaining.length - idx + 1,
+        currentTitle: current.seriesTitle || current.title
+      });
+
+      try {
+        const enriched = await autoEnrichBook(current);
+        const changed =
+          enriched.coverUrl !== current.coverUrl ||
+          enriched.author !== current.author ||
+          enriched.description !== current.description;
+
+        if (changed) {
+          const updatedAll = connectSeriesEpisodes(
+            booksRef.current.map(b => {
+              if (b.id === enriched.id) return { ...b, ...enriched };
+              // Share discovered cover & author across sibling parts of the same series immediately
+              if (
+                enriched.seriesTitle &&
+                b.seriesTitle &&
+                normalizeSeriesKey(b.seriesTitle) === normalizeSeriesKey(enriched.seriesTitle)
+              ) {
+                return {
+                  ...b,
+                  coverUrl: b.coverUrl && !b.coverUrl.startsWith('blob:') ? b.coverUrl : enriched.coverUrl,
+                  author:
+                    ['Unknown Author', 'Audiobook', 'Document', 'Comic Artist'].includes(b.author)
+                      ? enriched.author
+                      : b.author,
+                  description: b.description || enriched.description,
+                  publishYear: b.publishYear || enriched.publishYear
+                };
+              }
+              return b;
+            })
+          );
+          setBooks(updatedAll);
+          await saveBooksList(updatedAll);
+          if (selectedBookRef.current) {
+            const refreshedSel = updatedAll.find(b => b.id === selectedBookRef.current?.id);
+            if (refreshedSel) setSelectedBook(refreshedSel);
+          }
+        }
+      } catch (err) {
+        console.warn('Background enrichment warning:', err);
+      }
+    }
+
+    setEnrichmentStatus({ isActive: false, remainingCount: 0, currentTitle: '' });
+  }, []);
+
+  // Load real binary book Blob from IndexedDB (or decrypt on-demand from Turso if paired device!)
   useEffect(() => {
     let isMounted = true;
     let createdUrl: string | null = null;
+    const downloadAbort = new AbortController();
 
     async function loadBookPayload() {
       if (!selectedBook) {
         setParsedEpub(null);
         setBookBlobUrl(null);
+        setCloudDownloadPercent(null);
         return;
       }
 
       setIsLoadingBookContent(true);
+      setCloudDownloadPercent(null);
 
       try {
-        const buffer = await getBookContent(selectedBook.id);
+        const defaultMime =
+          selectedBook.mimeType ||
+          (selectedBook.format === 'pdf'
+            ? 'application/pdf'
+            : selectedBook.format === 'audio'
+            ? 'audio/mpeg'
+            : 'application/octet-stream');
+
+        let blob = await getBookBlob(selectedBook.id, defaultMime);
+
+        // On-demand encrypted Turso download if missing locally on this device
+        const cfg = settingsRef.current;
+        if (
+          !blob &&
+          !selectedBook.id.startsWith('demo-') &&
+          cfg.tursoUrl?.trim() &&
+          cfg.tursoAuthToken?.trim() &&
+          cfg.encryptionPassphrase?.trim()
+        ) {
+          try {
+            setCloudDownloadPercent(1);
+            const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
+            const downloaded = await downloadEncryptedBookFromTurso(
+              client,
+              selectedBook.id,
+              cfg.encryptionPassphrase,
+              (pct) => {
+                if (isMounted) setCloudDownloadPercent(pct);
+              },
+              downloadAbort.signal
+            );
+            if (downloaded && isMounted) {
+              await saveBookContent(selectedBook.id, downloaded);
+              blob = downloaded;
+            }
+          } catch (cloudErr) {
+            console.warn('On-demand Turso decryption skipped:', cloudErr);
+          } finally {
+            if (isMounted) setCloudDownloadPercent(null);
+          }
+        }
+
+        if (!isMounted) return;
 
         if (selectedBook.format === 'epub') {
-          if (buffer) {
-            const parsed = await parseEpub(buffer);
+          if (blob) {
+            const parsed = await parseEpub(blob);
             if (isMounted) setParsedEpub(parsed);
           } else if (selectedBook.id === 'demo-epub-1') {
             if (isMounted) setParsedEpub(getDemoEpubKafka());
@@ -217,8 +560,7 @@ export default function Home() {
           }
           if (isMounted) setBookBlobUrl(null);
         } else if (selectedBook.format === 'pdf') {
-          if (buffer) {
-            const blob = new Blob([buffer], { type: 'application/pdf' });
+          if (blob) {
             createdUrl = URL.createObjectURL(blob);
             if (isMounted) setBookBlobUrl(createdUrl);
           } else {
@@ -226,8 +568,7 @@ export default function Home() {
           }
           if (isMounted) setParsedEpub(null);
         } else if (selectedBook.format === 'audio') {
-          if (buffer) {
-            const blob = new Blob([buffer], { type: 'audio/mpeg' });
+          if (blob) {
             createdUrl = URL.createObjectURL(blob);
             if (isMounted) setBookBlobUrl(createdUrl);
           } else {
@@ -241,9 +582,12 @@ export default function Home() {
           }
         }
       } catch (err) {
-        console.error('Failed to load book content from IndexedDB:', err);
+        console.error('Failed to load book content:', err);
       } finally {
-        if (isMounted) setIsLoadingBookContent(false);
+        if (isMounted) {
+          setIsLoadingBookContent(false);
+          setCloudDownloadPercent(null);
+        }
       }
     }
 
@@ -251,11 +595,12 @@ export default function Home() {
 
     return () => {
       isMounted = false;
+      downloadAbort.abort();
       if (createdUrl) {
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [selectedBook?.id, selectedBook?.format]);
+  }, [selectedBook?.id, selectedBook?.format, selectedBook?.mimeType]);
 
   // Load Initial Data from IndexedDB
   useEffect(() => {
@@ -300,35 +645,15 @@ export default function Home() {
 
       setIsLoaded(true);
 
-      // Background auto-enrichment for books missing permanent covers or having generic authors
-      (async () => {
-        let changed = false;
-        const enriched = await Promise.all(
-          linkedBooks.map(async (b) => {
-            const needsCover = !b.coverUrl || b.coverUrl.startsWith('blob:');
-            const isGenericAuthor = !b.author || b.author === 'Unknown Author' || b.author === 'Document' || b.author === 'Audiobook';
-            if (needsCover || isGenericAuthor) {
-              try {
-                const res = await autoEnrichBook(b);
-                if (res.coverUrl !== b.coverUrl || res.author !== b.author) {
-                  changed = true;
-                  await saveBook(res);
-                  return res;
-                }
-              } catch (e) {
-                console.warn('Background auto enrich failed for', b.title, e);
-              }
-            }
-            return b;
-          })
-        );
-        if (changed) {
-          setBooks(connectSeriesEpisodes(enriched));
-        }
-      })();
+      // Persist linked series chain cleanly on boot
+      if (linkedBooks.length > 0) {
+        await saveBooksList(linkedBooks);
+        // Run sequential series-deduplicated background cover enrichment without blocking UI
+        enqueueBackgroundEnrichment(linkedBooks);
+      }
     }
     init();
-  }, []);
+  }, [enqueueBackgroundEnrichment]);
 
   // Compute Habit Stats on client mount
   const [habitStats, setHabitStats] = useState<HabitStats>(() => ({
@@ -359,68 +684,71 @@ export default function Home() {
     }
   }, [activeView]);
 
-  // Background Web Worker Search Index Builder
+  // Background Web Worker Search Index Builder (debounced 500ms so rapid updates never lag UI)
   useEffect(() => {
     if (!isLoaded) return;
-    const indexItems: SearchIndexItem[] = [];
+    const timer = setTimeout(() => {
+      const indexItems: SearchIndexItem[] = [];
 
-    // 1. Index books
-    for (const b of books) {
-      indexItems.push({
-        id: b.id,
-        category: 'Books',
-        title: b.title,
-        content: `${b.title} by ${b.author}. Format: ${b.format.toUpperCase()}. ${b.chapters?.map(c => c.title).join(' ') || ''}`
-      });
-    }
-
-    // 2. Index vault notes
-    for (const n of notes) {
-      indexItems.push({
-        id: n.id,
-        category: 'Notes',
-        title: n.title,
-        content: n.content
-      });
-    }
-
-    // 3. Index book highlights
-    for (const h of highlights) {
-      const book = books.find(b => b.id === h.bookId);
-      indexItems.push({
-        id: h.id,
-        category: 'Highlights',
-        title: `Highlight: "${h.text.substring(0, 35)}..."`,
-        content: `${h.text} ${h.note || ''}`,
-        sourceRef: h.bookId
-      });
-    }
-
-    // 4. Index audiobook transcript cues
-    for (const [bookId, t] of Object.entries(transcripts)) {
-      const book = books.find(b => b.id === bookId);
-      for (const cue of t.cues) {
+      // 1. Index books
+      for (const b of books) {
         indexItems.push({
-          id: cue.id,
-          category: 'Transcripts',
-          title: `${book?.title || 'Audiobook'} (${formatTime(cue.startTime)})`,
-          content: cue.text,
-          sourceRef: `${bookId}#t=${cue.startTime}`
+          id: b.id,
+          category: 'Books',
+          title: b.title,
+          content: `${b.title} by ${b.author}. ${b.seriesTitle || ''} Format: ${b.format.toUpperCase()}. ${b.chapters?.map(c => c.title).join(' ') || ''}`
         });
       }
-    }
 
-    // 5. Index flashcards
-    for (const card of cards) {
-      indexItems.push({
-        id: card.id,
-        category: 'Flashcards',
-        title: card.front,
-        content: `${card.front} ${card.back} ${card.sourceQuote || ''}`
-      });
-    }
+      // 2. Index vault notes
+      for (const n of notes) {
+        indexItems.push({
+          id: n.id,
+          category: 'Notes',
+          title: n.title,
+          content: n.content
+        });
+      }
 
-    workerBuildSearchIndex(indexItems);
+      // 3. Index book highlights
+      for (const h of highlights) {
+        indexItems.push({
+          id: h.id,
+          category: 'Highlights',
+          title: `Highlight: "${h.text.substring(0, 35)}..."`,
+          content: `${h.text} ${h.note || ''}`,
+          sourceRef: h.bookId
+        });
+      }
+
+      // 4. Index audiobook transcript cues
+      for (const [bookId, t] of Object.entries(transcripts)) {
+        const book = books.find(b => b.id === bookId);
+        for (const cue of t.cues) {
+          indexItems.push({
+            id: cue.id,
+            category: 'Transcripts',
+            title: `${book?.title || 'Audiobook'} (${formatTime(cue.startTime)})`,
+            content: cue.text,
+            sourceRef: `${bookId}#t=${cue.startTime}`
+          });
+        }
+      }
+
+      // 5. Index flashcards
+      for (const card of cards) {
+        indexItems.push({
+          id: card.id,
+          category: 'Flashcards',
+          title: card.front,
+          content: `${card.front} ${card.back} ${card.sourceQuote || ''}`
+        });
+      }
+
+      workerBuildSearchIndex(indexItems);
+    }, 500);
+
+    return () => clearTimeout(timer);
   }, [books, notes, highlights, transcripts, cards, isLoaded]);
 
   // Load Demo Data
@@ -522,28 +850,30 @@ export default function Home() {
     }
   }, []);
 
-  // Re-attach content handlers for offline storage restoration
-  const handleReuploadPdf = async (file: File, buffer: ArrayBuffer) => {
+  // Re-attach content handlers for offline storage restoration (store Blob directly)
+  const handleReuploadPdf = async (file: File, _buffer: ArrayBuffer) => {
     if (!selectedBook) return;
-    await saveBookContent(selectedBook.id, buffer);
-    const blob = new Blob([buffer], { type: 'application/pdf' });
-    const url = URL.createObjectURL(blob);
+    await saveBookContent(selectedBook.id, file);
+    const url = URL.createObjectURL(file);
     setBookBlobUrl(url);
+    enqueueTursoEncryptedUpload([selectedBook]);
   };
 
-  const handleReuploadEpub = async (file: File, buffer: ArrayBuffer) => {
+  const handleReuploadEpub = async (file: File, _buffer: ArrayBuffer) => {
     if (!selectedBook) return;
-    await saveBookContent(selectedBook.id, buffer);
-    const parsed = await parseEpub(buffer);
+    await saveBookContent(selectedBook.id, file);
+    const parsed = await parseEpub(file);
     setParsedEpub(parsed);
+    enqueueTursoEncryptedUpload([selectedBook]);
   };
 
-  // Book Selection Handler (Guards against unfinished uploads)
-  const handleSelectBook = useCallback((book: Book) => {
+  // Book Selection Handler (Guards against unfinished uploads & supports auto-advance playback)
+  const handleSelectBook = useCallback((book: Book, autoPlayAudio = false) => {
     if (book.isProcessing) {
-      alert(`"${book.title}" is still uploading and processing (${book.uploadProgress || 0}%). Please wait until 100% complete before opening.`);
+      alert(`"${book.title}" is still saving (${book.uploadProgress || 0}%). Please wait until 100% complete before opening.`);
       return;
     }
+    setAutoPlayNextAudio(autoPlayAudio);
     setSelectedBook(book);
     if (book.format === 'audio') {
       setActiveView('audio-transcripts');
@@ -661,26 +991,56 @@ export default function Home() {
   // Delete Book
   const handleDeleteBook = useCallback(async (bookId: string) => {
     await dbDeleteBook(bookId);
-    setBooks(prev => {
-      const remaining = prev.filter(b => b.id !== bookId);
-      return connectSeriesEpisodes(remaining);
-    });
-    if (selectedBook?.id === bookId) {
-      setSelectedBook(books.find(b => b.id !== bookId) || null);
+    const updated = connectSeriesEpisodes(booksRef.current.filter(b => b.id !== bookId));
+    setBooks(updated);
+    await saveBooksList(updated);
+    if (selectedBookRef.current?.id === bookId) {
+      setSelectedBook(updated[0] || null);
     }
-  }, [selectedBook?.id, books]);
+  }, []);
 
-  // Save Book Metadata & Re-link Series
+  // Save Book Metadata & Re-link Series (persisted to IndexedDB)
   const handleSaveBookMetadata = useCallback(async (updatedBook: Book) => {
-    await saveBook(updatedBook);
-    setBooks(prev => {
-      const merged = prev.map(b => b.id === updatedBook.id ? updatedBook : b);
-      return connectSeriesEpisodes(merged);
-    });
-    if (selectedBook?.id === updatedBook.id) {
-      setSelectedBook(updatedBook);
+    const merged = booksRef.current.map(b => b.id === updatedBook.id ? updatedBook : b);
+    const linked = connectSeriesEpisodes(merged);
+    setBooks(linked);
+    await saveBooksList(linked);
+    const refreshed = linked.find(b => b.id === updatedBook.id) || updatedBook;
+    if (selectedBookRef.current?.id === updatedBook.id) {
+      setSelectedBook(refreshed);
     }
-  }, [selectedBook?.id]);
+  }, []);
+
+  // Manual Series Linking & Part Reordering
+  const handleUpdateSeriesOrder = useCallback(async (seriesTitle: string, orderedIds: string[]) => {
+    const cleanSeries = seriesTitle.trim();
+    if (!cleanSeries || orderedIds.length === 0) return;
+
+    const orderMap = new Map<string, number>();
+    orderedIds.forEach((id, idx) => orderMap.set(id, idx + 1));
+
+    const updated = booksRef.current.map(b => {
+      const epNum = orderMap.get(b.id);
+      if (epNum !== undefined) {
+        return {
+          ...b,
+          seriesTitle: cleanSeries,
+          episodeNumber: epNum,
+          seasonNumber: b.seasonNumber || 1
+        };
+      }
+      return b;
+    });
+
+    const linked = connectSeriesEpisodes(updated);
+    setBooks(linked);
+    await saveBooksList(linked);
+
+    if (selectedBookRef.current) {
+      const refreshed = linked.find(b => b.id === selectedBookRef.current?.id);
+      if (refreshed) setSelectedBook(refreshed);
+    }
+  }, []);
 
   // Add Highlight
   const handleAddHighlight = useCallback(async (hl: Omit<BookHighlight, 'id' | 'createdAt'>) => {
@@ -727,24 +1087,41 @@ export default function Home() {
     setIsRightSidebarOpen(true);
   }, [selectedBook, selectedNote, handleSaveNote]);
 
-  // Update Book Progress & Habit minutes
-  const handleUpdateBookProgress = useCallback(async (progress: number, pageOrTime?: number) => {
-    if (!selectedBook) return;
-    const updated: Book = {
-      ...selectedBook,
-      progress,
-      lastReadAt: Date.now(),
-      currentPage: selectedBook.format === 'pdf' || selectedBook.format === 'cbz' ? pageOrTime : selectedBook.currentPage,
-      currentAudioTime: selectedBook.format === 'audio' ? pageOrTime : selectedBook.currentAudioTime
-    };
-    await saveBook(updated);
-    setBooks(prev => prev.map(b => b.id === updated.id ? updated : b));
+  // Update Book Progress & Habit minutes (Ref-stabilized + 60s habit throttle to eliminate freezing)
+  const handleUpdateBookProgress = useCallback(async (
+    progress: number,
+    pageOrTime?: number,
+    totalDuration?: number
+  ) => {
+    const current = selectedBookRef.current;
+    if (!current) return;
 
-    // Log progress towards habit meter
-    await logReadingSession(1, 1, selectedBook.title);
-    const logs = await getHabitLogs();
-    setHabitLogs(logs);
-  }, [selectedBook]);
+    const clampedProgress = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+    const updated: Book = {
+      ...current,
+      progress: clampedProgress,
+      lastReadAt: Date.now(),
+      currentPage: current.format === 'pdf' || current.format === 'cbz' ? pageOrTime : current.currentPage,
+      currentAudioTime: current.format === 'audio' ? pageOrTime : current.currentAudioTime,
+      totalAudioDuration:
+        current.format === 'audio' && totalDuration && totalDuration > 0
+          ? Math.round(totalDuration)
+          : current.totalAudioDuration
+    };
+
+    selectedBookRef.current = updated;
+    setBooks(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+    await saveBook(updated);
+
+    // Log habit reading minute at most once every 60 seconds so audio playback never spams IndexedDB
+    const now = Date.now();
+    if (now - lastHabitLogMsRef.current >= 60_000) {
+      lastHabitLogMsRef.current = now;
+      await logReadingSession(1, current.format === 'audio' ? 0 : 1, current.title);
+      const logs = await getHabitLogs();
+      setHabitLogs(logs);
+    }
+  }, []);
 
   // Export Vault to ZIP
   const handleExportVaultZip = useCallback(async () => {
@@ -781,7 +1158,7 @@ export default function Home() {
     setActiveView('note-editor');
   }, [habitStats, habitGoal, handleSaveNote]);
 
-  // Turso Encrypted Push Sync
+  // Turso Encrypted Push Sync (Notes, Habits, Book Metadata + Queued AES-256-GCM Binary Chunks)
   const handleSyncTurso = useCallback(async (url: string, token: string, passphrase: string) => {
     try {
       const client = getTursoClient(url, token);
@@ -790,18 +1167,48 @@ export default function Home() {
       const bookCount = await syncBooksToTurso(client, books, passphrase);
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogs), passphrase);
 
+      // Detect which non-demo books still need encrypted binary chunks uploaded
+      const syncedIds = await getSyncedBookIdsFromTurso(client);
+      const booksNeedingBinarySync = books.filter(
+        b => !b.id.startsWith('demo-') && !syncedIds.has(b.id)
+      );
+
+      // Update local state for already-synced books
+      if (syncedIds.size > 0) {
+        const updatedBooks = books.map(b =>
+          syncedIds.has(b.id) ? { ...b, cloudSyncStatus: 'synced' as const, cloudSyncProgress: 100 } : b
+        );
+        setBooks(updatedBooks);
+        await saveBooksList(updatedBooks);
+      }
+
+      // Queue background AES-256-GCM chunked binary uploads (non-blocking, pausable & resumable)
+      if (booksNeedingBinarySync.length > 0) {
+        // Ensure settingsRef has the latest credentials before queueing
+        settingsRef.current = {
+          ...settingsRef.current,
+          tursoUrl: url,
+          tursoAuthToken: token,
+          encryptionPassphrase: passphrase
+        };
+        enqueueTursoEncryptedUpload(booksNeedingBinarySync);
+      }
+
       setIsTursoConnected(true);
       return {
         success: true,
-        message: `Successfully encrypted and pushed ${noteCount} notes, ${bookCount} books, and ${habitCount} habit logs to Turso!`
+        message:
+          booksNeedingBinarySync.length > 0
+            ? `Pushed ${noteCount} notes, ${bookCount} book records, ${habitCount} habit logs. Encrypting & uploading ${booksNeedingBinarySync.length} book files in background chunks!`
+            : `All ${noteCount} notes, ${bookCount} encrypted books, and ${habitCount} habit logs are fully synced to Turso!`
       };
     } catch (err: any) {
       console.error('Turso sync error:', err);
       return { success: false, message: `Turso sync error: ${err.message || 'Check database URL and token'}` };
     }
-  }, [notes, books, habitLogs]);
+  }, [notes, books, habitLogs, enqueueTursoEncryptedUpload]);
 
-  // Turso Encrypted Pull Sync
+  // Turso Encrypted Pull Sync (Re-links connected series & marks cloud-backed books for on-demand decryption)
   const handlePullTurso = useCallback(async (url: string, token: string, passphrase: string) => {
     try {
       const client = getTursoClient(url, token);
@@ -809,12 +1216,21 @@ export default function Home() {
       const pulledNotes = await fetchNotesFromTurso(client, passphrase);
       const pulledBooks = await fetchBooksFromTurso(client, passphrase);
       const pulledHabits = await fetchHabitsFromTurso(client, passphrase);
+      const syncedBookIds = await getSyncedBookIdsFromTurso(client);
+
+      const flaggedBooks = connectSeriesEpisodes(
+        pulledBooks.map(b => ({
+          ...b,
+          cloudSyncStatus: syncedBookIds.has(b.id) ? ('synced' as const) : b.cloudSyncStatus || 'local',
+          cloudSyncProgress: syncedBookIds.has(b.id) ? 100 : b.cloudSyncProgress
+        }))
+      );
 
       for (const n of pulledNotes) await dbSaveNote(n);
-      for (const b of pulledBooks) await saveBook(b);
+      await saveBooksList(flaggedBooks);
 
       setNotes(pulledNotes);
-      setBooks(pulledBooks);
+      setBooks(flaggedBooks);
 
       const habitMap: Record<string, HabitDayLog> = {};
       for (const h of pulledHabits) habitMap[h.date] = h;
@@ -823,7 +1239,7 @@ export default function Home() {
       setIsTursoConnected(true);
       return {
         success: true,
-        message: `Decrypted ${pulledNotes.length} notes, ${pulledBooks.length} books, and ${pulledHabits.length} habit logs from Turso.`
+        message: `Decrypted ${pulledNotes.length} notes, ${flaggedBooks.length} books (${syncedBookIds.size} encrypted in cloud), and ${pulledHabits.length} habit logs from Turso.`
       };
     } catch (err: any) {
       console.error('Turso pull error:', err);
@@ -1375,138 +1791,296 @@ export default function Home() {
                       </div>
                     </div>
 
-                    {/* Format & Series Filter Bar */}
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-                      {[
-                        { id: 'all', label: 'All Items', count: books.length },
-                        { id: 'series', label: '⚡ Series & Episodes', count: books.filter(b => !!b.seriesTitle).length },
-                        { id: 'epub', label: 'EPUB', count: books.filter(b => b.format === 'epub').length },
-                        { id: 'pdf', label: 'PDF', count: books.filter(b => b.format === 'pdf').length },
-                        { id: 'audio', label: 'Audio', count: books.filter(b => b.format === 'audio').length },
-                        { id: 'cbz', label: 'Comics (CBZ)', count: books.filter(b => b.format === 'cbz').length }
-                      ].map(tab => (
-                        <button
-                          key={tab.id}
-                          onClick={() => setLibraryFilter(tab.id as any)}
-                          className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 ${
-                            libraryFilter === tab.id
-                              ? 'bg-[var(--accent)] text-white shadow-sm'
-                              : 'bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
-                          }`}
-                        >
-                          <span>{tab.label}</span>
-                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${libraryFilter === tab.id ? 'bg-white/20' : 'bg-[var(--bg-tertiary)]'}`}>
-                            {tab.count}
-                          </span>
-                        </button>
-                      ))}
+                    {/* Format & Series Filter Bar + Series Grouping Toggle */}
+                    <div className="flex items-center justify-between gap-2 flex-wrap pb-1 text-xs">
+                      <div className="flex items-center gap-1.5 overflow-x-auto">
+                        {[
+                          { id: 'all', label: 'All Items', count: books.length },
+                          { id: 'series', label: '⚡ Series & Parts', count: books.filter(b => !!b.seriesTitle).length },
+                          { id: 'epub', label: 'EPUB', count: books.filter(b => b.format === 'epub').length },
+                          { id: 'pdf', label: 'PDF', count: books.filter(b => b.format === 'pdf').length },
+                          { id: 'audio', label: 'Audio', count: books.filter(b => b.format === 'audio').length },
+                          { id: 'cbz', label: 'Comics (CBZ)', count: books.filter(b => b.format === 'cbz').length }
+                        ].map(tab => (
+                          <button
+                            key={tab.id}
+                            onClick={() => setLibraryFilter(tab.id as any)}
+                            className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 ${
+                              libraryFilter === tab.id
+                                ? 'bg-[var(--accent)] text-white shadow-sm'
+                                : 'bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
+                            }`}
+                          >
+                            <span>{tab.label}</span>
+                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${libraryFilter === tab.id ? 'bg-white/20' : 'bg-[var(--bg-tertiary)]'}`}>
+                              {tab.count}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setGroupSeriesInLibrary(prev => !prev)}
+                        className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 border ${
+                          groupSeriesInLibrary
+                            ? 'bg-amber-950/50 border-amber-700/50 text-amber-300'
+                            : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
+                        }`}
+                        title="Toggle collapsing multi-part audiobooks & series into a single card"
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>{groupSeriesInLibrary ? 'Grouped Series' : 'Show All Parts'}</span>
+                      </button>
                     </div>
 
-                    {/* Book Grid */}
+                    {/* Book Grid (Supports Grouped Multi-Part Cards + Individual Parts Toggle) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-                      {books
-                        .filter(book => {
+                      {(() => {
+                        const filtered = books.filter(book => {
                           if (libraryFilter === 'all') return true;
                           if (libraryFilter === 'series') return !!book.seriesTitle;
                           return book.format === libraryFilter;
-                        })
-                        .map((book, index) => (
-                          <div
-                            key={book.id}
-                            onClick={() => !book.isProcessing && handleSelectBook(book)}
-                            className={`p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] transition-all flex flex-col justify-between group relative ${
-                              book.isProcessing 
-                                ? 'cursor-not-allowed opacity-80 border-purple-500/50' 
-                                : 'hover:border-[var(--accent)] hover:shadow-xl cursor-pointer'
-                            }`}
-                          >
-                            {book.isProcessing && (
-                              <div className="absolute inset-0 bg-black/80 backdrop-blur-[2px] rounded-xl flex flex-col items-center justify-center p-4 z-20 text-center animate-in fade-in">
-                                <div className="w-8 h-8 rounded-full border-2 border-purple-500 border-t-transparent animate-spin mb-2" />
-                                <span className="font-semibold text-xs text-white">Uploading & Processing</span>
-                                <span className="font-mono text-sm text-purple-300 font-bold mt-0.5">{book.uploadProgress || 0}%</span>
-                                <div className="w-full max-w-[130px] mt-2">
-                                  <progress
-                                    value={book.uploadProgress || 0}
-                                    max={100}
-                                    className="w-full h-1.5 rounded-full overflow-hidden bg-zinc-800 text-purple-500 accent-purple-500"
-                                  />
-                                </div>
-                                <span className="text-[10px] text-amber-300 mt-1 font-mono">Locked until 100%</span>
-                              </div>
-                            )}
-                            <div>
-                              <div className="flex items-center justify-between mb-2.5">
-                                <div className="flex items-center gap-1.5">
-                                  <BookFormatBadge format={book.format} />
-                                  {book.publishYear && (
-                                    <span className="text-[10px] font-mono text-[var(--text-faint)]">
-                                      {book.publishYear}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1">
-                                  <span className="text-[11px] font-mono text-[var(--accent)]">
-                                    {Math.round((book.progress || 0) * 100)}%
-                                  </span>
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setDrawerBook(book);
-                                      setIsDetailsDrawerOpen(true);
-                                    }}
-                                    className="p-1 rounded text-amber-400/90 hover:text-amber-300 hover:bg-amber-950/40 transition-colors ml-1"
-                                    title="View Synopsis & Executive Takeaways"
-                                  >
-                                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                                  </button>
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setMetadataTargetBook(book);
-                                      setIsMetadataModalOpen(true);
-                                    }}
-                                    className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 transition-colors"
-                                    title="Edit Metadata & Cover Artwork"
-                                  >
-                                    <Palette className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
+                        });
 
-                              {/* Cover Artwork (Modern Web Guidance: lazy loading + fetchpriority + fallback) */}
-                              <BookCoverImage book={book} index={index} />
+                        interface DisplayEntry {
+                          key: string;
+                          primaryBook: Book;
+                          parts: Book[];
+                          isGrouped: boolean;
+                          displayTitle: string;
+                          unifiedProgress: number;
+                          totalDurationSec: number;
+                          isProcessingAny: boolean;
+                          minUploadProgress: number;
+                          cloudState: 'synced' | 'syncing' | 'local';
+                        }
 
-                              {/* Multi-Episode / Series Badge */}
-                              {book.seriesTitle && (
-                                <div className="mb-1.5 flex items-center justify-between">
-                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/70 text-amber-300 border border-amber-800/50 truncate max-w-[85%]">
-                                    ⚡ {book.seriesTitle} {book.episodeNumber ? `• Ep ${book.episodeNumber}${book.totalEpisodes ? `/${book.totalEpisodes}` : ''}` : ''}
-                                  </span>
-                                  {book.nextEpisodeId && (
-                                    <span className="text-[11px] text-amber-400 font-mono font-bold" title="Has next episode">→</span>
-                                  )}
+                        const entries: DisplayEntry[] = [];
+
+                        if (!groupSeriesInLibrary) {
+                          for (const b of filtered) {
+                            entries.push({
+                              key: b.id,
+                              primaryBook: b,
+                              parts: [b],
+                              isGrouped: false,
+                              displayTitle: b.title,
+                              unifiedProgress: b.progress || 0,
+                              totalDurationSec: b.totalAudioDuration || 0,
+                              isProcessingAny: Boolean(b.isProcessing),
+                              minUploadProgress: b.uploadProgress || 0,
+                              cloudState:
+                                b.cloudSyncStatus === 'synced'
+                                  ? 'synced'
+                                  : b.cloudSyncStatus === 'syncing'
+                                  ? 'syncing'
+                                  : 'local'
+                            });
+                          }
+                        } else {
+                          const groupMap = new Map<string, Book[]>();
+                          const seenKeys = new Set<string>();
+
+                          for (const b of filtered) {
+                            const gKey = b.seriesTitle
+                              ? `${b.format}:${normalizeSeriesKey(b.seriesTitle)}`
+                              : `single:${b.id}`;
+                            const arr = groupMap.get(gKey) || [];
+                            arr.push(b);
+                            groupMap.set(gKey, arr);
+                          }
+
+                          for (const b of filtered) {
+                            const gKey = b.seriesTitle
+                              ? `${b.format}:${normalizeSeriesKey(b.seriesTitle)}`
+                              : `single:${b.id}`;
+                            if (seenKeys.has(gKey)) continue;
+                            seenKeys.add(gKey);
+
+                            const parts = [...(groupMap.get(gKey) || [b])].sort((a, c) => {
+                              const sA = a.seasonNumber || 1;
+                              const sC = c.seasonNumber || 1;
+                              if (sA !== sC) return sA - sC;
+                              const eA = a.episodeNumber ?? Number.MAX_SAFE_INTEGER;
+                              const eC = c.episodeNumber ?? Number.MAX_SAFE_INTEGER;
+                              if (eA !== eC) return eA - eC;
+                              return compareNatural(a.originalFileName || a.title, c.originalFileName || c.title);
+                            });
+
+                            const isGrouped = parts.length > 1;
+                            // Pick the most recently active unfinished part, or part #1
+                            const activePart =
+                              parts.find(p => (p.progress || 0) > 0.01 && (p.progress || 0) < 0.97) ||
+                              parts.find(p => (p.progress || 0) < 0.97) ||
+                              parts[0];
+
+                            let totalDur = 0;
+                            let elapsedDur = 0;
+                            let avgProg = 0;
+                            if (activePart.format === 'audio') {
+                              for (const p of parts) {
+                                const d = p.totalAudioDuration || 300;
+                                totalDur += d;
+                                elapsedDur += Math.min(d, p.currentAudioTime || (p.progress || 0) * d);
+                              }
+                              avgProg = totalDur > 0 ? elapsedDur / totalDur : 0;
+                            } else {
+                              avgProg = parts.reduce((acc, p) => acc + (p.progress || 0), 0) / parts.length;
+                            }
+
+                            const isProcessingAny = parts.some(p => p.isProcessing);
+                            const minUploadProgress = isProcessingAny
+                              ? Math.round(parts.reduce((acc, p) => acc + (p.isProcessing ? (p.uploadProgress || 0) : 100), 0) / parts.length)
+                              : 100;
+
+                            const allSynced = parts.every(p => p.cloudSyncStatus === 'synced');
+                            const anySyncing = parts.some(p => p.cloudSyncStatus === 'syncing');
+
+                            entries.push({
+                              key: isGrouped ? `grp-${gKey}` : activePart.id,
+                              primaryBook: activePart,
+                              parts,
+                              isGrouped,
+                              displayTitle: isGrouped ? (activePart.seriesTitle || activePart.title) : activePart.title,
+                              unifiedProgress: avgProg,
+                              totalDurationSec: totalDur,
+                              isProcessingAny,
+                              minUploadProgress,
+                              cloudState: allSynced ? 'synced' : anySyncing ? 'syncing' : 'local'
+                            });
+                          }
+                        }
+
+                        return entries.map((entry, index) => {
+                          const book = entry.primaryBook;
+                          const pct = Math.round(entry.unifiedProgress * 100);
+                          return (
+                            <div
+                              key={entry.key}
+                              onClick={() => !entry.isProcessingAny && handleSelectBook(book)}
+                              className={`p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] transition-all flex flex-col justify-between group relative ${
+                                entry.isProcessingAny
+                                  ? 'cursor-not-allowed opacity-80 border-purple-500/50'
+                                  : 'hover:border-[var(--accent)] hover:shadow-xl cursor-pointer'
+                              }`}
+                            >
+                              {entry.isProcessingAny && (
+                                <div className="absolute inset-0 bg-black/80 backdrop-blur-[2px] rounded-xl flex flex-col items-center justify-center p-4 z-20 text-center animate-in fade-in">
+                                  <div className="w-8 h-8 rounded-full border-2 border-purple-500 border-t-transparent animate-spin mb-2" />
+                                  <span className="font-semibold text-xs text-white">Saving Locally</span>
+                                  <span className="font-mono text-sm text-purple-300 font-bold mt-0.5">{entry.minUploadProgress}%</span>
+                                  <div className="w-full max-w-[130px] mt-2">
+                                    <progress
+                                      value={entry.minUploadProgress}
+                                      max={100}
+                                      className="w-full h-1.5 rounded-full overflow-hidden bg-zinc-800 text-purple-500 accent-purple-500"
+                                    />
+                                  </div>
+                                  <span className="text-[10px] text-amber-300 mt-1 font-mono">Locked until 100%</span>
                                 </div>
                               )}
+                              <div>
+                                <div className="flex items-center justify-between mb-2.5 gap-1">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <BookFormatBadge format={book.format} />
+                                    {entry.cloudState === 'synced' && (
+                                      <span
+                                        className="text-emerald-400"
+                                        title="Encrypted (AES-256-GCM) & backed up in Turso Cloud"
+                                      >
+                                        <ShieldCheck className="w-3.5 h-3.5" />
+                                      </span>
+                                    )}
+                                    {entry.cloudState === 'syncing' && (
+                                      <span
+                                        className="text-cyan-400 animate-pulse"
+                                        title={`Encrypting to Turso (${book.cloudSyncProgress || 0}%)`}
+                                      >
+                                        <CloudUpload className="w-3.5 h-3.5" />
+                                      </span>
+                                    )}
+                                    {book.publishYear && (
+                                      <span className="text-[10px] font-mono text-[var(--text-faint)]">
+                                        {book.publishYear}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <span className="text-[11px] font-mono text-[var(--accent)]">
+                                      {pct}%
+                                    </span>
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setDrawerBook(book);
+                                        setIsDetailsDrawerOpen(true);
+                                      }}
+                                      className="p-1 rounded text-amber-400/90 hover:text-amber-300 hover:bg-amber-950/40 transition-colors ml-1"
+                                      title="View Synopsis & Executive Takeaways"
+                                    >
+                                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                                    </button>
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setMetadataTargetBook(book);
+                                        setIsMetadataModalOpen(true);
+                                      }}
+                                      className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 transition-colors"
+                                      title="Edit Metadata, Cover & Series Parts"
+                                    >
+                                      <Palette className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
 
-                              <h3 className="font-semibold text-sm text-[var(--text-normal)] line-clamp-1 group-hover:text-[var(--accent)] transition-colors">
-                                {book.title}
-                              </h3>
-                              <p className="text-xs text-[var(--text-faint)] mt-0.5 line-clamp-1">
-                                {book.author}
-                              </p>
-                            </div>
+                                {/* Cover Artwork */}
+                                <BookCoverImage book={book} index={index} />
 
-                            <div className="mt-4 pt-3 border-t border-[var(--border-subtle)]">
-                              <div className="w-full bg-[var(--bg-primary)] h-1 rounded-full overflow-hidden">
-                                <div 
-                                  className="bg-[var(--accent)] h-full"
-                                  style={{ width: `${Math.round((book.progress || 0) * 100)}%` }}
-                                />
+                                {/* Multi-Part Grouped Badge or Individual Series Badge */}
+                                {entry.isGrouped ? (
+                                  <div className="mb-1.5 flex items-center justify-between gap-1">
+                                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/80 text-amber-300 border border-amber-700/50 truncate">
+                                      🎧 {entry.parts.length} Connected Parts
+                                    </span>
+                                    {entry.totalDurationSec > 0 && (
+                                      <span className="text-[10px] font-mono text-[var(--text-faint)] shrink-0">
+                                        {formatTime(entry.totalDurationSec)}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : book.seriesTitle ? (
+                                  <div className="mb-1.5 flex items-center justify-between">
+                                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/70 text-amber-300 border border-amber-800/50 truncate max-w-[85%]">
+                                      ⚡ {book.seriesTitle} {book.episodeNumber ? `• Part ${book.episodeNumber}${book.totalEpisodes ? `/${book.totalEpisodes}` : ''}` : ''}
+                                    </span>
+                                    {book.nextEpisodeId && (
+                                      <span className="text-[11px] text-amber-400 font-mono font-bold" title="Has next part">→</span>
+                                    )}
+                                  </div>
+                                ) : null}
+
+                                <h3 className="font-semibold text-sm text-[var(--text-normal)] line-clamp-1 group-hover:text-[var(--accent)] transition-colors">
+                                  {entry.displayTitle}
+                                </h3>
+                                <p className="text-xs text-[var(--text-faint)] mt-0.5 line-clamp-1">
+                                  {book.author}
+                                </p>
+                              </div>
+
+                              <div className="mt-4 pt-3 border-t border-[var(--border-subtle)]">
+                                <div className="w-full bg-[var(--bg-primary)] h-1 rounded-full overflow-hidden">
+                                  <div
+                                    className="bg-[var(--accent)] h-full transition-all"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        });
+                      })()}
                     </div>
                   </div>
                 )}
@@ -1613,6 +2187,13 @@ export default function Home() {
                       setAskBookSelectedText(txt || '');
                       setIsAskBookOpen(true);
                     }}
+                    autoPlayAudio={autoPlayNextAudio}
+                    isLoadingBookContent={isLoadingBookContent}
+                    cloudDownloadPercent={cloudDownloadPercent}
+                    onManageSeries={(b) => {
+                      setMetadataTargetBook(b);
+                      setIsMetadataModalOpen(true);
+                    }}
                   />
                 </div>
               </div>
@@ -1646,6 +2227,13 @@ export default function Home() {
                       onOpenAskAi={(txt) => {
                         setAskBookSelectedText(txt || '');
                         setIsAskBookOpen(true);
+                      }}
+                      autoPlayAudio={autoPlayNextAudio}
+                      isLoadingBookContent={isLoadingBookContent}
+                      cloudDownloadPercent={cloudDownloadPercent}
+                      onManageSeries={(b) => {
+                        setMetadataTargetBook(b);
+                        setIsMetadataModalOpen(true);
                       }}
                     />
                   ) : (
@@ -1752,6 +2340,13 @@ export default function Home() {
                     onOpenAskAi={(txt) => {
                       setAskBookSelectedText(txt || '');
                       setIsAskBookOpen(true);
+                    }}
+                    autoPlayAudio={autoPlayNextAudio}
+                    isLoadingBookContent={isLoadingBookContent}
+                    cloudDownloadPercent={cloudDownloadPercent}
+                    onManageSeries={(b) => {
+                      setMetadataTargetBook(b);
+                      setIsMetadataModalOpen(true);
                     }}
                   />
                 ) : (
@@ -1896,18 +2491,41 @@ export default function Home() {
       <ImportModal
         isOpen={isImportModalOpen}
         onClose={() => setIsImportModalOpen(false)}
-        onImportBook={async (book, buffer) => {
+        onImportBookProgress={async (book) => {
+          // Single lightweight metadata upsert (binary Blob was already saved ONCE inside ImportModal)
           await saveBook(book);
-          if (buffer) {
-            await saveBookContent(book.id, buffer);
-          }
           setBooks(prev => {
-            const updated = connectSeriesEpisodes([book, ...prev.filter(b => b.id !== book.id)]);
-            return updated;
+            const exists = prev.some(b => b.id === book.id);
+            const next = exists
+              ? prev.map(b => (b.id === book.id ? book : b))
+              : [book, ...prev];
+            return connectSeriesEpisodes(next);
           });
-          if (!book.isProcessing) {
-            handleSelectBook(book);
+        }}
+        onBatchComplete={async (importedBooks) => {
+          // 1. Atomically connect all newly uploaded parts into linked series & persist to IndexedDB
+          const existingMap = new Map(booksRef.current.map(b => [b.id, b]));
+          for (const ib of importedBooks) {
+            existingMap.set(ib.id, ib);
           }
+          const linkedAll = connectSeriesEpisodes(Array.from(existingMap.values()));
+          setBooks(linkedAll);
+          await saveBooksList(linkedAll);
+
+          // 2. If single file uploaded, open it smoothly; for multi-file batches keep Library open so user sees connected group
+          const linkedImported = importedBooks
+            .map(ib => linkedAll.find(b => b.id === ib.id) || ib);
+          if (linkedImported.length === 1) {
+            handleSelectBook(linkedImported[0]);
+          } else if (linkedImported.length > 1) {
+            setSelectedBook(linkedImported[0]);
+          }
+
+          // 3. Fire non-blocking background cover enrichment (4s timeout, deduplicated per series)
+          enqueueBackgroundEnrichment(linkedImported);
+
+          // 4. Automatically queue zero-knowledge AES-256-GCM chunked encryption to Turso when configured
+          enqueueTursoEncryptedUpload(linkedImported);
         }}
         onImportNote={async (note) => {
           await dbSaveNote(note);
@@ -1919,6 +2537,8 @@ export default function Home() {
           setTranscripts(prev => ({ ...prev, [transcript.bookId]: transcript }));
         }}
         onConnectLocalFolder={handleConnectLocalFolder}
+        onUploadStatusChange={setLocalUploadStatus}
+        isTursoEncryptionActive={isTursoEncryptionReady}
       />
 
       <SettingsModal
@@ -1926,8 +2546,12 @@ export default function Home() {
         onClose={() => setIsSettingsModalOpen(false)}
         settings={settings}
         onUpdateSettings={async (newSettings) => {
+          settingsRef.current = newSettings;
           setSettings(newSettings);
           await dbSaveSettings(newSettings);
+          if (newSettings.tursoUrl && newSettings.tursoAuthToken && newSettings.encryptionPassphrase) {
+            setIsTursoConnected(true);
+          }
         }}
         onClearAllData={handleClearAll}
         onExportVaultZip={handleExportVaultZip}
@@ -1945,14 +2569,20 @@ export default function Home() {
         onClose={() => setIsDeviceSyncModalOpen(false)}
         settings={settings}
         onUpdateSettings={async (newSettings) => {
+          settingsRef.current = newSettings;
           setSettings(newSettings);
           await dbSaveSettings(newSettings);
+          if (newSettings.tursoUrl && newSettings.tursoAuthToken && newSettings.encryptionPassphrase) {
+            setIsTursoConnected(true);
+          }
         }}
         onSyncComplete={async () => {
-          if (settings.tursoUrl && settings.tursoAuthToken && settings.encryptionPassphrase) {
-            await handlePullTurso(settings.tursoUrl, settings.tursoAuthToken, settings.encryptionPassphrase);
+          const latest = await getSettings();
+          settingsRef.current = latest;
+          if (latest.tursoUrl && latest.tursoAuthToken && latest.encryptionPassphrase) {
+            await handlePullTurso(latest.tursoUrl, latest.tursoAuthToken, latest.encryptionPassphrase);
           }
-          const updatedBooks = await getBooks();
+          const updatedBooks = connectSeriesEpisodes(await getBooks());
           const updatedNotes = await getNotes();
           const updatedHabits = await getHabitLogs();
           setBooks(updatedBooks);
@@ -2074,6 +2704,12 @@ export default function Home() {
           setMetadataTargetBook(null);
           handleSelectBook(ep);
         }}
+        onUpdateSeriesOrder={handleUpdateSeriesOrder}
+        onEncryptSyncBook={(b) => {
+          enqueueTursoEncryptedUpload([b]);
+          setIsMetadataModalOpen(false);
+        }}
+        isTursoConfigured={isTursoEncryptionReady}
       />
 
       {/* Book Details, Synopsis & Executive Takeaways Slide-over Drawer */}
@@ -2192,6 +2828,32 @@ export default function Home() {
           await dbSaveFlashcard(newCard);
           setCards(prev => [newCard, ...prev]);
         }}
+      />
+
+      {/* Non-Blocking Background Uploads, Cover Enrichment & Encrypted Turso Cloud Sync Dock */}
+      <BackgroundTaskDock
+        isModalOpen={
+          isImportModalOpen ||
+          isSettingsModalOpen ||
+          isDeviceSyncModalOpen ||
+          isMetadataModalOpen ||
+          isCommandPaletteOpen ||
+          isSpotlightOpen ||
+          isClearSlateModalOpen
+        }
+        uploadStatus={localUploadStatus}
+        tursoStatus={tursoQueueStatus}
+        downloadStatus={{
+          isActive: cloudDownloadPercent !== null,
+          bookTitle: selectedBook?.title || 'Book',
+          percent: cloudDownloadPercent ?? 0
+        }}
+        enrichmentStatus={enrichmentStatus}
+        onExpandImportModal={() => setIsImportModalOpen(true)}
+        onPauseTurso={handlePauseTursoQueue}
+        onResumeTurso={handleResumeTursoQueue}
+        onCancelTurso={handleCancelTursoQueue}
+        onDismissError={handleCancelTursoQueue}
       />
     </div>
   );

@@ -4,7 +4,14 @@ import { Book, BookHighlight } from '@/types/book';
 import { HabitDayLog } from '@/types/habit';
 import { SyncCodePayload } from '@/types/sync';
 import { EncryptedPayload } from '@/lib/crypto/vaultCrypto';
-import { workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
+import {
+  workerEncryptData,
+  workerDecryptData,
+  workerEncryptChunk,
+  workerDecryptChunk
+} from '@/lib/workers/workerBridge';
+
+export const BOOK_CHUNK_SIZE = 512 * 1024; // 512KB per encrypted chunk for safe Turso HTTP payloads & low RAM
 
 let cachedClient: Client | null = null;
 let cachedConfig: { url: string; authToken: string } | null = null;
@@ -69,6 +76,19 @@ export async function initTursoSchema(client: Client): Promise<void> {
       salt TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS encrypted_book_chunks (
+      book_id TEXT NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      total_chunks INTEGER NOT NULL,
+      mime_type TEXT NOT NULL,
+      total_size INTEGER NOT NULL,
+      ciphertext BLOB NOT NULL,
+      iv BLOB NOT NULL,
+      salt BLOB NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (book_id, chunk_index)
     );
   `);
 }
@@ -191,6 +211,234 @@ export async function fetchBooksFromTurso(
     }
   }
   return decryptedBooks;
+}
+
+function toUint8Array(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  if (typeof value === 'string') {
+    const binary = atob(value);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+  throw new Error('Unsupported binary blob representation from Turso');
+}
+
+export interface EncryptedUploadOptions {
+  onProgress?: (percent: number, uploadedChunks: number, totalChunks: number) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Streams a book Blob in 512KB AES-256-GCM encrypted chunks (with AAD) to Turso.
+ * Idempotent & resumable: inspects already-uploaded chunk_index rows and resumes cleanly.
+ */
+export async function uploadEncryptedBookToTurso(
+  client: Client,
+  book: Book,
+  blob: Blob,
+  passphrase: string,
+  options: EncryptedUploadOptions = {}
+): Promise<{ totalChunks: number; skippedChunks: number; aborted: boolean }> {
+  await initTursoSchema(client);
+
+  const totalSize = blob.size;
+  const totalChunks = Math.max(1, Math.ceil(totalSize / BOOK_CHUNK_SIZE));
+  const mimeType = book.mimeType || blob.type || 'application/octet-stream';
+
+  // Inspect existing chunks for resume capability
+  const existingRes = await client.execute({
+    sql: 'SELECT chunk_index, total_chunks, total_size, salt FROM encrypted_book_chunks WHERE book_id = ?',
+    args: [book.id]
+  });
+
+  const uploadedIndices = new Set<number>();
+  let salt: Uint8Array | null = null;
+  let needsReset = false;
+
+  for (const row of existingRes.rows) {
+    const rowTotalChunks = Number(row.total_chunks);
+    const rowTotalSize = Number(row.total_size);
+    if (rowTotalChunks !== totalChunks || rowTotalSize !== totalSize) {
+      needsReset = true;
+      break;
+    }
+    uploadedIndices.add(Number(row.chunk_index));
+    if (!salt && row.salt) {
+      salt = toUint8Array(row.salt);
+    }
+  }
+
+  if (needsReset) {
+    await client.execute({
+      sql: 'DELETE FROM encrypted_book_chunks WHERE book_id = ?',
+      args: [book.id]
+    });
+    uploadedIndices.clear();
+    salt = null;
+  }
+
+  if (!salt) {
+    salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  }
+
+  let completed = uploadedIndices.size;
+  const skippedChunks = completed;
+  options.onProgress?.(Math.min(100, Math.round((completed / totalChunks) * 100)), completed, totalChunks);
+
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+    if (options.signal?.aborted) {
+      return { totalChunks, skippedChunks, aborted: true };
+    }
+    if (uploadedIndices.has(chunkIndex)) {
+      continue;
+    }
+
+    const start = chunkIndex * BOOK_CHUNK_SIZE;
+    const end = Math.min(totalSize, start + BOOK_CHUNK_SIZE);
+    const chunkBuffer = await blob.slice(start, end).arrayBuffer();
+    const aad = `${book.id}:${chunkIndex}:${totalChunks}`;
+
+    const encrypted = await workerEncryptChunk(chunkBuffer, passphrase, salt, aad);
+
+    if (options.signal?.aborted) {
+      return { totalChunks, skippedChunks, aborted: true };
+    }
+
+    await client.execute({
+      sql: `
+        INSERT INTO encrypted_book_chunks
+          (book_id, chunk_index, total_chunks, mime_type, total_size, ciphertext, iv, salt, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(book_id, chunk_index) DO UPDATE SET
+          total_chunks = excluded.total_chunks,
+          mime_type = excluded.mime_type,
+          total_size = excluded.total_size,
+          ciphertext = excluded.ciphertext,
+          iv = excluded.iv,
+          salt = excluded.salt,
+          updated_at = excluded.updated_at
+      `,
+      args: [
+        book.id,
+        chunkIndex,
+        totalChunks,
+        mimeType,
+        totalSize,
+        encrypted.ciphertext,
+        encrypted.iv,
+        encrypted.salt,
+        Date.now()
+      ]
+    });
+
+    completed++;
+    options.onProgress?.(Math.min(100, Math.round((completed / totalChunks) * 100)), completed, totalChunks);
+  }
+
+  // Also ensure encrypted book metadata row is synced & marked cloud-backed
+  const updatedBookMeta: Book = {
+    ...book,
+    mimeType,
+    cloudSyncStatus: 'synced',
+    cloudSyncProgress: 100,
+    cloudChunksCount: totalChunks
+  };
+  await syncBooksToTurso(client, [updatedBookMeta], passphrase);
+
+  return { totalChunks, skippedChunks, aborted: false };
+}
+
+/**
+ * Streams and decrypts an encrypted book's chunks from Turso on demand.
+ * Verifies AES-256-GCM AAD on every chunk before assembling the final Blob.
+ */
+export async function downloadEncryptedBookFromTurso(
+  client: Client,
+  bookId: string,
+  passphrase: string,
+  onProgress?: (percent: number, downloadedChunks: number, totalChunks: number) => void,
+  signal?: AbortSignal
+): Promise<Blob | null> {
+  await initTursoSchema(client);
+
+  const metaRes = await client.execute({
+    sql: 'SELECT COUNT(*) AS cnt, MAX(total_chunks) AS total, MAX(mime_type) AS mime FROM encrypted_book_chunks WHERE book_id = ?',
+    args: [bookId]
+  });
+
+  const row = metaRes.rows[0];
+  const count = Number(row?.cnt || 0);
+  const totalChunks = Number(row?.total || 0);
+  const mimeType = (row?.mime as string) || 'application/octet-stream';
+
+  if (count === 0 || totalChunks === 0 || count < totalChunks) {
+    return null;
+  }
+
+  const decryptedParts: ArrayBuffer[] = [];
+
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+    if (signal?.aborted) return null;
+
+    const chunkRes = await client.execute({
+      sql: 'SELECT ciphertext, iv, salt FROM encrypted_book_chunks WHERE book_id = ? AND chunk_index = ?',
+      args: [bookId, chunkIndex]
+    });
+
+    if (chunkRes.rows.length === 0) {
+      throw new Error(`Missing encrypted chunk ${chunkIndex}/${totalChunks} for book ${bookId}`);
+    }
+
+    const cRow = chunkRes.rows[0];
+    const ciphertext = toUint8Array(cRow.ciphertext);
+    const iv = toUint8Array(cRow.iv);
+    const salt = toUint8Array(cRow.salt);
+    const aad = `${bookId}:${chunkIndex}:${totalChunks}`;
+
+    const plainBuffer = await workerDecryptChunk(ciphertext, iv, salt, passphrase, aad);
+    decryptedParts.push(plainBuffer);
+
+    onProgress?.(Math.min(100, Math.round(((chunkIndex + 1) / totalChunks) * 100)), chunkIndex + 1, totalChunks);
+  }
+
+  return new Blob(decryptedParts, { type: mimeType });
+}
+
+/**
+ * Returns the set of book IDs that have complete encrypted binaries stored in Turso.
+ */
+export async function getSyncedBookIdsFromTurso(client: Client): Promise<Set<string>> {
+  try {
+    await initTursoSchema(client);
+    const res = await client.execute(
+      'SELECT book_id, COUNT(*) AS cnt, MAX(total_chunks) AS total FROM encrypted_book_chunks GROUP BY book_id'
+    );
+    const synced = new Set<string>();
+    for (const row of res.rows) {
+      if (Number(row.cnt) >= Number(row.total) && Number(row.total) > 0) {
+        synced.add(String(row.book_id));
+      }
+    }
+    return synced;
+  } catch {
+    return new Set<string>();
+  }
+}
+
+export async function deleteBookChunksFromTurso(client: Client, bookId: string): Promise<void> {
+  try {
+    await client.execute({
+      sql: 'DELETE FROM encrypted_book_chunks WHERE book_id = ?',
+      args: [bookId]
+    });
+  } catch (err) {
+    console.warn('Failed to delete encrypted book chunks from Turso:', err);
+  }
 }
 
 // Habits Sync

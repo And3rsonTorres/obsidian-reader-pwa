@@ -67,6 +67,13 @@ export interface Book {
   publisher?: string;
   publishYear?: number;
   isbn?: string;
+  // Raw file metadata
+  mimeType?: string;
+  originalFileName?: string;
+  // Encrypted Turso Binary Cloud Sync state
+  cloudSyncStatus?: 'local' | 'syncing' | 'synced' | 'error';
+  cloudSyncProgress?: number; // 0 to 100
+  cloudChunksCount?: number;
   // Upload and processing state
   uploadProgress?: number; // 0 to 100
   isProcessing?: boolean;

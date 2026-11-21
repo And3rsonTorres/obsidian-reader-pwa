@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { yieldToMain } from '@/lib/storage/idb';
 
 export interface EpubChapter {
   id: string;
@@ -22,10 +23,16 @@ export interface ParsedEpub {
   toc: EpubTocItem[];
 }
 
-export async function parseEpub(buffer: ArrayBuffer): Promise<ParsedEpub> {
-  const zip = await JSZip.loadAsync(buffer);
+export interface EpubMetadataPeek {
+  title: string;
+  author: string;
+  coverBlobUrl?: string;
+  chapterCount: number;
+}
 
-  // 1. Locate container.xml
+const MAX_INLINE_COVER_BASE64_LEN = 320_000;
+
+async function extractOpfContext(zip: JSZip) {
   const containerXmlFile = zip.file('META-INF/container.xml');
   if (!containerXmlFile) {
     throw new Error('Invalid EPUB: missing META-INF/container.xml');
@@ -49,11 +56,9 @@ export async function parseEpub(buffer: ArrayBuffer): Promise<ParsedEpub> {
   const opfText = await opfFile.async('text');
   const opfDoc = parser.parseFromString(opfText, 'application/xml');
 
-  // 2. Metadata
-  const title = opfDoc.querySelector('title')?.textContent || 'Untitled Book';
-  const author = opfDoc.querySelector('creator')?.textContent || 'Unknown Author';
+  const title = opfDoc.querySelector('title')?.textContent?.trim() || 'Untitled Book';
+  const author = opfDoc.querySelector('creator')?.textContent?.trim() || 'Unknown Author';
 
-  // 3. Manifest items
   const manifestItems: Record<string, { href: string; mediaType: string; properties?: string }> = {};
   const manifestNodes = opfDoc.querySelectorAll('manifest > item');
   let coverId: string | null = null;
@@ -72,57 +77,89 @@ export async function parseEpub(buffer: ArrayBuffer): Promise<ParsedEpub> {
     }
   });
 
-  // Check <meta name="cover" content="..."> in metadata
   const metaCoverNode = opfDoc.querySelector('metadata > meta[name="cover"]');
   const metaCoverId = metaCoverNode?.getAttribute('content');
   if (metaCoverId && manifestItems[metaCoverId]) {
     coverId = metaCoverId;
   }
 
-  // Extract cover image as persistent Base64 Data URL (never expires on reload)
   let coverBlobUrl: string | undefined;
-  if (coverId && manifestItems[coverId]) {
+  if (coverId && manifestItems[coverId] && manifestItems[coverId].mediaType.startsWith('image/')) {
     const coverFullPath = opfDir + manifestItems[coverId].href;
     const coverZipFile = zip.file(coverFullPath) || zip.file(manifestItems[coverId].href);
     if (coverZipFile) {
       const base64 = await coverZipFile.async('base64');
-      const mediaType = manifestItems[coverId].mediaType || 'image/jpeg';
-      coverBlobUrl = `data:${mediaType};base64,${base64}`;
+      if (base64.length <= MAX_INLINE_COVER_BASE64_LEN) {
+        const mediaType = manifestItems[coverId].mediaType || 'image/jpeg';
+        coverBlobUrl = `data:${mediaType};base64,${base64}`;
+      }
     }
   }
 
-  // Fallback: search zip files directly for any cover image
   if (!coverBlobUrl) {
     const matchingFiles = zip.file(/(?:cover|titlepage)\.(jpe?g|png|webp)$/i);
     if (matchingFiles && matchingFiles.length > 0) {
       const coverZipFile = matchingFiles[0];
       const base64 = await coverZipFile.async('base64');
-      const ext = coverZipFile.name.split('.').pop()?.toLowerCase();
-      const mediaType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
-      coverBlobUrl = `data:${mediaType};base64,${base64}`;
+      if (base64.length <= MAX_INLINE_COVER_BASE64_LEN) {
+        const ext = coverZipFile.name.split('.').pop()?.toLowerCase();
+        const mediaType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+        coverBlobUrl = `data:${mediaType};base64,${base64}`;
+      }
     }
   }
 
-  // 4. Spine items in reading order
+  return { parser, opfDoc, opfDir, title, author, manifestItems, coverBlobUrl };
+}
+
+/**
+ * Lightweight EPUB metadata & cover peek used during upload.
+ * Skips decompressing chapters & embedded illustrations so imports never freeze.
+ */
+export async function peekEpubMetadata(source: Blob | ArrayBuffer): Promise<EpubMetadataPeek> {
+  const zip = await JSZip.loadAsync(source);
+  const { opfDoc, title, author, coverBlobUrl } = await extractOpfContext(zip);
+  const spineCount = opfDoc.querySelectorAll('spine > itemref').length;
+  return {
+    title,
+    author,
+    coverBlobUrl,
+    chapterCount: spineCount
+  };
+}
+
+/**
+ * Full EPUB parser invoked only when opening the book to read.
+ * Yields to the main thread every 50ms (break-up-long-tasks) and uses single-pass image rewriting.
+ */
+export async function parseEpub(source: Blob | ArrayBuffer): Promise<ParsedEpub> {
+  const zip = await JSZip.loadAsync(source);
+  const { parser, opfDoc, opfDir, title, author, manifestItems, coverBlobUrl } = await extractOpfContext(zip);
+
   const spineItemRefs = opfDoc.querySelectorAll('spine > itemref');
   const chapters: EpubChapter[] = [];
 
-  // Cache images and assets into object URLs for inlining
-  const assetBlobMap: Record<string, string> = {};
-  for (const [id, item] of Object.entries(manifestItems)) {
+  // Cache images into object URLs with periodic yields to keep UI responsive
+  const assetBlobMap = new Map<string, string>();
+  let deadline = performance.now() + 50;
+
+  for (const [, item] of Object.entries(manifestItems)) {
     if (item.mediaType.startsWith('image/')) {
       const fullPath = opfDir + item.href;
       const file = zip.file(fullPath) || zip.file(item.href);
       if (file) {
         const blob = await file.async('blob');
         const url = URL.createObjectURL(blob);
-        assetBlobMap[item.href] = url;
-        // Also map relative path from chapter directory
+        assetBlobMap.set(item.href, url);
         const fileName = item.href.split('/').pop();
         if (fileName) {
-          assetBlobMap[fileName] = url;
+          assetBlobMap.set(fileName, url);
         }
       }
+    }
+    if (performance.now() >= deadline) {
+      await yieldToMain();
+      deadline = performance.now() + 50;
     }
   }
 
@@ -138,19 +175,28 @@ export async function parseEpub(buffer: ArrayBuffer): Promise<ParsedEpub> {
 
     let htmlText = await chapterFile.async('text');
 
-    // Rewrite image sources to blob URLs
-    for (const [assetHref, blobUrl] of Object.entries(assetBlobMap)) {
-      const regex = new RegExp(`src=["'][^"']*${assetHref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'g');
-      htmlText = htmlText.replace(regex, `src="${blobUrl}"`);
+    // Single-pass O(n) image src rewriter instead of O(chapters * images) regex loops
+    if (assetBlobMap.size > 0) {
+      htmlText = htmlText.replace(/src=["']([^"']+)["']/gi, (match, rawSrc: string) => {
+        const cleanSrc = rawSrc.split('#')[0].split('?')[0];
+        const decoded = (() => {
+          try { return decodeURIComponent(cleanSrc); } catch { return cleanSrc; }
+        })();
+        const direct = assetBlobMap.get(decoded) || assetBlobMap.get(decoded.replace(/^\.?\//, ''));
+        if (direct) return `src="${direct}"`;
+        const baseName = decoded.split('/').pop();
+        if (baseName && assetBlobMap.has(baseName)) {
+          return `src="${assetBlobMap.get(baseName)}"`;
+        }
+        return match;
+      });
     }
 
-    // Parse title from chapter HTML
     const chapterDoc = parser.parseFromString(htmlText, 'text/html');
-    const chapterTitle = 
-      chapterDoc.querySelector('h1, h2, h3, title')?.textContent?.trim() || 
+    const chapterTitle =
+      chapterDoc.querySelector('h1, h2, h3, title')?.textContent?.trim() ||
       `Chapter ${order + 1}`;
 
-    // Extract body content
     const bodyContent = chapterDoc.body?.innerHTML || htmlText;
 
     chapters.push({
@@ -160,9 +206,13 @@ export async function parseEpub(buffer: ArrayBuffer): Promise<ParsedEpub> {
       htmlContent: bodyContent,
       order: order++
     });
+
+    if (performance.now() >= deadline) {
+      await yieldToMain();
+      deadline = performance.now() + 50;
+    }
   }
 
-  // 5. Build TOC from chapters or NCX
   const toc: EpubTocItem[] = chapters.map((ch, idx) => ({
     title: ch.title,
     href: ch.href,
