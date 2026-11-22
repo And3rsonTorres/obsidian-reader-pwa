@@ -1,4 +1,5 @@
 import { Book, BookHighlight } from '@/types/book';
+import { callGeminiProxy } from '@/lib/ai/geminiClient';
 
 export interface BookSummaryResult {
   summary: string;
@@ -15,8 +16,8 @@ interface SummarizeOptions {
 
 /**
  * Multi-Engine Summarization Service:
- * 1. Chrome On-Device Built-in AI (`window.ai`)
- * 2. Cloud Google Gemini 1.5 Flash API (when API key is provided)
+ * 1. Cloud Google Gemini 2.5 Flash via server-secured /api/gemini proxy (or user API key)
+ * 2. Chrome On-Device Built-in AI (`window.ai`)
  * 3. Intelligent Heuristic Headway-style Offline Synthesizer
  */
 export async function generateBookSummary(
@@ -28,7 +29,54 @@ export async function generateBookSummary(
     .filter(Boolean)
     .slice(0, 5);
 
-  // 1. Try On-Device Built-in AI (Chrome / Edge Gemini Nano)
+  // 1. Try Cloud Google Gemini 2.5 Flash via /api/gemini proxy
+  try {
+    const prompt = `You are an expert reading coach and executive summarizer like Blinkist or Headway.
+Synthesize the following book into an engaging executive summary and 4 actionable key takeaways.
+
+Title: "${book.title}"
+Author: "${book.author}"
+Format: "${book.format}"
+Description: "${book.description || ''}"
+${options.chapterTitles && options.chapterTitles.length > 0 ? `TOC: ${options.chapterTitles.slice(0, 10).join(', ')}` : ''}
+${highlightSnippets.length > 0 ? `Top Highlights: ${highlightSnippets.join(' | ')}` : ''}
+
+Output strictly valid JSON:
+{
+  "summary": "2-3 sentence high-impact executive summary",
+  "keyTakeaways": [
+    "First core principle with brief actionable insight",
+    "Second core principle with brief actionable insight",
+    "Third core principle with brief actionable insight",
+    "Fourth core principle with brief actionable insight"
+  ]
+}`;
+
+    const geminiRes = await callGeminiProxy({
+      prompt,
+      temperature: 0.5,
+      maxOutputTokens: 1500,
+      responseMimeType: 'application/json',
+      userApiKey: options.apiKey,
+    });
+
+    if (geminiRes?.text) {
+      const cleaned = geminiRes.text.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const json = JSON.parse(cleaned);
+      if (json.summary && Array.isArray(json.keyTakeaways) && json.keyTakeaways.length > 0) {
+        return {
+          summary: String(json.summary),
+          keyTakeaways: json.keyTakeaways.map((t: unknown) => String(t)).slice(0, 6),
+          engineUsed: 'gemini',
+          readingTimeMinutes: estimateReadingTime(book)
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Gemini summarization skipped, trying fallback engine:', err);
+  }
+
+  // 2. Try On-Device Built-in AI (Chrome / Edge Gemini Nano)
   if (typeof window !== 'undefined' && (window as any).ai?.languageModel) {
     try {
       const capabilities = await (window as any).ai.languageModel.capabilities();
@@ -65,62 +113,6 @@ KEY_TAKEAWAYS:
       }
     } catch (err) {
       console.warn('On-device window.ai summarization skipped:', err);
-    }
-  }
-
-  // 2. Try Gemini 1.5 Flash API (Cloud)
-  if (options.apiKey && options.apiKey.trim().length > 10) {
-    try {
-      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${encodeURIComponent(options.apiKey.trim())}`;
-      const prompt = `You are an expert reading coach and executive summarizer like Blinkist or Headway.
-Synthesize the following book into an engaging executive summary and 4 actionable key takeaways.
-
-Title: "${book.title}"
-Author: "${book.author}"
-Format: "${book.format}"
-Description: "${book.description || ''}"
-${options.chapterTitles && options.chapterTitles.length > 0 ? `TOC: ${options.chapterTitles.slice(0, 10).join(', ')}` : ''}
-${highlightSnippets.length > 0 ? `Top Highlights: ${highlightSnippets.join(' | ')}` : ''}
-
-Output strictly valid JSON:
-{
-  "summary": "2-3 sentence high-impact executive summary",
-  "keyTakeaways": [
-    "First core principle with brief actionable insight",
-    "Second core principle with brief actionable insight",
-    "Third core principle with brief actionable insight",
-    "Fourth core principle with brief actionable insight"
-  ]
-}`;
-
-      const res = await fetch(geminiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json'
-          }
-        })
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text) {
-          const json = JSON.parse(text);
-          if (json.summary && Array.isArray(json.keyTakeaways) && json.keyTakeaways.length > 0) {
-            return {
-              summary: json.summary,
-              keyTakeaways: json.keyTakeaways,
-              engineUsed: 'gemini',
-              readingTimeMinutes: estimateReadingTime(book)
-            };
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('Gemini API summarization failed, falling back to heuristic:', err);
     }
   }
 

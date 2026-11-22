@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { WorkspaceSettings } from '@/types/workspace';
 import { MANAGED_TURSO_URL, MANAGED_TURSO_TOKEN, isManagedTursoUrl } from '@/lib/turso/tursoClient';
+import { checkServerGeminiAvailable } from '@/lib/ai/geminiClient';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -50,6 +51,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [tursoToken, setTursoToken] = useState(settings.tursoAuthToken || '');
   const [passphrase, setPassphrase] = useState(settings.encryptionPassphrase || '');
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey || '');
+  const [serverGeminiConfigured, setServerGeminiConfigured] = useState(false);
   const [showCustomTurso, setShowCustomTurso] = useState(false);
   const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error' | 'loading' | null; message: string }>({ type: null, message: '' });
 
@@ -58,6 +60,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTursoToken(settings.tursoAuthToken || '');
     setPassphrase(settings.encryptionPassphrase || '');
     setGeminiApiKey(settings.geminiApiKey || '');
+    if (isOpen) {
+      checkServerGeminiAvailable().then(setServerGeminiConfigured);
+    }
   }, [settings.tursoUrl, settings.tursoAuthToken, settings.encryptionPassphrase, settings.geminiApiKey, isOpen]);
 
   if (!isOpen) return null;
@@ -318,18 +323,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-amber-400" />
-                <span className="font-bold text-sm text-[var(--text-normal)]">AI Executive Summarizer</span>
+                <span className="font-bold text-sm text-[var(--text-normal)]">Gemini AI Engine</span>
               </div>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-800/40">
-                Google Gemini / Local AI
+              <span
+                className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                  serverGeminiConfigured || geminiApiKey
+                    ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/50'
+                    : 'bg-amber-950/60 text-amber-300 border-amber-800/40'
+                }`}
+              >
+                {serverGeminiConfigured && !geminiApiKey
+                  ? '☁️ Cloud Gemini Connected'
+                  : geminiApiKey
+                  ? 'Custom Key Active'
+                  : 'Local / Offline AI'}
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-              Obsidian Reader uses on-device Built-in AI (<code className="text-zinc-300 font-mono">window.ai</code>) and offline heuristic synthesis by default. Provide an optional free Google Gemini API key to unlock deep chapter-by-chapter summaries and conceptual breakdowns.
+              {serverGeminiConfigured
+                ? 'Server-secured Google Gemini 2.5 Flash is pre-configured for Ask this Book, Executive Summaries, and Solis AI Craft Coaching (your key stays encrypted on the server). You may optionally override it below.'
+                : 'Lunaris & Solis use on-device Built-in AI (window.ai) and offline synthesis by default. Provide an optional Google Gemini API key below to unlock Gemini 2.5 Flash.'}
             </p>
             <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-2">
               <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block">
-                Gemini API Key (Optional)
+                {serverGeminiConfigured ? 'Personal Gemini Key Override (Optional)' : 'Gemini API Key (Optional)'}
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -339,7 +356,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     setGeminiApiKey(e.target.value);
                     onUpdateSettings({ ...settings, geminiApiKey: e.target.value });
                   }}
-                  placeholder="AIzaSy..."
+                  placeholder={serverGeminiConfigured ? 'Using managed server key...' : 'AQ... or AIza...'}
                   className="flex-1 bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
                 />
                 {geminiApiKey && (

@@ -85,6 +85,14 @@ import {
   getTemporalContext,
   TemporalContext,
 } from '@/lib/modernWeb';
+import { callGeminiProxy } from '@/lib/ai/geminiClient';
+
+interface AiCraftFeedback {
+  verdict: string;
+  strength: string;
+  rewrites: Array<{ before: string; after: string; why: string }>;
+  model: string;
+}
 
 interface WritingStudioProps {
   books: Book[];
@@ -93,6 +101,7 @@ interface WritingStudioProps {
   writingEntries: WritingEntry[];
   writingProfile: WritingProfile;
   habitStats: HabitStats;
+  geminiApiKey?: string;
   onSaveWritingDraft: (params: {
     entry: WritingEntry;
     updatedProfile: WritingProfile;
@@ -139,6 +148,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   writingEntries,
   writingProfile,
   habitStats,
+  geminiApiKey,
   onSaveWritingDraft,
   onOpenVaultNote,
   onToggleStarEntry,
@@ -163,6 +173,11 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   const [editorMode, setEditorMode] = useState<'write' | 'lens'>('write');
   const [activeQuest, setActiveQuest] = useState<WritingQuest | null>(null);
   const [isWeeklyTrialMode, setIsWeeklyTrialMode] = useState(false);
+
+  // Gemini 2.5 Flash AI Craft Coach state
+  const [aiCoachLoading, setAiCoachLoading] = useState(false);
+  const [aiCoachError, setAiCoachError] = useState('');
+  const [aiCoachFeedback, setAiCoachFeedback] = useState<AiCraftFeedback | null>(null);
   const [weeklyTimerSec, setWeeklyTimerSec] = useState(600);
   const [weeklyTimerRunning, setWeeklyTimerRunning] = useState(false);
 
@@ -875,6 +890,90 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
     return items.slice(0, 6);
   }, [books, notes]);
 
+  // Gemini 2.5 Flash Editorial Craft Coach
+  const handleAskAiCoach = async () => {
+    const trimmed = draftText.trim();
+    const wc = trimmed ? trimmed.split(/\s+/).length : 0;
+    if (wc < 12) {
+      setAiCoachError('Write at least 12 words first so Gemini can coach your prose.');
+      return;
+    }
+    setAiCoachLoading(true);
+    setAiCoachError('');
+    try {
+      const prompt = `You are a sharp, encouraging literary editor inside Solis Writing Studio.
+Review this draft and focus especially on the writer's growth area: ${weakestPillarKey}.
+${activeQuest ? `Active Quest: "${activeQuest.title}" — ${activeQuest.prompt}` : ''}
+${draftTitle.trim() ? `Title: "${draftTitle.trim()}"` : ''}
+
+Draft:
+"""
+${trimmed.slice(0, 8000)}
+"""
+
+Return strictly valid JSON:
+{
+  "verdict": "1-2 concise sentences of honest, actionable editorial feedback",
+  "strength": "One specific thing working well in this draft",
+  "rewrites": [
+    {
+      "before": "exact short sentence or phrase copied verbatim from the draft",
+      "after": "tighter, more vivid rewrite preserving the author's voice",
+      "why": "brief 5-10 word craft reason"
+    }
+  ]
+}
+Include 2 high-impact rewrites.`;
+
+      const res = await callGeminiProxy({
+        prompt,
+        temperature: 0.6,
+        maxOutputTokens: 1500,
+        responseMimeType: 'application/json',
+        userApiKey: geminiApiKey,
+      });
+
+      if (!res?.text) {
+        setAiCoachError('Gemini Cloud is currently unavailable. Check your connection or API key in Settings.');
+        return;
+      }
+
+      const cleaned = res.text.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const parsed = JSON.parse(cleaned);
+      setAiCoachFeedback({
+        verdict: String(parsed.verdict || 'Strong momentum — tighten your verbs and vary sentence rhythm.'),
+        strength: String(parsed.strength || 'Clear personal voice.'),
+        rewrites: Array.isArray(parsed.rewrites)
+          ? parsed.rewrites
+              .filter((r: any) => r && r.before && r.after)
+              .slice(0, 3)
+              .map((r: any) => ({
+                before: String(r.before),
+                after: String(r.after),
+                why: String(r.why || 'Sharper rhythm & clarity'),
+              }))
+          : [],
+        model: res.model || 'gemini-2.5-flash',
+      });
+    } catch (err) {
+      console.warn('Solis AI Coach error:', err);
+      setAiCoachError('Could not parse Gemini coaching response. Try again.');
+    } finally {
+      setAiCoachLoading(false);
+    }
+  };
+
+  const handleApplyAiRewrite = (before: string, after: string) => {
+    if (!before || !draftText.includes(before)) {
+      showToast('Original sentence was already edited — copy rewrite manually if needed.');
+      return;
+    }
+    setDraftText((prev) => prev.replace(before, after));
+    lastKeystrokeRef.current = Date.now();
+    setSaveStatus('editing');
+    showToast('Applied Gemini rewrite to draft!');
+  };
+
   return (
     <div className="h-full overflow-y-auto bg-[var(--surface-pane)] text-[var(--text-normal)] atelier-container atelier-prose">
       <div className="max-w-6xl mx-auto p-5 sm:p-6 space-y-5">
@@ -1441,6 +1540,21 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
 
                     <button
                       type="button"
+                      onClick={handleAskAiCoach}
+                      disabled={aiCoachLoading || !draftText.trim()}
+                      className="px-3.5 py-2 rounded-xl bg-purple-950/60 hover:bg-purple-900/60 border border-purple-700/50 text-purple-200 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-45 transition-all"
+                      title="Get Gemini 2.5 Flash editorial feedback and 1-click sentence upgrades"
+                    >
+                      {aiCoachLoading ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Wand2 className="w-3.5 h-3.5 text-purple-300" aria-hidden="true" />
+                      )}
+                      <span>{aiCoachLoading ? 'Coaching...' : 'AI Coach'}</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={handleRateAndSave}
                       className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md transition-all"
                     >
@@ -1451,8 +1565,84 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
                 </div>
               </div>
 
-              {/* RIGHT PANE: LIVE 3-PILLAR SCORECARD, XP BREAKDOWN & READING PRESCRIPTION */}
+              {/* RIGHT PANE: GEMINI AI CRAFT COACH, LIVE 3-PILLAR SCORECARD & READING PRESCRIPTION */}
               <aside className="space-y-4">
+                {(aiCoachError || aiCoachFeedback) && (
+                  <div className="p-4 rounded-2xl bg-[var(--bg-secondary)] border border-purple-700/40 space-y-3 animate-in fade-in">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Wand2 className="w-4 h-4 text-purple-400" aria-hidden="true" />
+                        <span className="text-xs font-bold text-[var(--text-normal)]">
+                          Gemini Craft Coach
+                        </span>
+                        {aiCoachFeedback && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-700/40">
+                            {aiCoachFeedback.model}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAiCoachFeedback(null);
+                          setAiCoachError('');
+                        }}
+                        aria-label="Dismiss Gemini coaching feedback"
+                        className="p-1 rounded text-[var(--text-faint)] hover:text-[var(--text-normal)]"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    {aiCoachError && (
+                      <p className="text-xs text-rose-400">{aiCoachError}</p>
+                    )}
+
+                    {aiCoachFeedback && (
+                      <div className="space-y-3 text-xs">
+                        <p className="text-[var(--text-normal)] leading-relaxed">
+                          {aiCoachFeedback.verdict}
+                        </p>
+                        <div className="p-2.5 rounded-xl bg-emerald-950/30 border border-emerald-800/40 text-emerald-300">
+                          <span className="font-semibold">What’s working: </span>
+                          {aiCoachFeedback.strength}
+                        </div>
+
+                        {aiCoachFeedback.rewrites.length > 0 && (
+                          <div className="space-y-2">
+                            <div className="text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+                              Suggested Line Upgrades
+                            </div>
+                            {aiCoachFeedback.rewrites.map((rw, idx) => (
+                              <div
+                                key={idx}
+                                className="p-2.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-1.5"
+                              >
+                                <div className="text-[11px] text-rose-400 line-through opacity-80 font-serif">
+                                  {rw.before}
+                                </div>
+                                <div className="text-xs text-emerald-300 font-serif font-medium">
+                                  {rw.after}
+                                </div>
+                                <div className="flex items-center justify-between gap-2 pt-1">
+                                  <span className="text-[10px] text-[var(--text-faint)]">{rw.why}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApplyAiRewrite(rw.before, rw.after)}
+                                    className="px-2 py-0.5 rounded-md bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-semibold shrink-0 transition-colors"
+                                  >
+                                    Apply
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Score & Native <progress> Ring Card */}
                 <div className="p-4 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] space-y-4">
                   <div className="flex items-center justify-between gap-3">

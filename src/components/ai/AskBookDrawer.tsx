@@ -20,6 +20,7 @@ import {
 import { Book } from '@/types/book';
 import { AiChatMessage, AiQueryContext } from '@/types/ai';
 import { queryBookAssistant, QUICK_AI_PROMPTS } from '@/lib/ai/askBookService';
+import { checkServerGeminiAvailable } from '@/lib/ai/geminiClient';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 
 interface AskBookDrawerProps {
@@ -53,13 +54,17 @@ export const AskBookDrawer: React.FC<AskBookDrawerProps> = ({
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [tempApiKey, setTempApiKey] = useState(apiKey);
+  const [serverGeminiReady, setServerGeminiReady] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Sync temp API key
+  // Sync temp API key and check server-secured Gemini proxy availability
   useEffect(() => {
     setTempApiKey(apiKey);
-  }, [apiKey]);
+    if (isOpen) {
+      checkServerGeminiAvailable().then(setServerGeminiReady);
+    }
+  }, [apiKey, isOpen]);
 
   // Initial welcome message or reset when book changes
   useEffect(() => {
@@ -233,6 +238,11 @@ ${msg.content}
                   Ask this Book
                 </h2>
                 <BookFormatBadge format={book.format} />
+                {(serverGeminiReady || apiKey) && (
+                  <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-700/40">
+                    Gemini 2.5
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-[var(--text-muted)] truncate max-w-[240px]">
                 {book.title} • {book.author}
@@ -244,9 +254,9 @@ ${msg.content}
             <button
               onClick={() => setShowKeyInput(!showKeyInput)}
               className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-purple-300 hover:bg-[var(--bg-tertiary)] transition-colors"
-              title="Configure Gemini Cloud API Key"
+              title={serverGeminiReady ? 'Cloud Gemini Active (Click for optional personal key)' : 'Configure Gemini Cloud API Key'}
             >
-              <Key className="w-3.5 h-3.5" />
+              <Key className={`w-3.5 h-3.5 ${serverGeminiReady || apiKey ? 'text-emerald-400' : ''}`} />
             </button>
             <button
               onClick={() => setMessages([])}
@@ -270,7 +280,7 @@ ${msg.content}
             <div className="flex items-center justify-between text-[11px]">
               <span className="font-semibold text-purple-200 flex items-center gap-1">
                 <Key className="w-3.5 h-3.5 text-purple-400" />
-                Google Gemini API Key
+                {serverGeminiReady ? 'Gemini 2.5 Flash Active (Server-Secured)' : 'Google Gemini API Key'}
               </span>
               <a 
                 href="https://aistudio.google.com/app/apikey" 
@@ -286,7 +296,7 @@ ${msg.content}
                 type="password"
                 value={tempApiKey}
                 onChange={e => setTempApiKey(e.target.value)}
-                placeholder="AIzaSy..."
+                placeholder={serverGeminiReady ? 'Optional personal override...' : 'AQ... or AIza...'}
                 className="flex-1 bg-[var(--bg-primary)] border border-purple-700/50 focus:border-purple-400 rounded-lg px-2.5 py-1 text-xs text-white outline-none"
               />
               <button
@@ -297,7 +307,9 @@ ${msg.content}
               </button>
             </div>
             <p className="text-[10px] text-purple-300/80">
-              Saved securely in local storage. When omitted, on-device Chrome AI or offline heuristics are used.
+              {serverGeminiReady
+                ? 'Cloud Gemini 2.5 Flash is already enabled securely via server proxy. Leave blank to use it automatically.'
+                : 'Saved securely in local storage. When omitted, on-device Chrome AI or offline heuristics are used.'}
             </p>
           </div>
         )}

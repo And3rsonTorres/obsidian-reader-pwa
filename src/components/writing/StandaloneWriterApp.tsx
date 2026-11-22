@@ -827,6 +827,7 @@ export const StandaloneWriterApp: React.FC = () => {
             writingEntries={writingEntries}
             writingProfile={writingProfile}
             habitStats={habitStats}
+            geminiApiKey={settings.geminiApiKey}
             onSaveWritingDraft={handleSaveWritingDraft}
             onOpenVaultNote={(noteId) => handleOpenInLunaris(noteId)}
             onToggleStarEntry={handleToggleStarEntry}

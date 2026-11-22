@@ -1,4 +1,5 @@
 import { AiChatMessage, AiEngineType, AiQueryContext, AiResponseResult } from '@/types/ai';
+import { callGeminiProxy } from '@/lib/ai/geminiClient';
 
 interface AskBookOptions {
   apiKey?: string;
@@ -7,8 +8,8 @@ interface AskBookOptions {
 
 /**
  * Multi-Engine Book Assistant Query Dispatcher:
- * 1. Chromium On-Device Built-in AI (`window.ai.languageModel`)
- * 2. Google Gemini 1.5 Flash Cloud API
+ * 1. Cloud Google Gemini 2.5 Flash via server-secured /api/gemini proxy (or user API key)
+ * 2. Chromium On-Device Built-in AI (`window.ai.languageModel`)
  * 3. Intelligent Contextual Offline Synthesizer
  */
 export async function queryBookAssistant(
@@ -19,7 +20,47 @@ export async function queryBookAssistant(
   const cleanQuery = userQuery.trim();
   const contextSnippet = context.selectedText?.trim() || '';
 
-  // 1. Try Chromium On-Device Built-in AI (window.ai)
+  // 1. Try Cloud Google Gemini 2.5 Flash via /api/gemini proxy
+  try {
+    const systemInstruction = `You are an intellectual reading companion and knowledge coach inside Lunaris (an Obsidian-inspired reading vault).
+The user is reading "${context.bookTitle}" by ${context.bookAuthor}.
+Help the reader understand concepts, provide historical and philosophical context, challenge assumptions with counter-arguments, and format responses with clean GitHub Markdown, blockquotes, and bullet points.`;
+
+    const recentHistory = (options.history || [])
+      .filter((m) => m.id !== 'welcome')
+      .slice(-4)
+      .map((m) => `${m.role === 'user' ? 'Reader' : 'Companion'}: ${m.content.slice(0, 500)}`)
+      .join('\n');
+
+    const promptParts = [
+      `Book: "${context.bookTitle}" by ${context.bookAuthor}`,
+      context.chapterTitle ? `Current Chapter: ${context.chapterTitle}` : '',
+      contextSnippet ? `Selected Passage:\n> ${contextSnippet.replace(/\n/g, '\n> ')}` : '',
+      recentHistory ? `Recent Conversation:\n${recentHistory}` : '',
+      `Reader Question: ${cleanQuery}`
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const geminiRes = await callGeminiProxy({
+      prompt: promptParts,
+      systemInstruction,
+      temperature: 0.7,
+      maxOutputTokens: 1600,
+      userApiKey: options.apiKey,
+    });
+
+    if (geminiRes?.text) {
+      return {
+        text: geminiRes.text,
+        engineUsed: 'gemini'
+      };
+    }
+  } catch (err) {
+    console.warn('Gemini proxy query skipped, trying fallback engine:', err);
+  }
+
+  // 2. Try Chromium On-Device Built-in AI (window.ai)
   if (typeof window !== 'undefined' && (window as any).ai?.languageModel) {
     try {
       const capabilities = await (window as any).ai.languageModel.capabilities();
@@ -50,56 +91,6 @@ Provide a thoughtful, structured response in markdown:`;
       }
     } catch (err) {
       console.warn('On-device window.ai assistant skipped:', err);
-    }
-  }
-
-  // 2. Try Google Gemini 1.5 Flash Cloud API
-  const key = options.apiKey?.trim();
-  if (key && key.length > 10) {
-    try {
-      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${encodeURIComponent(key)}`;
-
-      const systemInstruction = `You are an intellectual reading companion and knowledge coach inside an Obsidian reading environment.
-The user is reading "${context.bookTitle}" by ${context.bookAuthor}.
-Help the reader understand concepts, provide historical and philosophical context, challenge assumptions with counter-arguments, and format responses with clean GitHub Markdown, blockquotes, and bullet points.`;
-
-      const promptParts = [
-        `Book: "${context.bookTitle}" by ${context.bookAuthor}`,
-        context.chapterTitle ? `Current Chapter: ${context.chapterTitle}` : '',
-        contextSnippet ? `Selected Passage:\n> ${contextSnippet.replace(/\n/g, '\n> ')}` : '',
-        `User Question: ${cleanQuery}`
-      ].filter(Boolean).join('\n\n');
-
-      const response = await fetch(geminiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemInstruction }]
-          },
-          contents: [{
-            role: 'user',
-            parts: [{ text: promptParts }]
-          }],
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 1000
-          }
-        })
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        const candidate = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (candidate && candidate.trim().length > 0) {
-          return {
-            text: candidate.trim(),
-            engineUsed: 'gemini'
-          };
-        }
-      }
-    } catch (err) {
-      console.warn('Gemini API query failed, falling back to heuristic:', err);
     }
   }
 
