@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import JSZip from 'jszip';
+import dynamic from 'next/dynamic';
 import { 
   BookOpen, 
   FileText, 
@@ -44,7 +44,7 @@ import { WritingEntry, WritingProfile } from '@/types/writing';
 import { SearchIndexItem } from '@/workers/cryptoSearchWorker';
 import { workerBuildSearchIndex } from '@/lib/workers/workerBridge';
 import { formatTime } from '@/lib/parsers/audioParser';
-import { ensureModernWebPolyfills, getLocalTodayIso } from '@/lib/modernWeb';
+import { ensureModernWebPolyfills, getLocalTodayIso, yieldToMain } from '@/lib/modernWeb';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 
 // Storage, Crypto & Turso Database
@@ -79,7 +79,7 @@ import {
 import { pickVaultDirectory, readMarkdownFilesFromDir, writeMarkdownFileToDir } from '@/lib/storage/fsa';
 import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT, getDemoEpubKafka } from '@/lib/demoData';
 import { buildGraphData } from '@/lib/graph/graphBuilder';
-import { parseEpub, ParsedEpub } from '@/lib/parsers/epubParser';
+import type { ParsedEpub } from '@/lib/parsers/epubParser';
 import { connectSeriesEpisodes } from '@/lib/metadata/seriesDetector';
 import { autoEnrichBook } from '@/lib/metadata/metadataService';
 import { 
@@ -92,51 +92,44 @@ import {
   generateDailyReadingMarkdownNote,
   defaultGoal 
 } from '@/lib/habits/habitTracker';
-import { 
-  getTursoClient, 
-  initTursoSchema, 
-  syncNotesToTurso, 
-  fetchNotesFromTurso, 
-  syncBooksToTurso, 
-  fetchBooksFromTurso, 
-  syncHabitsToTurso, 
-  fetchHabitsFromTurso,
-  syncWritingStateToTurso,
-  fetchWritingStateFromTurso
-} from '@/lib/turso/tursoClient';
 import { calculateNextReview, isCardDue, createFlashcardFromHighlight } from '@/lib/spacedRepetition/sm2';
 import { HEADWAY_INSPIRATIONS } from '@/lib/inspirations/headwayInspirations';
 
-// Components
+// Lightweight Core Chrome (always visible above-the-fold)
 import { RibbonBar } from '@/components/layout/RibbonBar';
 import { LeftSidebar } from '@/components/layout/LeftSidebar';
-import { RightSidebar } from '@/components/layout/RightSidebar';
 import { StatusBar } from '@/components/layout/StatusBar';
-import { CommandPalette } from '@/components/layout/CommandPalette';
-import { GuidedTour } from '@/components/layout/GuidedTour';
-
-// Common Reusable Components
 import { BookCoverImage } from '@/components/common/BookCoverImage';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 
-// Readers, Editors, Writing Studio, Habit Meter, Flashcards & Inspirations
-import { ActiveReader } from '@/components/readers/ActiveReader';
-import { MarkdownEditor } from '@/components/notes/MarkdownEditor';
-import { KnowledgeGraphView } from '@/components/notes/KnowledgeGraphView';
-import { WritingStudio } from '@/components/writing/WritingStudio';
-import { HabitMeter } from '@/components/habits/HabitMeter';
-import { StreakInfographicCard } from '@/components/habits/StreakInfographicCard';
-import { FlashcardDeck } from '@/components/spacedRepetition/FlashcardDeck';
-import { DailyInspirations } from '@/components/inspirations/DailyInspirations';
+// Code-Split Heavy Views & On-Demand Modals (modern-web-guidance: dynamic imports for faster LCP/TTI)
+const ViewLoader = () => (
+  <div className="h-full w-full flex items-center justify-center text-xs text-[var(--text-muted)] font-mono">
+    <div className="flex items-center gap-2">
+      <div className="w-4 h-4 rounded-full border-2 border-[var(--accent)] border-t-transparent animate-spin" />
+      <span>Loading workspace module...</span>
+    </div>
+  </div>
+);
 
-// Modals
-import { ImportModal } from '@/components/modals/ImportModal';
-import { SettingsModal } from '@/components/modals/SettingsModal';
-import { SpotlightSearchModal } from '@/components/modals/SpotlightSearchModal';
-import { DeviceSyncModal } from '@/components/modals/DeviceSyncModal';
-import { MetadataEnrichModal } from '@/components/modals/MetadataEnrichModal';
-import { BookDetailsDrawer } from '@/components/modals/BookDetailsDrawer';
-import { AskBookDrawer } from '@/components/ai/AskBookDrawer';
+const RightSidebar = dynamic(() => import('@/components/layout/RightSidebar').then(m => m.RightSidebar), { ssr: false });
+const CommandPalette = dynamic(() => import('@/components/layout/CommandPalette').then(m => m.CommandPalette), { ssr: false });
+const GuidedTour = dynamic(() => import('@/components/layout/GuidedTour').then(m => m.GuidedTour), { ssr: false });
+const ActiveReader = dynamic(() => import('@/components/readers/ActiveReader').then(m => m.ActiveReader), { ssr: false, loading: ViewLoader });
+const MarkdownEditor = dynamic(() => import('@/components/notes/MarkdownEditor').then(m => m.MarkdownEditor), { ssr: false, loading: ViewLoader });
+const KnowledgeGraphView = dynamic(() => import('@/components/notes/KnowledgeGraphView').then(m => m.KnowledgeGraphView), { ssr: false, loading: ViewLoader });
+const WritingStudio = dynamic(() => import('@/components/writing/WritingStudio').then(m => m.WritingStudio), { ssr: false, loading: ViewLoader });
+const HabitMeter = dynamic(() => import('@/components/habits/HabitMeter').then(m => m.HabitMeter), { ssr: false, loading: ViewLoader });
+const StreakInfographicCard = dynamic(() => import('@/components/habits/StreakInfographicCard').then(m => m.StreakInfographicCard), { ssr: false });
+const FlashcardDeck = dynamic(() => import('@/components/spacedRepetition/FlashcardDeck').then(m => m.FlashcardDeck), { ssr: false, loading: ViewLoader });
+const DailyInspirations = dynamic(() => import('@/components/inspirations/DailyInspirations').then(m => m.DailyInspirations), { ssr: false, loading: ViewLoader });
+const ImportModal = dynamic(() => import('@/components/modals/ImportModal').then(m => m.ImportModal), { ssr: false });
+const SettingsModal = dynamic(() => import('@/components/modals/SettingsModal').then(m => m.SettingsModal), { ssr: false });
+const SpotlightSearchModal = dynamic(() => import('@/components/modals/SpotlightSearchModal').then(m => m.SpotlightSearchModal), { ssr: false });
+const DeviceSyncModal = dynamic(() => import('@/components/modals/DeviceSyncModal').then(m => m.DeviceSyncModal), { ssr: false });
+const MetadataEnrichModal = dynamic(() => import('@/components/modals/MetadataEnrichModal').then(m => m.MetadataEnrichModal), { ssr: false });
+const BookDetailsDrawer = dynamic(() => import('@/components/modals/BookDetailsDrawer').then(m => m.BookDetailsDrawer), { ssr: false });
+const AskBookDrawer = dynamic(() => import('@/components/ai/AskBookDrawer').then(m => m.AskBookDrawer), { ssr: false });
 
 export default function Home() {
   // Core Data
@@ -226,6 +219,7 @@ export default function Home() {
 
         if (selectedBook.format === 'epub') {
           if (buffer) {
+            const { parseEpub } = await import('@/lib/parsers/epubParser');
             const parsed = await parseEpub(buffer);
             if (isMounted) setParsedEpub(parsed);
           } else if (selectedBook.id === 'demo-epub-1') {
@@ -410,68 +404,91 @@ export default function Home() {
     }
   }, [activeView]);
 
-  // Background Web Worker Search Index Builder
+  // Background Web Worker Search Index Builder (breaks up long tasks with scheduler.yield() / yieldToMain)
   useEffect(() => {
     if (!isLoaded) return;
-    const indexItems: SearchIndexItem[] = [];
+    let cancelled = false;
 
-    // 1. Index books
-    for (const b of books) {
-      indexItems.push({
-        id: b.id,
-        category: 'Books',
-        title: b.title,
-        content: `${b.title} by ${b.author}. Format: ${b.format.toUpperCase()}. ${b.chapters?.map(c => c.title).join(' ') || ''}`
-      });
-    }
+    async function buildIndex() {
+      const indexItems: SearchIndexItem[] = [];
+      let deadline = performance.now() + 50;
 
-    // 2. Index vault notes
-    for (const n of notes) {
-      indexItems.push({
-        id: n.id,
-        category: 'Notes',
-        title: n.title,
-        content: n.content
-      });
-    }
+      const maybeYield = async () => {
+        if (performance.now() >= deadline) {
+          await yieldToMain();
+          deadline = performance.now() + 50;
+        }
+      };
 
-    // 3. Index book highlights
-    for (const h of highlights) {
-      const book = books.find(b => b.id === h.bookId);
-      indexItems.push({
-        id: h.id,
-        category: 'Highlights',
-        title: `Highlight: "${h.text.substring(0, 35)}..."`,
-        content: `${h.text} ${h.note || ''}`,
-        sourceRef: h.bookId
-      });
-    }
-
-    // 4. Index audiobook transcript cues
-    for (const [bookId, t] of Object.entries(transcripts)) {
-      const book = books.find(b => b.id === bookId);
-      for (const cue of t.cues) {
+      for (const b of books) {
+        if (cancelled) return;
         indexItems.push({
-          id: cue.id,
-          category: 'Transcripts',
-          title: `${book?.title || 'Audiobook'} (${formatTime(cue.startTime)})`,
-          content: cue.text,
-          sourceRef: `${bookId}#t=${cue.startTime}`
+          id: b.id,
+          category: 'Books',
+          title: b.title,
+          content: `${b.title} by ${b.author}. Format: ${b.format.toUpperCase()}. ${b.chapters?.map(c => c.title).join(' ') || ''}`
         });
+        await maybeYield();
+      }
+
+      for (const n of notes) {
+        if (cancelled) return;
+        indexItems.push({
+          id: n.id,
+          category: 'Notes',
+          title: n.title,
+          content: n.content
+        });
+        await maybeYield();
+      }
+
+      for (const h of highlights) {
+        if (cancelled) return;
+        indexItems.push({
+          id: h.id,
+          category: 'Highlights',
+          title: `Highlight: "${h.text.substring(0, 35)}..."`,
+          content: `${h.text} ${h.note || ''}`,
+          sourceRef: h.bookId
+        });
+        await maybeYield();
+      }
+
+      for (const [bookId, t] of Object.entries(transcripts)) {
+        const book = books.find(b => b.id === bookId);
+        for (const cue of t.cues) {
+          if (cancelled) return;
+          indexItems.push({
+            id: cue.id,
+            category: 'Transcripts',
+            title: `${book?.title || 'Audiobook'} (${formatTime(cue.startTime)})`,
+            content: cue.text,
+            sourceRef: `${bookId}#t=${cue.startTime}`
+          });
+          await maybeYield();
+        }
+      }
+
+      for (const card of cards) {
+        if (cancelled) return;
+        indexItems.push({
+          id: card.id,
+          category: 'Flashcards',
+          title: card.front,
+          content: `${card.front} ${card.back} ${card.sourceQuote || ''}`
+        });
+        await maybeYield();
+      }
+
+      if (!cancelled) {
+        workerBuildSearchIndex(indexItems);
       }
     }
 
-    // 5. Index flashcards
-    for (const card of cards) {
-      indexItems.push({
-        id: card.id,
-        category: 'Flashcards',
-        title: card.front,
-        content: `${card.front} ${card.back} ${card.sourceQuote || ''}`
-      });
-    }
-
-    workerBuildSearchIndex(indexItems);
+    buildIndex();
+    return () => {
+      cancelled = true;
+    };
   }, [books, notes, highlights, transcripts, cards, isLoaded]);
 
   // Load Demo Data
@@ -588,6 +605,7 @@ export default function Home() {
   const handleReuploadEpub = async (file: File, buffer: ArrayBuffer) => {
     if (!selectedBook) return;
     await saveBookContent(selectedBook.id, buffer);
+    const { parseEpub } = await import('@/lib/parsers/epubParser');
     const parsed = await parseEpub(buffer);
     setParsedEpub(parsed);
   };
@@ -844,8 +862,9 @@ export default function Home() {
     setHabitLogs(logs);
   }, [selectedBook]);
 
-  // Export Vault to ZIP
+  // Export Vault to ZIP (lazy-loads JSZip on demand)
   const handleExportVaultZip = useCallback(async () => {
+    const { default: JSZip } = await import('jszip');
     const zip = new JSZip();
     for (const note of notes) {
       zip.file(note.path || `${note.title}.md`, note.content);
@@ -879,9 +898,17 @@ export default function Home() {
     setActiveView('note-editor');
   }, [habitStats, habitGoal, handleSaveNote]);
 
-  // Turso Encrypted Push Sync
+  // Turso Encrypted Push Sync (lazy-loads @libsql/client/web on demand)
   const handleSyncTurso = useCallback(async (url: string, token: string, passphrase: string) => {
     try {
+      const {
+        getTursoClient,
+        initTursoSchema,
+        syncNotesToTurso,
+        syncBooksToTurso,
+        syncHabitsToTurso,
+        syncWritingStateToTurso
+      } = await import('@/lib/turso/tursoClient');
       const client = getTursoClient(url, token);
       await initTursoSchema(client);
       const noteCount = await syncNotesToTurso(client, notes, passphrase);
@@ -900,9 +927,17 @@ export default function Home() {
     }
   }, [notes, books, habitLogs, writingEntries, writingProfile]);
 
-  // Turso Encrypted Pull Sync
+  // Turso Encrypted Pull Sync (lazy-loads @libsql/client/web on demand)
   const handlePullTurso = useCallback(async (url: string, token: string, passphrase: string) => {
     try {
+      const {
+        getTursoClient,
+        initTursoSchema,
+        fetchNotesFromTurso,
+        fetchBooksFromTurso,
+        fetchHabitsFromTurso,
+        fetchWritingStateFromTurso
+      } = await import('@/lib/turso/tursoClient');
       const client = getTursoClient(url, token);
       await initTursoSchema(client);
       const pulledNotes = await fetchNotesFromTurso(client, passphrase);
@@ -1584,6 +1619,8 @@ export default function Home() {
                             key={book.id}
                             onClick={() => !book.isProcessing && handleSelectBook(book)}
                             className={`p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] transition-all flex flex-col justify-between group relative ${
+                              index >= 8 ? 'mwg-deferred-book-card' : ''
+                            } ${
                               book.isProcessing 
                                 ? 'cursor-not-allowed opacity-80 border-purple-500/50' 
                                 : 'hover:border-[var(--accent)] hover:shadow-xl cursor-pointer'
@@ -2075,145 +2112,159 @@ export default function Home() {
         />
       )}
 
-      {/* MODALS */}
-      <CommandPalette
-        isOpen={isCommandPaletteOpen}
-        onClose={() => setIsCommandPaletteOpen(false)}
-        books={books}
-        notes={notes}
-        setActiveView={setActiveView}
-        onSelectBook={handleSelectBook}
-        onSelectNote={handleSelectNote}
-        onOpenImportModal={() => setIsImportModalOpen(true)}
-        onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
-        onStartTour={() => setIsTourOpen(true)}
-        onLoadDemoData={handleLoadDemoData}
-        onConnectLocalFolder={handleConnectLocalFolder}
-        onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
-        onToggleImmersiveReading={() => toggleImmersiveReading()}
-        onClearSlate={() => setIsClearSlateModalOpen(true)}
-        onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
-      />
+      {/* MODALS (Conditionally mounted so dynamic chunks never download on initial load) */}
+      {isCommandPaletteOpen && (
+        <CommandPalette
+          isOpen={isCommandPaletteOpen}
+          onClose={() => setIsCommandPaletteOpen(false)}
+          books={books}
+          notes={notes}
+          setActiveView={setActiveView}
+          onSelectBook={handleSelectBook}
+          onSelectNote={handleSelectNote}
+          onOpenImportModal={() => setIsImportModalOpen(true)}
+          onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
+          onStartTour={() => setIsTourOpen(true)}
+          onLoadDemoData={handleLoadDemoData}
+          onConnectLocalFolder={handleConnectLocalFolder}
+          onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
+          onToggleImmersiveReading={() => toggleImmersiveReading()}
+          onClearSlate={() => setIsClearSlateModalOpen(true)}
+          onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
+        />
+      )}
 
-      <ImportModal
-        isOpen={isImportModalOpen}
-        onClose={() => setIsImportModalOpen(false)}
-        onImportBook={async (book, buffer) => {
-          await saveBook(book);
-          if (buffer) {
-            await saveBookContent(book.id, buffer);
-          }
-          setBooks(prev => {
-            const updated = connectSeriesEpisodes([book, ...prev.filter(b => b.id !== book.id)]);
-            return updated;
-          });
-          if (!book.isProcessing) {
-            handleSelectBook(book);
-          }
-        }}
-        onImportNote={async (note) => {
-          await dbSaveNote(note);
-          setNotes(prev => [note, ...prev]);
-          setSelectedNote(note);
-        }}
-        onImportTranscript={async (transcript) => {
-          await dbSaveTranscript(transcript);
-          setTranscripts(prev => ({ ...prev, [transcript.bookId]: transcript }));
-        }}
-        onConnectLocalFolder={handleConnectLocalFolder}
-      />
+      {isImportModalOpen && (
+        <ImportModal
+          isOpen={isImportModalOpen}
+          onClose={() => setIsImportModalOpen(false)}
+          onImportBook={async (book, buffer) => {
+            await saveBook(book);
+            if (buffer) {
+              await saveBookContent(book.id, buffer);
+            }
+            setBooks(prev => {
+              const updated = connectSeriesEpisodes([book, ...prev.filter(b => b.id !== book.id)]);
+              return updated;
+            });
+            if (!book.isProcessing) {
+              handleSelectBook(book);
+            }
+          }}
+          onImportNote={async (note) => {
+            await dbSaveNote(note);
+            setNotes(prev => [note, ...prev]);
+            setSelectedNote(note);
+          }}
+          onImportTranscript={async (transcript) => {
+            await dbSaveTranscript(transcript);
+            setTranscripts(prev => ({ ...prev, [transcript.bookId]: transcript }));
+          }}
+          onConnectLocalFolder={handleConnectLocalFolder}
+        />
+      )}
 
-      <SettingsModal
-        isOpen={isSettingsModalOpen}
-        onClose={() => setIsSettingsModalOpen(false)}
-        settings={settings}
-        onUpdateSettings={async (newSettings) => {
-          setSettings(newSettings);
-          await dbSaveSettings(newSettings);
-        }}
-        onClearAllData={handleClearAll}
-        onExportVaultZip={handleExportVaultZip}
-        onSyncTurso={handleSyncTurso}
-        onPullTurso={handlePullTurso}
-        onOpenDeviceSync={() => {
-          setIsSettingsModalOpen(false);
-          setIsDeviceSyncModalOpen(true);
-        }}
-      />
+      {isSettingsModalOpen && (
+        <SettingsModal
+          isOpen={isSettingsModalOpen}
+          onClose={() => setIsSettingsModalOpen(false)}
+          settings={settings}
+          onUpdateSettings={async (newSettings) => {
+            setSettings(newSettings);
+            await dbSaveSettings(newSettings);
+          }}
+          onClearAllData={handleClearAll}
+          onExportVaultZip={handleExportVaultZip}
+          onSyncTurso={handleSyncTurso}
+          onPullTurso={handlePullTurso}
+          onOpenDeviceSync={() => {
+            setIsSettingsModalOpen(false);
+            setIsDeviceSyncModalOpen(true);
+          }}
+        />
+      )}
 
       {/* Cross-Device Vault Sync Modal (Pair with Code) */}
-      <DeviceSyncModal
-        isOpen={isDeviceSyncModalOpen}
-        onClose={() => setIsDeviceSyncModalOpen(false)}
-        settings={settings}
-        onUpdateSettings={async (newSettings) => {
-          setSettings(newSettings);
-          await dbSaveSettings(newSettings);
-        }}
-        onSyncComplete={async () => {
-          if (settings.tursoUrl && settings.tursoAuthToken && settings.encryptionPassphrase) {
-            await handlePullTurso(settings.tursoUrl, settings.tursoAuthToken, settings.encryptionPassphrase);
-          }
-          const updatedBooks = await getBooks();
-          const updatedNotes = await getNotes();
-          const updatedHabits = await getHabitLogs();
-          setBooks(updatedBooks);
-          setNotes(updatedNotes);
-          setHabitLogs(updatedHabits);
-          if (updatedBooks.length > 0) {
-            setSelectedBook(updatedBooks[0]);
-          }
-        }}
-        booksCount={books.length}
-        notesCount={notes.length}
-        initialCode={syncInitialCode}
-      />
+      {isDeviceSyncModalOpen && (
+        <DeviceSyncModal
+          isOpen={isDeviceSyncModalOpen}
+          onClose={() => setIsDeviceSyncModalOpen(false)}
+          settings={settings}
+          onUpdateSettings={async (newSettings) => {
+            setSettings(newSettings);
+            await dbSaveSettings(newSettings);
+          }}
+          onSyncComplete={async () => {
+            if (settings.tursoUrl && settings.tursoAuthToken && settings.encryptionPassphrase) {
+              await handlePullTurso(settings.tursoUrl, settings.tursoAuthToken, settings.encryptionPassphrase);
+            }
+            const updatedBooks = await getBooks();
+            const updatedNotes = await getNotes();
+            const updatedHabits = await getHabitLogs();
+            setBooks(updatedBooks);
+            setNotes(updatedNotes);
+            setHabitLogs(updatedHabits);
+            if (updatedBooks.length > 0) {
+              setSelectedBook(updatedBooks[0]);
+            }
+          }}
+          booksCount={books.length}
+          notesCount={notes.length}
+          initialCode={syncInitialCode}
+        />
+      )}
 
-      <GuidedTour
-        isOpen={isTourOpen}
-        onClose={() => setIsTourOpen(false)}
-        onLoadDemoData={handleLoadDemoData}
-        onOpenImportModal={() => setIsImportModalOpen(true)}
-      />
+      {isTourOpen && (
+        <GuidedTour
+          isOpen={isTourOpen}
+          onClose={() => setIsTourOpen(false)}
+          onLoadDemoData={handleLoadDemoData}
+          onOpenImportModal={() => setIsImportModalOpen(true)}
+        />
+      )}
 
       {/* Streak Infographic Card Modal */}
-      <StreakInfographicCard
-        stats={habitStats}
-        goal={habitGoal}
-        isOpen={isStreakModalOpen}
-        onClose={() => setIsStreakModalOpen(false)}
-      />
+      {isStreakModalOpen && (
+        <StreakInfographicCard
+          stats={habitStats}
+          goal={habitGoal}
+          isOpen={isStreakModalOpen}
+          onClose={() => setIsStreakModalOpen(false)}
+        />
+      )}
 
       {/* Global Spotlight Full-Text Search Modal */}
-      <SpotlightSearchModal
-        isOpen={isSpotlightOpen}
-        onClose={() => setIsSpotlightOpen(false)}
-        onNavigateToBook={(bookId) => {
-          const book = books.find(b => b.id === bookId);
-          if (book) handleSelectBook(book);
-        }}
-        onNavigateToNote={(noteId) => {
-          const note = notes.find(n => n.id === noteId);
-          if (note) handleSelectNote(note);
-        }}
-        onNavigateToAudioCue={(bookId, timestamp) => {
-          const book = books.find(b => b.id === bookId);
-          if (book) {
-            handleSelectBook(book);
-            setAudioPlayback(prev => ({
-              ...prev,
-              book,
-              currentTime: timestamp,
-              isPlaying: true
-            }));
-            setActiveView('audio-transcripts');
-          }
-        }}
-        onNavigateToFlashcards={() => {
-          setPrimaryHub('growth');
-          setActiveView('flashcards');
-        }}
-      />
+      {isSpotlightOpen && (
+        <SpotlightSearchModal
+          isOpen={isSpotlightOpen}
+          onClose={() => setIsSpotlightOpen(false)}
+          onNavigateToBook={(bookId) => {
+            const book = books.find(b => b.id === bookId);
+            if (book) handleSelectBook(book);
+          }}
+          onNavigateToNote={(noteId) => {
+            const note = notes.find(n => n.id === noteId);
+            if (note) handleSelectNote(note);
+          }}
+          onNavigateToAudioCue={(bookId, timestamp) => {
+            const book = books.find(b => b.id === bookId);
+            if (book) {
+              handleSelectBook(book);
+              setAudioPlayback(prev => ({
+                ...prev,
+                book,
+                currentTime: timestamp,
+                isPlaying: true
+              }));
+              setActiveView('audio-transcripts');
+            }
+          }}
+          onNavigateToFlashcards={() => {
+            setPrimaryHub('growth');
+            setActiveView('flashcards');
+          }}
+        />
+      )}
 
       {/* Clear Slate Confirmation Modal (Native <dialog> per modern-web-guidance) */}
       <dialog
@@ -2271,92 +2322,116 @@ export default function Home() {
       </dialog>
 
       {/* Metadata & Cover Thumbnail Enrichment Modal */}
-      <MetadataEnrichModal
-        isOpen={isMetadataModalOpen}
-        onClose={() => {
-          setIsMetadataModalOpen(false);
-          setMetadataTargetBook(null);
-        }}
-        book={metadataTargetBook}
-        allBooks={books}
-        onSaveBook={handleSaveBookMetadata}
-        onSelectBook={(ep: Book) => {
-          setIsMetadataModalOpen(false);
-          setMetadataTargetBook(null);
-          handleSelectBook(ep);
-        }}
-      />
+      {isMetadataModalOpen && (
+        <MetadataEnrichModal
+          isOpen={isMetadataModalOpen}
+          onClose={() => {
+            setIsMetadataModalOpen(false);
+            setMetadataTargetBook(null);
+          }}
+          book={metadataTargetBook}
+          allBooks={books}
+          onSaveBook={handleSaveBookMetadata}
+          onSelectBook={(ep: Book) => {
+            setIsMetadataModalOpen(false);
+            setMetadataTargetBook(null);
+            handleSelectBook(ep);
+          }}
+        />
+      )}
 
       {/* Book Details, Synopsis & Executive Takeaways Slide-over Drawer */}
-      <BookDetailsDrawer
-        isOpen={isDetailsDrawerOpen}
-        onClose={() => {
-          setIsDetailsDrawerOpen(false);
-          setDrawerBook(null);
-        }}
-        book={drawerBook}
-        highlights={highlights}
-        geminiApiKey={settings.geminiApiKey}
-        onSaveBook={async (updated) => {
-          await saveBook(updated);
-          setBooks(prev => prev.map(b => b.id === updated.id ? updated : b));
-          if (selectedBook?.id === updated.id) {
-            setSelectedBook(updated);
-          }
-        }}
-        onExportNote={async (note) => {
-          await dbSaveNote(note);
-          setNotes(prev => [note, ...prev.filter(n => n.id !== note.id)]);
-          setSelectedNote(note);
-        }}
-        onAddFlashcards={async (newCards) => {
-          for (const card of newCards) {
-            await dbSaveFlashcard(card);
-          }
-          setCards(prev => [...newCards, ...prev]);
-        }}
-        onOpenReader={(b) => {
-          handleSelectBook(b);
-          setActiveView(b.format === 'markdown' ? 'note-editor' : 'reader');
-        }}
-      />
+      {isDetailsDrawerOpen && (
+        <BookDetailsDrawer
+          isOpen={isDetailsDrawerOpen}
+          onClose={() => {
+            setIsDetailsDrawerOpen(false);
+            setDrawerBook(null);
+          }}
+          book={drawerBook}
+          highlights={highlights}
+          geminiApiKey={settings.geminiApiKey}
+          onSaveBook={async (updated) => {
+            await saveBook(updated);
+            setBooks(prev => prev.map(b => b.id === updated.id ? updated : b));
+            if (selectedBook?.id === updated.id) {
+              setSelectedBook(updated);
+            }
+          }}
+          onExportNote={async (note) => {
+            await dbSaveNote(note);
+            setNotes(prev => [note, ...prev.filter(n => n.id !== note.id)]);
+            setSelectedNote(note);
+          }}
+          onAddFlashcards={async (newCards) => {
+            for (const card of newCards) {
+              await dbSaveFlashcard(card);
+            }
+            setCards(prev => [...newCards, ...prev]);
+          }}
+          onOpenReader={(b) => {
+            handleSelectBook(b);
+            setActiveView(b.format === 'markdown' ? 'note-editor' : 'reader');
+          }}
+        />
+      )}
 
       {/* Ask this Book - Interactive AI Assistant & Knowledge Drawer */}
-      <AskBookDrawer
-        isOpen={isAskBookOpen}
-        onClose={() => {
-          setIsAskBookOpen(false);
-          setAskBookSelectedText('');
-        }}
-        book={selectedBook || drawerBook || (books.length > 0 ? books[0] : null)}
-        selectedText={askBookSelectedText}
-        onClearSelectedText={() => setAskBookSelectedText('')}
-        apiKey={settings.geminiApiKey}
-        onSaveApiKey={async (key) => {
-          const updatedSettings = { ...settings, geminiApiKey: key };
-          setSettings(updatedSettings);
-          await dbSaveSettings(updatedSettings);
-        }}
-        onAppendToActiveNote={async (markdownText) => {
-          const targetBook = selectedBook || drawerBook || (books.length > 0 ? books[0] : null);
-          if (selectedNote) {
-            const updated: VaultNote = {
-              ...selectedNote,
-              content: selectedNote.content + markdownText,
-              updatedAt: Date.now()
-            };
-            await dbSaveNote(updated);
-            setNotes(prev => prev.map(n => n.id === updated.id ? updated : n));
-            setSelectedNote(updated);
-          } else {
+      {isAskBookOpen && (
+        <AskBookDrawer
+          isOpen={isAskBookOpen}
+          onClose={() => {
+            setIsAskBookOpen(false);
+            setAskBookSelectedText('');
+          }}
+          book={selectedBook || drawerBook || (books.length > 0 ? books[0] : null)}
+          selectedText={askBookSelectedText}
+          onClearSelectedText={() => setAskBookSelectedText('')}
+          apiKey={settings.geminiApiKey}
+          onSaveApiKey={async (key) => {
+            const updatedSettings = { ...settings, geminiApiKey: key };
+            setSettings(updatedSettings);
+            await dbSaveSettings(updatedSettings);
+          }}
+          onAppendToActiveNote={async (markdownText) => {
+            const targetBook = selectedBook || drawerBook || (books.length > 0 ? books[0] : null);
+            if (selectedNote) {
+              const updated: VaultNote = {
+                ...selectedNote,
+                content: selectedNote.content + markdownText,
+                updatedAt: Date.now()
+              };
+              await dbSaveNote(updated);
+              setNotes(prev => prev.map(n => n.id === updated.id ? updated : n));
+              setSelectedNote(updated);
+            } else {
+              const newNote: VaultNote = {
+                id: `note-${Date.now()}`,
+                title: `${targetBook ? targetBook.title : 'Book'} - Notes`,
+                content: `# ${targetBook ? targetBook.title : 'Reading'} Notes\n${markdownText}`,
+                path: `Notes/${targetBook ? targetBook.title : 'Book'}.md`,
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+                tags: ['reading', 'ai-insight'],
+                links: [],
+                backlinks: [],
+                bookId: targetBook?.id
+              };
+              await dbSaveNote(newNote);
+              setNotes(prev => [newNote, ...prev]);
+              setSelectedNote(newNote);
+            }
+          }}
+          onCreateLiteratureNote={async (title, markdownContent) => {
+            const targetBook = selectedBook || drawerBook || (books.length > 0 ? books[0] : null);
             const newNote: VaultNote = {
-              id: `note-${Date.now()}`,
-              title: `${targetBook ? targetBook.title : 'Book'} - Notes`,
-              content: `# ${targetBook ? targetBook.title : 'Reading'} Notes\n${markdownText}`,
-              path: `Notes/${targetBook ? targetBook.title : 'Book'}.md`,
+              id: `lit-${Date.now()}`,
+              title,
+              content: markdownContent,
+              path: `Literature/${title}.md`,
               createdAt: Date.now(),
               updatedAt: Date.now(),
-              tags: ['reading', 'ai-insight'],
+              tags: ['reading-vault', 'ai-insight', 'literature-note'],
               links: [],
               backlinks: [],
               bookId: targetBook?.id
@@ -2364,46 +2439,28 @@ export default function Home() {
             await dbSaveNote(newNote);
             setNotes(prev => [newNote, ...prev]);
             setSelectedNote(newNote);
-          }
-        }}
-        onCreateLiteratureNote={async (title, markdownContent) => {
-          const targetBook = selectedBook || drawerBook || (books.length > 0 ? books[0] : null);
-          const newNote: VaultNote = {
-            id: `lit-${Date.now()}`,
-            title,
-            content: markdownContent,
-            path: `Literature/${title}.md`,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-            tags: ['reading-vault', 'ai-insight', 'literature-note'],
-            links: [],
-            backlinks: [],
-            bookId: targetBook?.id
-          };
-          await dbSaveNote(newNote);
-          setNotes(prev => [newNote, ...prev]);
-          setSelectedNote(newNote);
-          setActiveView('split-reader-note');
-        }}
-        onCreateFlashcard={async (question, answer) => {
-          const targetBook = selectedBook || drawerBook || (books.length > 0 ? books[0] : null);
-          const newCard: Flashcard = {
-            id: `card-${Date.now()}`,
-            front: question,
-            back: answer,
-            bookId: targetBook?.id,
-            bookTitle: targetBook?.title,
-            tags: ['ai-generated', 'reading'],
-            createdAt: Date.now(),
-            interval: 1,
-            repetitions: 0,
-            easeFactor: 2.5,
-            nextReviewDate: new Date().toISOString().split('T')[0]
-          };
-          await dbSaveFlashcard(newCard);
-          setCards(prev => [newCard, ...prev]);
-        }}
-      />
+            setActiveView('split-reader-note');
+          }}
+          onCreateFlashcard={async (question, answer) => {
+            const targetBook = selectedBook || drawerBook || (books.length > 0 ? books[0] : null);
+            const newCard: Flashcard = {
+              id: `card-${Date.now()}`,
+              front: question,
+              back: answer,
+              bookId: targetBook?.id,
+              bookTitle: targetBook?.title,
+              tags: ['ai-generated', 'reading'],
+              createdAt: Date.now(),
+              interval: 1,
+              repetitions: 0,
+              easeFactor: 2.5,
+              nextReviewDate: getLocalTodayIso()
+            };
+            await dbSaveFlashcard(newCard);
+            setCards(prev => [newCard, ...prev]);
+          }}
+        />
+      )}
     </div>
   );
 }

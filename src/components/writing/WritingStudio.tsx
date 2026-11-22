@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import {
   Feather,
   Sparkles,
@@ -204,12 +204,14 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
     [oracleMood, oracleFormat, books, notes, highlights, oracleReroll]
   );
 
-  // Live lightweight analysis for real-time word count & weekly constraint checklist
+  // Live lightweight analysis deferred via useDeferredValue so rapid keystrokes stay smooth (low INP)
+  const deferredDraftText = useDeferredValue(draftText);
   const liveWordCount = useMemo(() => tokenizeWords(draftText).length, [draftText]);
   const liveAnalysis = useMemo(() => {
-    if (liveWordCount < 8) return null;
-    return analyzeWriting(draftText, { userFingerprint: fingerprint });
-  }, [draftText, liveWordCount, fingerprint]);
+    const wordsCount = tokenizeWords(deferredDraftText).length;
+    if (wordsCount < 8) return null;
+    return analyzeWriting(deferredDraftText, { userFingerprint: fingerprint });
+  }, [deferredDraftText, fingerprint]);
 
   const activeAnalysis = ratedAnalysis || liveAnalysis;
   const wordGoalPct = Math.min(100, Math.round((liveWordCount / Math.max(1, wordGoal)) * 100));
@@ -1529,10 +1531,12 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
                 </button>
               </div>
             ) : (
-              writingEntries.map((entry) => (
+              writingEntries.map((entry, idx) => (
                 <div
                   key={entry.id}
-                  className="p-4 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className={`p-4 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    idx >= 4 ? 'mwg-deferred-card' : ''
+                  }`}
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
