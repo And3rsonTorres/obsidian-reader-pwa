@@ -4,18 +4,28 @@ export type ActiveView =
   | 'note-editor' 
   | 'split-reader-note' 
   | 'graph' 
-  | 'audio-transcripts'
-  | 'habits'
-  | 'flashcards'
-  | 'inspirations'
+  | 'audio-transcripts' 
+  | 'habits' 
+  | 'flashcards' 
+  | 'inspirations' 
   | 'writing-studio';
 
 export type PrimaryHub = 'reader' | 'vault' | 'writing' | 'growth';
 
 export type SidebarTab = 'books' | 'explorer' | 'search' | 'bookmarks' | 'tags' | 'outline';
 
+export type WorkspaceTheme =
+  | 'lunaris-dark'
+  | 'solis-light'
+  | 'obsidian-dark'
+  | 'obsidian-oled'
+  | 'nord'
+  | 'dracula'
+  | 'paper'
+  | 'light';
+
 export interface WorkspaceSettings {
-  theme: 'obsidian-dark' | 'obsidian-oled' | 'nord' | 'dracula' | 'paper' | 'light';
+  theme: WorkspaceTheme;
   accentColor: string;
   fontSize: number;
   fontFamily: string;

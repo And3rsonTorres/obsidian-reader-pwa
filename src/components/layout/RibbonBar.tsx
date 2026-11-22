@@ -17,6 +17,7 @@ import {
   Smartphone
 } from 'lucide-react';
 import { PrimaryHub, ActiveView } from '@/types/workspace';
+import { LunarisLogo, SolisLogo } from '@/components/common/BrandMark';
 
 interface RibbonBarProps {
   primaryHub: PrimaryHub;
@@ -34,6 +35,7 @@ interface RibbonBarProps {
   onClearSlate?: () => void;
   onOpenDeviceSync?: () => void;
   onOpenAskBook?: () => void;
+  onOpenWriterApp?: () => void;
 }
 
 export const RibbonBar: React.FC<RibbonBarProps> = ({
@@ -51,7 +53,8 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
   hasBooksOrNotes,
   onClearSlate,
   onOpenDeviceSync,
-  onOpenAskBook
+  onOpenAskBook,
+  onOpenWriterApp
 }) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const deferredPromptRef = useRef<any>(null);
@@ -131,17 +134,19 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
 
       {/* Top Group: 4 Primary Hubs */}
       <div className="flex flex-col items-center gap-2">
-        {/* App Logo / Crystal Icon */}
-        <div 
-          className="w-8 h-8 rounded-lg bg-gradient-to-br from-purple-600 to-indigo-900 flex items-center justify-center cursor-pointer shadow-md shadow-purple-950/50 hover:scale-105 transition-transform mb-1"
-          title="Obsidian Reader: Home"
+        {/* Lunaris Dark Moon Logo */}
+        <button
+          type="button"
+          className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer shadow-md shadow-purple-950/50 hover:scale-105 transition-transform mb-1"
+          title="Lunaris — Dark Moon Reader Home"
+          aria-label="Lunaris Home"
           onClick={() => {
             setPrimaryHub('reader');
             setActiveView('library');
           }}
         >
-          <span className="text-white font-bold text-xs">◈</span>
-        </div>
+          <LunarisLogo className="w-8 h-8" />
+        </button>
 
         {/* 1. READER HUB (Library, Readers, Split, Audio) */}
         <button
@@ -153,7 +158,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
               setActiveView('library');
             }
           }}
-          title="Reader Hub: Books & Audio (Ctrl+1)"
+          title="Lunaris Reader Hub: Books & Audio (Ctrl+1)"
           className={`p-2.5 rounded-md transition-colors relative ${
             primaryHub === 'reader'
               ? 'bg-[var(--accent)] text-white shadow-sm'
@@ -189,7 +194,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
           )}
         </button>
 
-        {/* 3. ATELIER WRITING STUDIO HUB (Gamified Rater, Quests, Levels & Weekly Trial) */}
+        {/* 3. SOLIS WRITING STUDIO HUB (Embedded) */}
         <button
           type="button"
           id="tour-ribbon-writing-hub"
@@ -197,7 +202,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
             setPrimaryHub('writing');
             setActiveView('writing-studio');
           }}
-          title={`Atelier Writing Studio — Lv.${writingLevel} (Ctrl+4)`}
+          title={`Solis Writing Studio — Lv.${writingLevel} (Ctrl+4)`}
           className={`p-2.5 rounded-md transition-colors relative ${
             primaryHub === 'writing'
               ? 'bg-gradient-to-br from-amber-600 to-rose-600 text-white shadow-sm'
@@ -238,6 +243,19 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
             <span className="absolute -left-1 top-1/2 -translate-y-1/2 w-1 h-3 bg-white rounded-r-full" />
           )}
         </button>
+
+        {/* Companion Standalone Solis Writer App Launcher */}
+        {onOpenWriterApp && (
+          <button
+            type="button"
+            onClick={onOpenWriterApp}
+            title="Open Solis — Standalone Sunlit Atelier Writer App (Auto-Synced)"
+            aria-label="Open Solis Writer App"
+            className="w-8 h-8 rounded-lg flex items-center justify-center hover:scale-105 transition-transform ring-1 ring-amber-500/40 shadow-sm mt-0.5"
+          >
+            <SolisLogo className="w-7 h-7" />
+          </button>
+        )}
 
         <div className="w-6 h-px bg-[var(--border-subtle)] my-1" />
 
@@ -308,7 +326,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
             type="button"
             aria-disabled={isInstalling ? 'true' : undefined}
             onClick={handleInstallClick}
-            title="Install Obsidian Reader PWA"
+            title="Install Lunaris Reader PWA"
             className="p-2.5 rounded-md text-emerald-400 hover:text-emerald-300 hover:bg-emerald-950/40 transition-colors"
           >
             <Download className="w-4 h-4" />

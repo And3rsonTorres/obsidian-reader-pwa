@@ -64,17 +64,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const usingManagedTurso = isManagedTursoUrl(tursoUrl) && !showCustomTurso;
 
-  const themes: { id: WorkspaceSettings['theme']; label: string; bg: string; accent: string }[] = [
-    { id: 'obsidian-dark', label: 'Obsidian Dark', bg: '#16161a', accent: '#7c3aed' },
-    { id: 'obsidian-oled', label: 'Obsidian OLED', bg: '#000000', accent: '#9333ea' },
-    { id: 'nord', label: 'Nord Polar', bg: '#2e3440', accent: '#88c0d0' },
-    { id: 'dracula', label: 'Dracula', bg: '#282a36', accent: '#ff79c6' },
-    { id: 'paper', label: 'Warm Sepia', bg: '#f6efe0', accent: '#b45309' },
-    { id: 'light', label: 'Clean Light', bg: '#f8f9fa', accent: '#6d28d9' }
+  const themes: { id: WorkspaceSettings['theme']; label: string; bg: string; accent: string; scheme: 'light' | 'dark' }[] = [
+    { id: 'lunaris-dark', label: 'Lunaris Dark Moon', bg: '#111119', accent: '#8b5cf6', scheme: 'dark' },
+    { id: 'solis-light', label: 'Solis Sunlit Ivory', bg: '#fcfaf4', accent: '#c26a0a', scheme: 'light' },
+    { id: 'obsidian-dark', label: 'Obsidian Classic', bg: '#16161a', accent: '#7c3aed', scheme: 'dark' },
+    { id: 'obsidian-oled', label: 'Obsidian OLED', bg: '#000000', accent: '#9333ea', scheme: 'dark' },
+    { id: 'nord', label: 'Nord Polar', bg: '#2e3440', accent: '#88c0d0', scheme: 'dark' },
+    { id: 'dracula', label: 'Dracula', bg: '#282a36', accent: '#ff79c6', scheme: 'dark' },
+    { id: 'paper', label: 'Warm Sepia', bg: '#f6efe0', accent: '#b45309', scheme: 'light' },
+    { id: 'light', label: 'Clean Light', bg: '#f8f9fa', accent: '#6d28d9', scheme: 'light' }
   ];
 
   const handleThemeSelect = (themeId: WorkspaceSettings['theme']) => {
     document.documentElement.setAttribute('data-theme', themeId);
+    const matched = themes.find(t => t.id === themeId);
+    const scheme = matched?.scheme || 'dark';
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.setAttribute('content', scheme);
+    try {
+      localStorage.setItem('color-scheme', scheme);
+      const storageKey = process.env.NEXT_PUBLIC_APP_MODE === 'writer' ? 'solis-theme' : 'lunaris-theme';
+      localStorage.setItem(storageKey, themeId);
+    } catch {}
     onUpdateSettings({ ...settings, theme: themeId });
   };
 

@@ -1,6 +1,6 @@
 import { createClient, Client } from '@libsql/client/web';
 import { VaultNote } from '@/types/vault';
-import { Book } from '@/types/book';
+import { Book, BookHighlight } from '@/types/book';
 import { HabitDayLog } from '@/types/habit';
 import { SyncCodePayload } from '@/types/sync';
 import { WritingEntry, WritingProfile } from '@/types/writing';
@@ -699,7 +699,88 @@ export async function fetchHabitsFromTurso(
   return decryptedHabits;
 }
 
-// Writing Studio State Sync (Atelier Entries + RPG Profile)
+// Book Highlights Sync (Lunaris Reader -> Solis Writer Citation Drawer)
+export async function syncHighlightsToTurso(
+  client: VaultClient,
+  highlights: BookHighlight[],
+  passphrase: string
+): Promise<number> {
+  if (highlights.length === 0) return 0;
+  if (isManagedClient(client)) {
+    const items = [];
+    for (const h of highlights) {
+      const encrypted = await workerEncryptData(h, passphrase);
+      items.push({
+        id: h.id,
+        bookId: h.bookId,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        salt: encrypted.salt,
+        version: encrypted.version,
+        createdAt: h.createdAt || Date.now()
+      });
+    }
+    const res = await callManagedVault<{ count: number }>('upsert_highlights', { items });
+    return res.count ?? items.length;
+  }
+
+  let count = 0;
+  for (const h of highlights) {
+    const encrypted = await workerEncryptData(h, passphrase);
+    await client.execute({
+      sql: `
+        INSERT INTO encrypted_highlights (id, book_id, ciphertext, iv, salt, version, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          book_id = excluded.book_id,
+          ciphertext = excluded.ciphertext,
+          iv = excluded.iv,
+          salt = excluded.salt,
+          version = excluded.version,
+          created_at = excluded.created_at
+      `,
+      args: [
+        h.id,
+        h.bookId,
+        encrypted.ciphertext,
+        encrypted.iv,
+        encrypted.salt,
+        encrypted.version,
+        h.createdAt || Date.now()
+      ]
+    });
+    count++;
+  }
+  return count;
+}
+
+export async function fetchHighlightsFromTurso(
+  client: VaultClient,
+  passphrase: string
+): Promise<BookHighlight[]> {
+  const rows = isManagedClient(client)
+    ? (await callManagedVault<{ rows: any[] }>('list_highlights')).rows
+    : (await client.execute('SELECT * FROM encrypted_highlights ORDER BY created_at DESC')).rows;
+
+  const decrypted: BookHighlight[] = [];
+  for (const row of rows) {
+    const payload: EncryptedPayload = {
+      ciphertext: row.ciphertext as string,
+      iv: row.iv as string,
+      salt: row.salt as string,
+      version: Number(row.version) || 1
+    };
+    try {
+      const item = await workerDecryptData<BookHighlight>(payload, passphrase);
+      decrypted.push(item);
+    } catch (err) {
+      console.error(`Failed to decrypt highlight ${row.id}`, err);
+    }
+  }
+  return decrypted;
+}
+
+// Writing Studio State Sync (Solis Atelier Entries + RPG Profile)
 export interface EncryptedWritingStateBundle {
   entries: WritingEntry[];
   profile: WritingProfile;

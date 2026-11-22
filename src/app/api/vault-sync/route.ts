@@ -339,6 +339,42 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ rows: res.rows });
       }
 
+      case 'upsert_highlights': {
+        const items = Array.isArray(body.items) ? body.items : [];
+        let count = 0;
+        for (const item of items) {
+          await client.execute({
+            sql: `
+              INSERT INTO encrypted_highlights (id, book_id, ciphertext, iv, salt, version, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                book_id = excluded.book_id,
+                ciphertext = excluded.ciphertext,
+                iv = excluded.iv,
+                salt = excluded.salt,
+                version = excluded.version,
+                created_at = excluded.created_at
+            `,
+            args: [
+              String(item.id),
+              String(item.bookId || ''),
+              String(item.ciphertext),
+              String(item.iv),
+              String(item.salt),
+              Number(item.version) || 1,
+              Number(item.createdAt) || Date.now()
+            ]
+          });
+          count++;
+        }
+        return NextResponse.json({ ok: true, count });
+      }
+
+      case 'list_highlights': {
+        const res = await client.execute('SELECT * FROM encrypted_highlights ORDER BY created_at DESC');
+        return NextResponse.json({ rows: res.rows });
+      }
+
       case 'upsert_writing_state': {
         await client.execute({
           sql: `

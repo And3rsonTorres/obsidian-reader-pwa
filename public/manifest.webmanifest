@@ -1,22 +1,22 @@
 {
   "id": "/",
-  "name": "Obsidian Reader & Atelier Writing Studio",
-  "short_name": "ObsidianAtelier",
-  "description": "Local-first multi-format reader, PKM Knowledge Graph, and gamified Atelier Writing Studio with RPG levels, vault-linked quests, and Temporal time awareness.",
+  "name": "Lunaris — Dark Moon Reader & Obsidian Vault",
+  "short_name": "Lunaris",
+  "description": "Local-first Dark Moon multi-format reader (EPUB, PDF, Audiobooks, CBZ) and PKM Knowledge Vault, encrypted and linked with Solis Writer.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#16161a",
-  "theme_color": "#7c3aed",
+  "background_color": "#111119",
+  "theme_color": "#111119",
   "orientation": "any",
   "icons": [
     {
-      "src": "/icons/icon-192.svg",
+      "src": "/icons/lunaris-icon.svg",
       "sizes": "192x192",
       "type": "image/svg+xml",
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-512.svg",
+      "src": "/icons/lunaris-icon.svg",
       "sizes": "512x512",
       "type": "image/svg+xml",
       "purpose": "any maskable"
@@ -24,18 +24,18 @@
   ],
   "shortcuts": [
     {
-      "name": "Atelier Writing Studio",
-      "short_name": "Write",
+      "name": "Open Solis Writing Studio",
+      "short_name": "Solis",
       "description": "Open daily writing quests, Oracle prompts, and 3-pillar stylometric rater",
       "url": "/?view=writing-studio",
-      "icons": [{ "src": "/icons/icon-192.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+      "icons": [{ "src": "/icons/solis-icon.svg", "sizes": "192x192", "type": "image/svg+xml" }]
     },
     {
       "name": "Unified Reading & Writing Habits",
       "short_name": "Habits",
       "description": "View your combined 30-day reading and writing streak heatmap",
       "url": "/?view=habits",
-      "icons": [{ "src": "/icons/icon-192.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+      "icons": [{ "src": "/icons/lunaris-icon.svg", "sizes": "192x192", "type": "image/svg+xml" }]
     }
   ]
 }

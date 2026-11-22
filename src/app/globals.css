@@ -1,28 +1,79 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
-  --bg-primary: #16161a;
-  --bg-secondary: #1e1e24;
-  --bg-tertiary: #272732;
-  --surface-pane: #1b1b22;
-  --border-subtle: #2d2d3b;
-  --border-focus: #525268;
-  --text-normal: #dcddde;
-  --text-muted: #9494a6;
-  --text-faint: #626274;
-  --accent: #7c3aed;
-  --accent-hover: #8b5cf6;
-  --accent-faint: rgba(124, 58, 237, 0.15);
+  color-scheme: light dark;
+  --bg-primary: #111119;
+  --bg-secondary: #181824;
+  --bg-tertiary: #232334;
+  --surface-pane: #151520;
+  --border-subtle: #2a2a3e;
+  --border-focus: #5b5280;
+  --text-normal: #e4e5f1;
+  --text-muted: #9a9bb4;
+  --text-faint: #676882;
+  --accent: #8b5cf6;
+  --accent-hover: #a78bfa;
+  --accent-faint: rgba(139, 92, 246, 0.16);
   --accent-text: #ffffff;
-  --tag-bg: rgba(124, 58, 237, 0.2);
-  --tag-border: rgba(167, 139, 250, 0.4);
-  --tag-text: #c4b5fd;
-  --scrollbar-thumb: #3b3b4d;
-  --scrollbar-track: #16161a;
+  --tag-bg: rgba(139, 92, 246, 0.18);
+  --tag-border: rgba(167, 139, 250, 0.42);
+  --tag-text: #ddd6fe;
+  --scrollbar-thumb: #3b3b54;
+  --scrollbar-track: #111119;
   accent-color: var(--accent);
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   scrollbar-width: thin;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+}
+
+[data-theme="lunaris-dark"] {
+  color-scheme: dark;
+  --bg-primary: #111119;
+  --bg-secondary: #181824;
+  --bg-tertiary: #232334;
+  --surface-pane: #151520;
+  --border-subtle: #2a2a3e;
+  --border-focus: #6d5cae;
+  --text-normal: #e4e5f1;
+  --text-muted: #9a9bb4;
+  --text-faint: #676882;
+  --accent: #8b5cf6;
+  --accent-hover: #a78bfa;
+  --accent-faint: rgba(139, 92, 246, 0.16);
+  --accent-text: #ffffff;
+  --tag-bg: rgba(139, 92, 246, 0.18);
+  --tag-border: rgba(167, 139, 250, 0.42);
+  --tag-text: #ddd6fe;
+  --scrollbar-thumb: #3b3b54;
+  --scrollbar-track: #111119;
+}
+
+[data-theme="solis-light"] {
+  color-scheme: light;
+  --bg-primary: #f6f0e4;
+  --bg-secondary: #efe6d5;
+  --bg-tertiary: #e6dac4;
+  --surface-pane: #fcfaf4;
+  --border-subtle: #dfd2bb;
+  --border-focus: #c28e48;
+  --text-normal: #292118;
+  --text-muted: #655543;
+  --text-faint: #8f7c66;
+  --accent: #c26a0a;
+  --accent-hover: #a85707;
+  --accent-faint: rgba(217, 119, 6, 0.13);
+  --accent-text: #ffffff;
+  --tag-bg: rgba(217, 119, 6, 0.12);
+  --tag-border: rgba(194, 106, 10, 0.35);
+  --tag-text: #92400e;
+  --scrollbar-thumb: #cbb99b;
+  --scrollbar-track: #f6f0e4;
 }
 
 [data-theme="obsidian-oled"] {
@@ -567,5 +618,180 @@ p, li {
 .safe-bottom {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
 }
+
+/* 12. Accessible Circular Progress Ring (modern-web-guidance: progress-ring) */
+@property --ring-value {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.solis-ring-wrapper {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+}
+
+progress.solis-progress-ring {
+  --ring-size: 46px;
+  --ring-thickness: 5px;
+  --ring-track: var(--border-subtle);
+  --ring-fill: var(--accent);
+  width: var(--ring-size);
+  height: var(--ring-size);
+  appearance: none;
+  border-radius: 50%;
+  background: conic-gradient(
+    var(--ring-fill) calc(var(--ring-value) * 1%),
+    var(--ring-track) 0
+  );
+  background-clip: border-area;
+  border: var(--ring-thickness) solid transparent;
+  background-origin: border-box;
+  transition: --ring-value 0s ease-in-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  progress.solis-progress-ring {
+    transition-duration: 0.4s;
+  }
+}
+
+progress.solis-progress-ring[value="100"] {
+  --ring-fill: #059669;
+}
+
+progress.solis-progress-ring::-webkit-progress-bar,
+progress.solis-progress-ring::-webkit-progress-value,
+progress.solis-progress-ring::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+@supports not (background-clip: border-area) {
+  progress.solis-progress-ring {
+    mask-image: radial-gradient(
+      transparent calc(50% - var(--ring-thickness)),
+      black calc(50% - var(--ring-thickness) + 0.5px)
+    );
+    border: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  progress.solis-progress-ring {
+    forced-color-adjust: none;
+    --ring-fill: CanvasText;
+    --ring-track: Canvas;
+  }
+}
+
+.solis-ring-content {
+  position: absolute;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-normal);
+  pointer-events: none;
+}
+
+/* 13. Sunlit Light Theme Contrast Adaptation (Solis Light / Paper / Light) */
+:is([data-theme="solis-light"], [data-theme="paper"], [data-theme="light"]) {
+  /* Convert dark-tinted badges/pills into crisp sunlit parchment tints with WCAG AA+ ink */
+  .bg-amber-950\/60, .bg-amber-950\/50, .bg-amber-950\/40, .bg-amber-950\/70 {
+    background-color: rgba(217, 119, 6, 0.13) !important;
+  }
+  .bg-purple-950\/60, .bg-purple-950\/50, .bg-purple-950\/40, .bg-purple-950\/70, .bg-purple-950\/20, .bg-purple-950\/30 {
+    background-color: rgba(124, 58, 237, 0.10) !important;
+  }
+  .bg-emerald-950\/60, .bg-emerald-950\/50, .bg-emerald-950\/40, .bg-emerald-950\/20, .bg-emerald-950\/95 {
+    background-color: rgba(5, 150, 105, 0.12) !important;
+  }
+  .bg-sky-950\/60, .bg-sky-950\/40, .bg-cyan-950\/60, .bg-cyan-950\/50, .bg-cyan-950\/40 {
+    background-color: rgba(2, 132, 199, 0.11) !important;
+  }
+  .bg-rose-950\/60, .bg-rose-950\/40, .bg-rose-950\/30 {
+    background-color: rgba(225, 29, 72, 0.10) !important;
+  }
+
+  .text-amber-300, .text-amber-200 {
+    color: #92400e !important;
+  }
+  .text-amber-400 {
+    color: #b45309 !important;
+  }
+  .text-purple-300, .text-purple-200 {
+    color: #6d28d9 !important;
+  }
+  .text-purple-400 {
+    color: #7c3aed !important;
+  }
+  .text-emerald-300, .text-emerald-200 {
+    color: #065f46 !important;
+  }
+  .text-emerald-400 {
+    color: #047857 !important;
+  }
+  .text-sky-300, .text-cyan-300, .text-cyan-200 {
+    color: #0369a1 !important;
+  }
+  .text-cyan-400 {
+    color: #0284c7 !important;
+  }
+  .text-rose-300, .text-rose-400 {
+    color: #be123c !important;
+  }
+  .border-amber-700\/50, .border-amber-700\/40, .border-amber-800\/40 {
+    border-color: rgba(180, 83, 9, 0.32) !important;
+  }
+  .border-purple-700\/50, .border-purple-700\/40, .border-purple-800\/40 {
+    border-color: rgba(109, 40, 217, 0.28) !important;
+  }
+  .border-emerald-700\/50, .border-emerald-700\/40, .border-emerald-800\/40 {
+    border-color: rgba(4, 120, 87, 0.30) !important;
+  }
+  .border-cyan-800\/50, .border-cyan-800\/40, .border-sky-700\/40 {
+    border-color: rgba(3, 105, 161, 0.28) !important;
+  }
+  .border-rose-700\/40, .border-rose-800\/40 {
+    border-color: rgba(190, 18, 60, 0.28) !important;
+  }
+
+  /* Keep explicit solid accent buttons readable in white ink */
+  .bg-gradient-to-r.text-white,
+  .bg-\[var\(--accent\)\].text-white,
+  .bg-amber-600.text-white,
+  .bg-purple-600.text-white,
+  .bg-emerald-600.text-white,
+  .bg-rose-600.text-white {
+    color: #ffffff !important;
+  }
+
+  /* Crisp hover-to-dark-ink on light buttons */
+  .hover\:text-white:hover {
+    color: var(--text-normal) !important;
+  }
+  .bg-\[var\(--accent\)\] .hover\:text-white:hover,
+  button.bg-\[var\(--accent\)\]:hover {
+    color: #ffffff !important;
+  }
+
+  /* Inputs in modals & editors */
+  input.text-white,
+  textarea.text-white {
+    color: var(--text-normal) !important;
+  }
+}
+
+/* 14. Clean Print / Save-as-PDF Stylesheet */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+}
+
 
 

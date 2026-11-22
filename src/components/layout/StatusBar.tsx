@@ -78,7 +78,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             <span>• {currentNote.tags.length} tags</span>
           </div>
         ) : (
-          <span>Obsidian Reader &amp; Atelier Vault</span>
+          <span>Lunaris • Dark Moon &amp; Solis Vault</span>
         )}
       </div>
 
@@ -93,13 +93,13 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
       {/* Right items */}
       <div className="flex items-center gap-3">
-        {/* Atelier Writing Level Pill */}
+        {/* Solis Writing Level Pill */}
         {onOpenWritingStudio && (
           <button
             type="button"
             onClick={onOpenWritingStudio}
             className="flex items-center gap-1 text-amber-400 hover:text-amber-300 transition-colors"
-            title={`Atelier Writing Studio — Lv.${writingLevel} ${writingRank} (${writingXp} XP)`}
+            title={`Solis Writing Studio — Lv.${writingLevel} ${writingRank} (${writingXp} XP)`}
           >
             <Feather className="w-3 h-3" />
             <span>Lv.{writingLevel}</span>

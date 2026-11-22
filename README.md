@@ -1,73 +1,56 @@
-# Obsidian Reader PWA ◈
+# Lunaris & Solis — Twin Dark Moon Reader & Sunlit Writer PWAs ☾ ☀
 
-An advanced, local-first Progressive Web App (PWA) reader for **EPUB, PDF, Audiobooks with synchronized transcripts, Comics (CBZ/CBR), and Markdown**, featuring an authentic **Obsidian-like dark workspace**, split-pane layout, bi-directional `[[wikilinks]]`, an interactive **2D Force-Directed Knowledge Graph**, and **Turso Edge Database synchronization with Zero-Knowledge Client-Side Encryption (AES-GCM-256)**.
+Two seamlessly linked, local-first Progressive Web Apps powered by a shared zero-knowledge encrypted Turso Edge Vault:
 
-🌐 **Live Reader PWA:** [https://obsidian-reader-pwa.vercel.app](https://obsidian-reader-pwa.vercel.app)  
-✍️ **Live Atelier Writer PWA (Linked):** [https://obsidian-writer-pwa.vercel.app](https://obsidian-writer-pwa.vercel.app)
+- 🌙 **Lunaris (Dark Moon Reader & Obsidian Vault):** [https://obsidian-reader-pwa.vercel.app](https://obsidian-reader-pwa.vercel.app)  
+  Deep Obsidian Midnight (`lunaris-dark`) reader for **EPUB, PDF, multi-part Audiobooks with synchronized transcripts, Comics (CBZ/CBR), and Markdown**, with bi-directional `[[wikilinks]]` and an interactive 2D Force-Directed Knowledge Graph.
+- ☀️ **Solis (Sunlit Atelier Writer Studio):** [https://obsidian-writer-pwa.vercel.app](https://obsidian-writer-pwa.vercel.app)  
+  Warm Sunlit Ivory (`solis-light`) writing studio with **Sunlit Focus Mode**, circular word-goal progress ring, writing sprint timer, **Linked Lunaris Highlights & Citation Drawer**, crash-safe multi-draft IndexedDB auto-save, 1-click `.md`/`.html`/`Print PDF` export, RPG craft leveling, and 1-tap Sun/Moon theme switching.
 
 ---
 
 ## ✨ Key Features
 
 ### 🔒 1. Turso Edge Database & Zero-Knowledge Encryption
-- **Turso (LibSQL) Cloud Sync:** Edge-distributed SQLite synchronization over HTTP/WebSockets via `@libsql/client/web`.
-- **Client-Side AES-256-GCM Encryption:** All notes, book records, highlights, and habit logs are encrypted in the browser using Web Crypto (`AES-256-GCM` + `PBKDF2` with 100,000 iterations).
+- **Turso (LibSQL) Cloud Sync:** Edge-distributed SQLite synchronization over HTTP/WebSockets via `@libsql/client/web` and a strictly allowlisted managed proxy (`/api/vault-sync`).
+- **Client-Side AES-256-GCM Encryption:** All notes, book records, encrypted book chunks, highlights, habit logs, and Solis writing drafts are encrypted in the browser using Web Crypto (`AES-256-GCM` + `PBKDF2` with 100,000 iterations).
 - **Zero-Knowledge Architecture:** The remote Turso database stores only encrypted ciphertext, IVs, and salts. Only the client with the master passphrase can decrypt the data.
-- **Bi-Directional Push & Pull:** One-click "Encrypt & Push to Turso" and "Pull & Decrypt from Turso" with real-time status badges in the Obsidian status bar.
+- **Bi-Directional Push & Pull:** One-click sync across Lunaris & Solis with automatic highlight syncing so Lunaris quotes appear directly inside Solis's Citations Drawer.
 
-### 📲 2. Cross-Device Vault Sync (Pair with 6-Character Code)
-- **Zero-Friction Device Linking:** Get your personal library and notes on your phone, tablet, or another laptop without re-typing long database URLs or JWT tokens.
-- **Temporary 15-Minute Link Code:** Generate a human-friendly pairing code (e.g. `VLT-8K2P`) on your primary computer.
-- **Instant Cloud Pull:** Open the app on your second device, click **"Device Sync"** or enter the code in the clean slate view to instantly download your encrypted books, literature notes, and reading streaks.
-- **Auto-Sync URL Links:** Supports 1-click shareable URLs (`https://your-domain.vercel.app/?sync=VLT-8K2P`) for instant pairing.
+### 📲 2. Cross-Device Vault Sync (QR, Magic `#sync=` Link, Code & `.vaultsync`)
+- **Zero-Friction Device Linking:** Sync your personal library, highlights, and drafts between phone, tablet, and desktop without typing database credentials.
+- **Temporary 15-Minute Link Code & QR Pairing:** Generate a pairing code (e.g. `VLT-8K2P`), scan a scannable QR code, or open a `#sync=` / `#handoff=` magic link where the passphrase stays strictly in the URL hash fragment (never sent to servers).
+- **Offline `.vaultsync` Backup:** Export or import an encrypted `.vaultsync` bundle even without internet access.
 
-### 🔥 3. Reading Habit Meter & Streak Tracker
-- **Daily Target Milestone:** Configurable reading goals (e.g. 20 min/day or 15 pages/day) with an animated circular progress ring.
-- **Streak & Volume Counters:** Real-time current streak (days in a row), all-time longest streak, and total hours read.
-- **Obsidian 30-Day Heatmap:** Visual activity calendar grid showing reading density and goal milestones.
-- **Deep Reading Sprint Timer:** Built-in focus timer (Pomodoro / reading sprint) that automatically logs session minutes to your daily habit record.
-- **One-Click Daily Note Export:** Automatically generates an Obsidian daily note (`Daily Reading Log - YYYY-MM-DD.md`) containing reading summaries, streak achievements, and quotes!
+### 🔥 3. Reading & Writing Habit Meter & Streak Tracker
+- **Daily Target Milestone:** Configurable daily goals with circular progress rings.
+- **Unified Reading + Writing Heatmap:** Reading and writing sessions combine into a single 30-day color-coded heatmap (Read / Write / Both) and unified streak tracker.
+- **One-Click Daily Note Export:** Automatically generates an Obsidian daily note (`Daily Reading Log - YYYY-MM-DD.md`) containing reading summaries, streak achievements, and quotes.
 
-### 📖 3. Comprehensive Multi-Format Readers
-- **EPUB Engine:** Reflowable chapters with customizable typography (Serif, Sans, Monospace), font sizing, line height, margins, chapter table of contents, and dark mode reading.
-- **PDF Engine:** Vector canvas rendering, text selection, zoom controls (50%–200%), page thumbnail navigation, and highlight overlays.
-- **Audiobook & Synced Transcripts:**
-  - Interactive transcript viewer with word-by-word timing and seeking.
-  - Click any sentence or word in the transcript to jump playback to that exact second.
-  - **1-Click Quote Extraction:** Highlight any spoken quote to export it into an Obsidian markdown note with a backlink like `[[BookTitle#t=01:23]]`.
-  - Built-in Speech Synthesis (TTS) reading aloud for any EPUB or PDF with live word follow-along.
-  - Pitch-preserving variable speed (0.5x, 0.75x, 1x, 1.25x, 1.5x, 2.0x), sleep timers (15m, 30m, 45m, 60m), and MediaSession lockscreen controls.
-  - Supports `.vtt`, `.srt`, and `.lrc` sidecar transcript files.
-- **Comics & Manga (CBZ/CBR):** ZIP image sequence extraction with natural page sorting, single-page and double-page spread modes, and keyboard navigation.
-- **Markdown & Text:** Instant rendering of `.md`, `.txt`, and `.fb2` files with task lists, callouts, and math.
+### 📖 4. Comprehensive Multi-Format Readers (Lunaris)
+- **Zero-Freeze Chunked Uploads & Connected Series:** Multi-part audiobooks and book series automatically connect in sequence with seamless auto-play-next.
+- **EPUB Engine:** Reflowable chapters with customizable typography, chapter TOC, and highlighting.
+- **PDF Engine:** Vector canvas rendering, zoom controls, page navigation, and highlight overlays.
+- **Audiobook & Synced Transcripts:** Word-level seeking, 1-click quote extraction (`[[BookTitle#t=01:23]]`), pitch-preserving speed controls, sleep timers, and MediaSession lockscreen controls.
+- **Comics & Manga (CBZ/CBR):** ZIP image sequence extraction with single/double-page spread modes.
 
-### 🧠 4. Obsidian PKM & Knowledge Graph
-- **Dockable Split Workspace:** Read on the left pane while capturing literature notes in the right markdown editor side-by-side (`Ctrl+3`).
-- **Bi-Directional Linking:** Full support for `[[wikilinks]]` with live autocomplete.
-- **Obsidian Callouts & Tags:** Support for `> [!NOTE]`, `> [!QUOTE]`, `> [!TIP]`, and `#tags`.
-- **Interactive 2D Force-Directed Knowledge Graph:**
-  - Visualizes connections between Books (sky blue), Notes (purple), Tags (emerald), and Quotes.
-  - Physics simulation with repulsion, spring tension, and gravity.
-  - Node dragging, zoom, pan, hover neighbor highlights, and direct click-to-open.
-- **Command Palette (`Ctrl+P` / `Ctrl+K`):** Fast keyboard switcher for commands, books, notes, and the habit meter.
+### 🧠 5. Obsidian PKM & Knowledge Graph
+- **Dockable Split Workspace:** Read on the left pane while capturing literature notes on the right (`Ctrl+3`).
+- **Bi-Directional Linking:** Full support for `[[wikilinks]]`, callouts (`> [!NOTE]`, `> [!QUOTE]`), and `#tags`.
+- **Interactive 2D Force-Directed Knowledge Graph:** Visualizes Books, Notes, Solis Drafts, Tags, and Quotes.
 
-### 💾 5. Hybrid Local-First & PWA Architecture
-- **File System Access API (Desktop):** Link a real directory or existing Obsidian vault on your computer to read and save `.md` notes straight to your disk.
-- **IndexedDB & OPFS Fallback:** Seamless offline persistence on mobile devices with zero file permission prompts.
-- **100% Offline PWA:** Service Worker caching and Web App Manifest conforming to the modern Web Install API (`navigator.install()` with `beforeinstallprompt` fallback).
-- **Interactive Guided Onboarding Tour:** Tethered persistent tour overlay walking through every reader format and PKM feature.
-### ✍️ 6. Atelier Writing Studio, RPG Levels & Time-Aware Quests
-- **Dedicated 4th Primary Hub (`Ctrl+4`):** Full offline-first writing coach and stylometric rater integrated alongside your Obsidian Reader & Vault.
-- **Hybrid Daily Quest Board & Interactive Writing Oracle:** Generates 3 daily quests (Vault/Highlight Synthesis, Targeted Weakest-Pillar Craft Drill, and Time-of-Day/Weekday Reflection) plus a 2-click **Ask Oracle** `<dialog>` wizard (Mood + Format) anchored to your books and notes.
-- **Combined RPG Leveling & 4 Pillar Masteries:** Climb from *Novice Scribe* (Lv.1) to *Grand Laureate* (Lv.10) while leveling **Clarity**, **Cadence**, **Voice**, and **Volume** individually and unlocking 8 craft badges.
-- **Full Obsidian Vault & Knowledge Graph Integration:** Rated drafts automatically save as Markdown files with YAML frontmatter (scores, XP, timezone, quest), appear in the 2D Knowledge Graph via `[[wikilinks]]`, and sync via Turso AES-256-GCM encryption.
-- **Temporal Time & Date Awareness:** Powered by the `Temporal` API (`temporal-polyfill` fallback), `Temporal.PlainDate`, `Temporal.ZonedDateTime`, and `Intl.DurationFormat` — eliminating UTC midnight drift on streaks, showing live local clock & daily quest reset countdowns, and exporting DST-safe RFC 5545 `.ics` device calendar schedules with explicit IANA `TZID`.
-- **Unified Reading + Writing Habits:** Reading and writing sessions combine into a single 30-day color-coded heatmap (Read / Write / Both) and unified streak tracker.
+### ☀️ 6. Solis — Sunlit Atelier Writer Studio
+- **Sunlit Focus Mode & Writing Sprint Timer:** Fullscreen distraction-free serif writing canvas with an accessible circular word-goal progress ring, 10/15/25/45m writing sprint timer, and 1-tap Sun/Moon theme switcher.
+- **Linked Lunaris Citations Drawer:** Browse synced Lunaris highlights, books, and vault notes side-by-side and insert formatted Markdown citations (`> "quote"\n— [[Book]]`) in 1 tap.
+- **Crash-Safe Multi-Draft Workspace & Export:** 600ms debounced IndexedDB auto-save across multiple WIP drafts plus 1-click `.md`, `.html`, and `Print / PDF` export.
+- **Daily Quest Board, Writing Oracle & RPG Leveling:** Climb from *Novice Scribe* (Lv.1) to *Grand Laureate* (Lv.10) across **Clarity**, **Cadence**, **Voice**, and **Volume**, powered by the `Temporal` API.
 
 ---
 
 ## 🎨 Themes Supported
 
+- **Lunaris Dark Moon** (`lunaris-dark` — Default for Lunaris Reader: obsidian midnight & lunar violet)
+- **Solis Sunlit Ivory** (`solis-light` — Default for Solis Writer: warm sunlit paper & solar gold)
 - **Obsidian Dark** (Classic graphite & purple `#7c3aed`)
 - **Obsidian OLED** (Pure pitch black `#000000`)
 - **Nord Polar** (Arctic slate `#2e3440` & frost blue `#88c0d0`)

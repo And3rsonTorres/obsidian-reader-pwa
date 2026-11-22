@@ -18,11 +18,23 @@ const KEYS = {
   VAULT_HANDLE: 'obsidian_vault_dir_handle',
   WRITING_ENTRIES: 'obsidian_atelier_writing_entries',
   WRITING_PROFILE: 'obsidian_atelier_writing_profile',
+  WIP_DRAFTS: 'obsidian_solis_wip_drafts',
 };
 
+export interface WritingWipDraft {
+  id: string;
+  title: string;
+  content: string;
+  wordGoal: number;
+  updatedAt: number;
+  questId?: string;
+}
+
+const isWriterBuild = process.env.NEXT_PUBLIC_APP_MODE === 'writer';
+
 export const defaultSettings: WorkspaceSettings = {
-  theme: 'obsidian-dark',
-  accentColor: '#7c3aed',
+  theme: isWriterBuild ? 'solis-light' : 'lunaris-dark',
+  accentColor: isWriterBuild ? '#c26a0a' : '#8b5cf6',
   fontSize: 16,
   fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
   lineHeight: 1.6,
@@ -292,6 +304,26 @@ export async function saveWritingProfile(profile: WritingProfile): Promise<void>
   await set(KEYS.WRITING_PROFILE, profile);
 }
 
+// Solis Multi-Draft Crash-Safe Auto-Save Workspace
+export async function getWipDrafts(): Promise<WritingWipDraft[]> {
+  const drafts = await get<WritingWipDraft[]>(KEYS.WIP_DRAFTS);
+  return (drafts || []).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function saveWipDraft(draft: WritingWipDraft): Promise<WritingWipDraft[]> {
+  const existing = await getWipDrafts();
+  const next = [draft, ...existing.filter(d => d.id !== draft.id)].slice(0, 25);
+  await set(KEYS.WIP_DRAFTS, next);
+  return next;
+}
+
+export async function deleteWipDraft(draftId: string): Promise<WritingWipDraft[]> {
+  const existing = await getWipDrafts();
+  const next = existing.filter(d => d.id !== draftId);
+  await set(KEYS.WIP_DRAFTS, next);
+  return next;
+}
+
 // Clear all (Clean Slate)
 export async function clearAllData(): Promise<void> {
   await set(KEYS.BOOKS_LIST, []);
@@ -300,4 +332,5 @@ export async function clearAllData(): Promise<void> {
   await set('obsidian_habit_logs', {});
   await set(KEYS.WRITING_ENTRIES, []);
   await set(KEYS.WRITING_PROFILE, createEmptyWritingProfile());
+  await set(KEYS.WIP_DRAFTS, []);
 }

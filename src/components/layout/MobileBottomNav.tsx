@@ -18,6 +18,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { PrimaryHub, ActiveView } from '@/types/workspace';
+import { SolisLogo } from '@/components/common/BrandMark';
 
 interface MobileBottomNavProps {
   primaryHub: PrimaryHub;
@@ -70,7 +71,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             className="w-full bg-[var(--bg-secondary)] border-t border-[var(--border-subtle)] rounded-t-2xl p-4 safe-bottom space-y-3 shadow-2xl animate-in slide-in-from-bottom"
           >
             <div className="flex items-center justify-between pb-2 border-b border-[var(--border-subtle)]">
-              <span className="font-bold text-sm text-[var(--text-normal)]">Quick Tools</span>
+              <span className="font-bold text-sm text-[var(--text-normal)]">Lunaris Quick Tools</span>
               <button
                 type="button"
                 onClick={() => setShowMoreSheet(false)}
@@ -85,11 +86,11 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <button
                 type="button"
                 onClick={() => { setShowMoreSheet(false); onOpenWriterApp(); }}
-                className="touch-target w-full p-3 rounded-xl bg-gradient-to-r from-amber-600 to-rose-600 text-white font-semibold text-xs flex items-center justify-between shadow-sm"
+                className="touch-target w-full p-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 text-white font-semibold text-xs flex items-center justify-between shadow-sm"
               >
-                <span className="flex items-center gap-2">
-                  <Feather className="w-4 h-4 shrink-0" />
-                  <span>Open Atelier Writer App (Synced)</span>
+                <span className="flex items-center gap-2.5">
+                  <SolisLogo className="w-5 h-5 shrink-0" />
+                  <span>Open Solis Writer (Sunlit Atelier)</span>
                 </span>
                 <ExternalLink className="w-4 h-4 shrink-0" />
               </button>
@@ -215,7 +216,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           }`}
         >
           <Feather className="w-5 h-5 mb-0.5" aria-hidden="true" />
-          <span>Atelier</span>
+          <span>Solis</span>
           <span className="absolute top-1 right-2.5 px-1 rounded bg-amber-500 text-[8px] font-mono font-bold text-black leading-tight">
             {writingLevel}
           </span>

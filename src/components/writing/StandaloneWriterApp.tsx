@@ -11,22 +11,24 @@ import {
   Settings,
   RefreshCw,
   ExternalLink,
-  ShieldCheck,
   CheckCircle2,
-  CloudUpload
+  CloudUpload,
+  Sun,
+  Moon
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { HabitDayLog, HabitGoal, HabitStats } from '@/types/habit';
 import { Flashcard } from '@/types/flashcard';
 import { WritingEntry, WritingProfile } from '@/types/writing';
-import { WorkspaceSettings } from '@/types/workspace';
+import { WorkspaceSettings, WorkspaceTheme } from '@/types/workspace';
 import {
   getBooks,
   saveBooksList,
   getNotes,
   saveNote as dbSaveNote,
   getAllHighlights,
+  saveHighlight as dbSaveHighlight,
   getFlashcards,
   saveFlashcards as dbSaveFlashcards,
   getSettings,
@@ -59,6 +61,8 @@ import {
   fetchBooksFromTurso,
   syncHabitsToTurso,
   fetchHabitsFromTurso,
+  syncHighlightsToTurso,
+  fetchHighlightsFromTurso,
   syncWritingStateToTurso,
   fetchWritingStateFromTurso,
   getSyncedBookIdsFromTurso,
@@ -74,6 +78,7 @@ import { ensureModernWebPolyfills, getLocalTodayIso } from '@/lib/modernWeb';
 import { workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 import { buildCrossAppUrl } from '@/lib/appLinks';
 
+import { SolisLogo, LunarisLogo } from '@/components/common/BrandMark';
 import { WritingStudio } from '@/components/writing/WritingStudio';
 import { HabitMeter } from '@/components/habits/HabitMeter';
 import { StreakInfographicCard } from '@/components/habits/StreakInfographicCard';
@@ -82,6 +87,19 @@ import { DeviceSyncModal } from '@/components/modals/DeviceSyncModal';
 import { SettingsModal } from '@/components/modals/SettingsModal';
 
 type WriterView = 'studio' | 'habits' | 'graph';
+
+function applyThemeToDocument(theme: WorkspaceTheme) {
+  if (typeof document === 'undefined') return;
+  document.documentElement.setAttribute('data-theme', theme);
+  const isLight = theme === 'solis-light' || theme === 'paper' || theme === 'light';
+  const scheme = isLight ? 'light' : 'dark';
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.setAttribute('content', scheme);
+  try {
+    localStorage.setItem('color-scheme', scheme);
+    localStorage.setItem('solis-theme', theme);
+  } catch {}
+}
 
 export const StandaloneWriterApp: React.FC = () => {
   const [books, setBooks] = useState<Book[]>([]);
@@ -92,7 +110,10 @@ export const StandaloneWriterApp: React.FC = () => {
   const [habitGoal, setHabitGoal] = useState<HabitGoal>(defaultGoal);
   const [writingEntries, setWritingEntries] = useState<WritingEntry[]>([]);
   const [writingProfile, setWritingProfile] = useState<WritingProfile>(() => createEmptyWritingProfile());
-  const [settings, setSettings] = useState<WorkspaceSettings>(defaultSettings);
+  const [settings, setSettings] = useState<WorkspaceSettings>({
+    ...defaultSettings,
+    theme: 'solis-light'
+  });
 
   const [activeView, setActiveView] = useState<WriterView>('studio');
   const [isLoaded, setIsLoaded] = useState(false);
@@ -105,9 +126,10 @@ export const StandaloneWriterApp: React.FC = () => {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isStreakModalOpen, setIsStreakModalOpen] = useState(false);
 
-  const settingsRef = useRef<WorkspaceSettings>(defaultSettings);
+  const settingsRef = useRef<WorkspaceSettings>({ ...defaultSettings, theme: 'solis-light' });
   const booksRef = useRef<Book[]>([]);
   const notesRef = useRef<VaultNote[]>([]);
+  const highlightsRef = useRef<BookHighlight[]>([]);
   const habitLogsRef = useRef<Record<string, HabitDayLog>>({});
   const writingEntriesRef = useRef<WritingEntry[]>([]);
   const writingProfileRef = useRef<WritingProfile>(writingProfile);
@@ -115,6 +137,7 @@ export const StandaloneWriterApp: React.FC = () => {
   useEffect(() => { settingsRef.current = settings; }, [settings]);
   useEffect(() => { booksRef.current = books; }, [books]);
   useEffect(() => { notesRef.current = notes; }, [notes]);
+  useEffect(() => { highlightsRef.current = highlights; }, [highlights]);
   useEffect(() => { habitLogsRef.current = habitLogs; }, [habitLogs]);
   useEffect(() => { writingEntriesRef.current = writingEntries; }, [writingEntries]);
   useEffect(() => { writingProfileRef.current = writingProfile; }, [writingProfile]);
@@ -126,7 +149,19 @@ export const StandaloneWriterApp: React.FC = () => {
     }, 4500);
   }, []);
 
-  // Push local writing state, notes, habits & book metadata to shared Turso DB
+  const isLightTheme =
+    settings.theme === 'solis-light' || settings.theme === 'paper' || settings.theme === 'light';
+
+  const handleToggleSunMoonTheme = useCallback(async () => {
+    const nextTheme: WorkspaceTheme = isLightTheme ? 'lunaris-dark' : 'solis-light';
+    const nextSettings: WorkspaceSettings = { ...settingsRef.current, theme: nextTheme };
+    settingsRef.current = nextSettings;
+    setSettings(nextSettings);
+    applyThemeToDocument(nextTheme);
+    await dbSaveSettings(nextSettings);
+  }, [isLightTheme]);
+
+  // Push local writing state, notes, highlights, habits & book metadata to shared Turso DB
   const handleSyncTurso = useCallback(async (url: string, token: string, passphrase: string) => {
     try {
       setIsSyncing(true);
@@ -135,6 +170,7 @@ export const StandaloneWriterApp: React.FC = () => {
       const noteCount = await syncNotesToTurso(client, notesRef.current, passphrase);
       const bookCount = await syncBooksToTurso(client, booksRef.current, passphrase);
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogsRef.current), passphrase);
+      await syncHighlightsToTurso(client, highlightsRef.current, passphrase);
       await syncWritingStateToTurso(
         client,
         { entries: writingEntriesRef.current, profile: writingProfileRef.current },
@@ -143,27 +179,28 @@ export const StandaloneWriterApp: React.FC = () => {
       setIsTursoConnected(true);
       return {
         success: true,
-        message: `Synced ${writingEntriesRef.current.length} Atelier drafts, ${noteCount} notes, ${bookCount} books & ${habitCount} habit days to shared Turso Cloud.`
+        message: `Synced ${writingEntriesRef.current.length} Solis drafts, ${noteCount} notes, ${bookCount} books & ${habitCount} habit days to shared Turso Cloud.`
       };
     } catch (err: any) {
-      console.error('Writer Turso push error:', err);
+      console.error('Solis Turso push error:', err);
       return { success: false, message: `Sync error: ${err?.message || 'Check passphrase and network'}` };
     } finally {
       setIsSyncing(false);
     }
   }, []);
 
-  // Pull & merge latest books, notes, habits & Atelier state from shared Turso DB
+  // Pull & merge latest books, highlights, notes, habits & Solis state from shared Turso DB
   const handlePullTurso = useCallback(async (url: string, token: string, passphrase: string) => {
     try {
       setIsSyncing(true);
       const client = getTursoClient(url, token);
       await initTursoSchema(client);
 
-      const [pulledNotes, pulledBooks, pulledHabits, syncedBookIds, pulledWriting] = await Promise.all([
+      const [pulledNotes, pulledBooks, pulledHabits, pulledHighlights, syncedBookIds, pulledWriting] = await Promise.all([
         fetchNotesFromTurso(client, passphrase),
         fetchBooksFromTurso(client, passphrase),
         fetchHabitsFromTurso(client, passphrase),
+        fetchHighlightsFromTurso(client, passphrase),
         getSyncedBookIdsFromTurso(client),
         fetchWritingStateFromTurso(client, passphrase)
       ]);
@@ -193,6 +230,17 @@ export const StandaloneWriterApp: React.FC = () => {
       await saveBooksList(linkedBooks);
       setBooks(linkedBooks);
 
+      // Merge highlights from Lunaris for the Citations Drawer
+      if (pulledHighlights.length > 0) {
+        const hlMap = new Map<string, BookHighlight>(highlightsRef.current.map(h => [h.id, h]));
+        for (const h of pulledHighlights) {
+          hlMap.set(h.id, h);
+          await dbSaveHighlight(h);
+        }
+        const mergedHighlights = Array.from(hlMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setHighlights(mergedHighlights);
+      }
+
       // Merge habit logs
       const mergedHabits: Record<string, HabitDayLog> = { ...habitLogsRef.current };
       for (const h of pulledHabits) {
@@ -204,7 +252,7 @@ export const StandaloneWriterApp: React.FC = () => {
       await saveHabitLogs(mergedHabits);
       setHabitLogs(mergedHabits);
 
-      // Merge Atelier writing entries & highest-XP profile
+      // Merge Solis writing entries & highest-XP profile
       if (pulledWriting) {
         const entryMap = new Map<string, WritingEntry>(writingEntriesRef.current.map(e => [e.id, e]));
         for (const e of pulledWriting.entries || []) {
@@ -226,22 +274,36 @@ export const StandaloneWriterApp: React.FC = () => {
       setIsTursoConnected(true);
       return {
         success: true,
-        message: `Synced ${linkedBooks.length} books, ${mergedNotes.length} notes, ${Object.keys(mergedHabits).length} habit days & ${pulledWriting?.entries.length || writingEntriesRef.current.length} Atelier drafts from Obsidian Cloud.`
+        message: `Synced ${linkedBooks.length} books, ${pulledHighlights.length} highlights, ${mergedNotes.length} notes & ${pulledWriting?.entries.length || writingEntriesRef.current.length} Solis drafts with Lunaris Cloud.`
       };
     } catch (err: any) {
-      console.error('Writer Turso pull error:', err);
+      console.error('Solis Turso pull error:', err);
       return { success: false, message: `Pull error: ${err?.message || 'Check passphrase or connection'}` };
     } finally {
       setIsSyncing(false);
     }
   }, []);
 
-  // Boot: load IndexedDB, detect built-in Turso Edge Cloud, process #handoff= or #sync= links
+  // Boot: load IndexedDB, default to Sunlit Ivory (solis-light), detect Turso Cloud, process #handoff= or #sync=
   useEffect(() => {
     async function init() {
       await ensureModernWebPolyfills();
 
       let storedSettings = await getSettings();
+      // Ensure Solis defaults to Sunlit Ivory on fresh installs unless explicitly overridden
+      let preferredTheme: WorkspaceTheme = storedSettings.theme || 'solis-light';
+      try {
+        const explicitSolisTheme = localStorage.getItem('solis-theme') as WorkspaceTheme | null;
+        if (explicitSolisTheme) {
+          preferredTheme = explicitSolisTheme;
+        } else if (preferredTheme === 'obsidian-dark' || preferredTheme === 'lunaris-dark') {
+          preferredTheme = 'solis-light';
+        }
+      } catch {
+        if (preferredTheme === 'obsidian-dark') preferredTheme = 'solis-light';
+      }
+      storedSettings = { ...storedSettings, theme: preferredTheme };
+
       if (!storedSettings.tursoUrl?.trim() || !storedSettings.tursoAuthToken?.trim()) {
         const hasManaged = await checkManagedTursoAvailable();
         if (hasManaged) {
@@ -279,6 +341,7 @@ export const StandaloneWriterApp: React.FC = () => {
       setNotes(storedNotes);
       notesRef.current = storedNotes;
       setHighlights(storedHighlights);
+      highlightsRef.current = storedHighlights;
       setHabitLogs(storedHabits);
       habitLogsRef.current = storedHabits;
       setHabitGoal(storedGoal);
@@ -302,7 +365,7 @@ export const StandaloneWriterApp: React.FC = () => {
           setActiveView(tabParam);
         }
 
-        // 1. Silent 1-tap handoff from linked Obsidian Reader App (#handoff=OBSYNC1_...)
+        // 1. Silent 1-tap handoff from linked Lunaris Reader (#handoff=OBSYNC1_...)
         const handoffToken = hashParams.get('handoff');
         if (handoffToken) {
           const decoded = decodeDirectSyncCode(handoffToken);
@@ -337,14 +400,14 @@ export const StandaloneWriterApp: React.FC = () => {
 
       settingsRef.current = activeSettings;
       setSettings(activeSettings);
-      document.documentElement.setAttribute('data-theme', activeSettings.theme);
+      applyThemeToDocument(activeSettings.theme);
       if (activeSettings.tursoUrl && activeSettings.tursoAuthToken && activeSettings.encryptionPassphrase) {
         setIsTursoConnected(true);
       }
 
       setIsLoaded(true);
 
-      // Silently pull latest books, notes, highlights & drafts from shared Turso DB on open
+      // Silently pull latest Lunaris books, highlights, notes & Solis drafts on boot
       if (autoPullAfterBoot && activeSettings.tursoUrl && activeSettings.tursoAuthToken && activeSettings.encryptionPassphrase) {
         const res = await handlePullTurso(
           activeSettings.tursoUrl,
@@ -352,7 +415,7 @@ export const StandaloneWriterApp: React.FC = () => {
           activeSettings.encryptionPassphrase
         );
         if (res.success) {
-          showToast('Linked & synced with Obsidian Reader Cloud');
+          showToast('Synced with Lunaris Dark Moon Cloud');
         }
       }
     }
@@ -383,7 +446,7 @@ export const StandaloneWriterApp: React.FC = () => {
 
   const graphData = useMemo(() => buildGraphData(books, notes), [books, notes]);
 
-  // Save rated writing draft locally AND auto-push to shared Turso DB so Obsidian Reader gets it immediately
+  // Save rated writing draft locally AND auto-push to shared Turso DB so Lunaris gets it immediately
   const handleSaveWritingDraft = useCallback(async ({
     entry,
     updatedProfile,
@@ -419,7 +482,7 @@ export const StandaloneWriterApp: React.FC = () => {
     setHabitLogs(updatedHabits);
     habitLogsRef.current = updatedHabits;
 
-    // Auto-push to shared Turso Edge DB so Obsidian Reader stays instantly in sync
+    // Auto-push to shared Turso Edge DB so Lunaris Reader stays instantly in sync
     const cfg = settingsRef.current;
     if (cfg.tursoUrl && cfg.tursoAuthToken && cfg.encryptionPassphrase) {
       const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
@@ -435,7 +498,7 @@ export const StandaloneWriterApp: React.FC = () => {
           )
         ]);
         setIsTursoConnected(true);
-        showToast('Draft synced to Obsidian Reader Cloud!');
+        showToast('Solis draft synced to Lunaris Cloud!');
       } catch (err) {
         console.warn('Auto-push after writing save failed:', err);
       }
@@ -463,7 +526,7 @@ export const StandaloneWriterApp: React.FC = () => {
     }
   }, []);
 
-  const handleOpenInReader = useCallback((noteId?: string) => {
+  const handleOpenInLunaris = useCallback((noteId?: string) => {
     const url = buildCrossAppUrl('reader', settingsRef.current, {
       view: noteId ? 'note-editor' : undefined,
       noteId,
@@ -507,7 +570,7 @@ export const StandaloneWriterApp: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `atelier-vault-${getLocalTodayIso()}.vaultsync`;
+    a.download = `solis-vault-${getLocalTodayIso()}.vaultsync`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -561,7 +624,7 @@ export const StandaloneWriterApp: React.FC = () => {
     const url = URL.createObjectURL(content);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `atelier-vault-notes-${getLocalTodayIso()}.zip`;
+    a.download = `solis-vault-notes-${getLocalTodayIso()}.zip`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, []);
@@ -581,15 +644,15 @@ export const StandaloneWriterApp: React.FC = () => {
     };
     await dbSaveNote(dailyNote);
     setNotes(prev => [dailyNote, ...prev.filter(n => n.id !== dailyNote.id)]);
-    showToast('Saved Daily Reading & Writing Log note to shared vault.');
+    showToast('Saved Daily Reading & Writing Log to shared vault.');
   }, [habitStats, habitGoal, showToast]);
 
   if (!isLoaded) {
     return (
-      <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#16161a] text-amber-400 font-mono text-sm">
+      <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#fcfaf4] text-[#92400e] font-mono text-sm">
         <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" />
-          <span>Opening Atelier Writer Studio...</span>
+          <SolisLogo className="w-12 h-12 animate-pulse" />
+          <span>Opening Solis — Sunlit Atelier...</span>
         </div>
       </div>
     );
@@ -597,21 +660,19 @@ export const StandaloneWriterApp: React.FC = () => {
 
   return (
     <div className="h-[100dvh] w-[100dvw] flex flex-col bg-[var(--bg-primary)] overflow-hidden">
-      {/* Top Linked Companion Header */}
+      {/* Top Linked Solis Companion Header */}
       <header className="min-h-12 py-1.5 safe-top bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-3 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-20">
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-amber-500 to-rose-600 flex items-center justify-center text-white shadow-sm shrink-0">
-            <Feather className="w-4 h-4" aria-hidden="true" />
-          </div>
+          <SolisLogo className="w-8 h-8 shrink-0 shadow-sm rounded-xl" />
           <div className="min-w-0 hidden sm:block">
             <div className="font-bold text-xs text-[var(--text-normal)] flex items-center gap-1.5 truncate">
-              <span>Atelier Writer</span>
-              <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-amber-950/70 text-amber-300 border border-amber-700/50">
+              <span>Solis</span>
+              <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-amber-950/60 text-amber-300 border border-amber-700/50">
                 Lv.{writingProfile.level}
               </span>
             </div>
             <div className="text-[10px] text-[var(--text-faint)] truncate">
-              {books.length} Linked Books • {notes.length} Vault Notes
+              {books.length} Lunaris Books • {highlights.length} Highlights
             </div>
           </div>
 
@@ -622,8 +683,8 @@ export const StandaloneWriterApp: React.FC = () => {
               onClick={() => setActiveView('studio')}
               className={`px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 activeView === 'studio'
-                  ? 'bg-gradient-to-r from-amber-600 to-rose-600 text-white shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-white'
+                  ? 'bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
               }`}
             >
               <Feather className="w-3 h-3 shrink-0" />
@@ -635,7 +696,7 @@ export const StandaloneWriterApp: React.FC = () => {
               className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 activeView === 'habits'
                   ? 'bg-amber-600 text-white shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-amber-300'
+                  : 'text-[var(--text-muted)] hover:text-amber-400'
               }`}
             >
               <Flame className="w-3 h-3 shrink-0" />
@@ -647,7 +708,7 @@ export const StandaloneWriterApp: React.FC = () => {
               className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 activeView === 'graph'
                   ? 'bg-purple-600 text-white shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-purple-300'
+                  : 'text-[var(--text-muted)] hover:text-purple-400'
               }`}
             >
               <Share2 className="w-3 h-3 shrink-0" />
@@ -656,27 +717,37 @@ export const StandaloneWriterApp: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Actions: Sync + Device Pair + Settings + Linked Reader App */}
+        {/* Right Actions: Sun/Moon Toggle + Sync + Device Pair + Settings + Linked Lunaris Reader */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleSunMoonTheme}
+            aria-label={isLightTheme ? 'Switch to Dark Moon theme' : 'Switch to Sunlit Ivory theme'}
+            title={isLightTheme ? 'Switch to Dark Moon theme' : 'Switch to Sunlit Ivory theme'}
+            className="p-1.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--accent)] transition-colors"
+          >
+            {isLightTheme ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5 text-amber-400" />}
+          </button>
+
           <button
             type="button"
             onClick={handleManualSyncNow}
             disabled={isSyncing}
             className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-all ${
               isTursoConnected
-                ? 'bg-emerald-950/50 border-emerald-700/50 text-emerald-300 hover:bg-emerald-900/50'
-                : 'bg-amber-950/50 border-amber-700/50 text-amber-300 hover:bg-amber-900/50'
+                ? 'bg-emerald-950/50 border-emerald-700/50 text-emerald-300'
+                : 'bg-amber-950/50 border-amber-700/50 text-amber-300'
             }`}
-            title={isTursoConnected ? 'Sync now with shared Turso Cloud' : 'Connect Vault Passphrase to Sync with Obsidian Reader'}
+            title={isTursoConnected ? 'Sync now with shared Lunaris Turso Cloud' : 'Connect Vault Passphrase to sync with Lunaris Reader'}
           >
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span className="hidden md:inline">{isTursoConnected ? 'Synced' : 'Connect Sync'}</span>
+            <span className="hidden md:inline">{isTursoConnected ? 'Synced' : 'Sync'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setIsDeviceSyncOpen(true)}
-            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-cyan-950/50 border border-cyan-800/50 text-cyan-300 hover:bg-cyan-900/50 transition-all"
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-cyan-950/50 border border-cyan-800/50 text-cyan-300 transition-all"
             title="Pair Device via QR Code, Magic Link, or 6-char Code"
           >
             <Smartphone className="w-3.5 h-3.5 shrink-0" />
@@ -686,8 +757,8 @@ export const StandaloneWriterApp: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsSettingsOpen(true)}
-            aria-label="Writer Settings"
-            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-[var(--bg-tertiary)] transition-colors"
+            aria-label="Solis Settings"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] transition-colors"
             title="Themes & Turso Settings"
           >
             <Settings className="w-4 h-4" />
@@ -695,13 +766,13 @@ export const StandaloneWriterApp: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => handleOpenInReader()}
-            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white font-semibold text-[11px] shadow-sm transition-all"
-            title="Open Linked Obsidian Reader PWA (auto-synced via shared Turso Cloud)"
+            onClick={() => handleOpenInLunaris()}
+            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#181828] hover:bg-[#23233b] border border-purple-500/40 text-purple-100 font-semibold text-[11px] shadow-sm transition-all"
+            title="Open Linked Lunaris Dark Moon Reader (auto-synced via shared Turso Cloud)"
           >
-            <BookOpen className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Obsidian Reader</span>
-            <ExternalLink className="w-3 h-3 shrink-0" />
+            <LunarisLogo className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">Lunaris</span>
+            <ExternalLink className="w-3 h-3 shrink-0 text-purple-300" />
           </button>
         </div>
       </header>
@@ -711,7 +782,7 @@ export const StandaloneWriterApp: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-14 right-3 sm:right-5 z-50 px-3.5 py-2 rounded-xl bg-emerald-950/95 border border-emerald-700/60 text-emerald-200 text-xs font-medium shadow-2xl flex items-center gap-2 animate-in fade-in"
+          className="fixed top-14 right-3 sm:right-5 z-50 px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] border border-emerald-700/50 text-emerald-300 text-xs font-medium shadow-2xl flex items-center gap-2 animate-in fade-in"
         >
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{syncToast}</span>
@@ -729,7 +800,7 @@ export const StandaloneWriterApp: React.FC = () => {
             writingProfile={writingProfile}
             habitStats={habitStats}
             onSaveWritingDraft={handleSaveWritingDraft}
-            onOpenVaultNote={(noteId) => handleOpenInReader(noteId)}
+            onOpenVaultNote={(noteId) => handleOpenInLunaris(noteId)}
             onToggleStarEntry={handleToggleStarEntry}
           />
         )}
@@ -762,9 +833,9 @@ export const StandaloneWriterApp: React.FC = () => {
               onSelectNode={(node) => {
                 if (node.type === 'note') {
                   const note = notes.find(n => n.id === node.dataRef || n.title === node.label);
-                  if (note) handleOpenInReader(note.id);
+                  if (note) handleOpenInLunaris(note.id);
                 } else if (node.type === 'book') {
-                  handleOpenInReader();
+                  handleOpenInLunaris();
                 }
               }}
             />
@@ -774,8 +845,8 @@ export const StandaloneWriterApp: React.FC = () => {
 
       {/* Mobile Bottom Navigation Bar (< md) */}
       <nav
-        aria-label="Writer Mobile Navigation"
-        className="md:hidden bg-[var(--bg-primary)]/95 backdrop-blur-md border-t border-[var(--border-subtle)] px-1 pt-1 safe-bottom grid grid-cols-5 gap-0.5 shrink-0 z-30 select-none"
+        aria-label="Solis Mobile Navigation"
+        className="md:hidden bg-[var(--bg-secondary)]/95 backdrop-blur-md border-t border-[var(--border-subtle)] px-1 pt-1 safe-bottom grid grid-cols-5 gap-0.5 shrink-0 z-30 select-none"
       >
         <button
           type="button"
@@ -785,7 +856,7 @@ export const StandaloneWriterApp: React.FC = () => {
           }`}
         >
           <Feather className="w-5 h-5 mb-0.5" aria-hidden="true" />
-          <span>Studio</span>
+          <span>Solis</span>
         </button>
 
         <button
@@ -813,22 +884,22 @@ export const StandaloneWriterApp: React.FC = () => {
         <button
           type="button"
           onClick={() => setIsDeviceSyncOpen(true)}
-          className="touch-target relative flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium text-cyan-300"
+          className="touch-target relative flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium text-cyan-400"
         >
           <CloudUpload className="w-5 h-5 mb-0.5" aria-hidden="true" />
           <span>Sync</span>
           {isTursoConnected && (
-            <span className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-emerald-400" aria-hidden="true" />
+            <span className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
           )}
         </button>
 
         <button
           type="button"
-          onClick={() => handleOpenInReader()}
-          className="touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-semibold text-purple-300 bg-purple-950/30"
+          onClick={() => handleOpenInLunaris()}
+          className="touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-semibold text-purple-400 bg-purple-950/30"
         >
           <BookOpen className="w-5 h-5 mb-0.5" aria-hidden="true" />
-          <span>Reader ↗</span>
+          <span>Lunaris ↗</span>
         </button>
       </nav>
 
@@ -877,6 +948,7 @@ export const StandaloneWriterApp: React.FC = () => {
         onUpdateSettings={async (newSettings) => {
           settingsRef.current = newSettings;
           setSettings(newSettings);
+          applyThemeToDocument(newSettings.theme);
           await dbSaveSettings(newSettings);
           if (newSettings.tursoUrl && newSettings.tursoAuthToken && newSettings.encryptionPassphrase) {
             setIsTursoConnected(true);
@@ -886,6 +958,7 @@ export const StandaloneWriterApp: React.FC = () => {
           await dbClearAllData();
           setBooks([]);
           setNotes([]);
+          setHighlights([]);
           setHabitLogs({});
           setWritingEntries([]);
           setWritingProfile(createEmptyWritingProfile());

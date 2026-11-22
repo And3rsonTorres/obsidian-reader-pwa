@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="lunarisBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#17152e" />
+      <stop offset="55%" stop-color="#10101c" />
+      <stop offset="100%" stop-color="#090911" />
+    </linearGradient>
+    <linearGradient id="moonGrad" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#f1f5f9" />
+      <stop offset="48%" stop-color="#c4b5fd" />
+      <stop offset="100%" stop-color="#7c3aed" />
+    </linearGradient>
+    <linearGradient id="bookGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#ddd6fe" />
+    </linearGradient>
+    <filter id="moonHalo" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="14" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="124" fill="url(#lunarisBg)" />
+  <rect x="18" y="18" width="476" height="476" rx="108" fill="none" stroke="#8b5cf6" stroke-opacity="0.22" stroke-width="3" />
+  <!-- Subtle geometric starlight -->
+  <polygon points="378,108 384,124 400,130 384,136 378,152 372,136 356,130 372,124" fill="#e2e8f0" opacity="0.9" />
+  <circle cx="332" cy="96" r="4.5" fill="#c4b5fd" opacity="0.75" />
+  <circle cx="404" cy="186" r="3.5" fill="#a78bfa" opacity="0.65" />
+  <!-- Faceted Dark Moon Crescent -->
+  <path
+    d="M276 84 C172 88 94 174 96 278 C98 378 182 446 286 436 C334 431 376 408 404 374 C364 388 318 384 278 362 C214 326 188 246 218 178 C232 146 254 112 276 84 Z"
+    fill="url(#moonGrad)"
+    filter="url(#moonHalo)"
+  />
+  <!-- Geometric Obsidian Facet Line inside Crescent -->
+  <path
+    d="M276 84 C204 128 164 204 178 292 C192 374 268 424 358 408"
+    fill="none"
+    stroke="#1e1b4b"
+    stroke-opacity="0.32"
+    stroke-width="4"
+    stroke-linecap="round"
+  />
+  <!-- Cradled Minimalist Open Book -->
+  <path
+    d="M214 318 C246 300 282 304 300 322 C318 304 354 300 386 318 L386 244 C354 226 318 230 300 248 C282 230 246 226 214 244 Z"
+    fill="url(#bookGlow)"
+  />
+  <line x1="300" y1="248" x2="300" y2="322" stroke="#6d28d9" stroke-width="5" stroke-linecap="round" />
+  <line x1="234" y1="266" x2="280" y2="268" stroke="#8b5cf6" stroke-opacity="0.55" stroke-width="4" stroke-linecap="round" />
+  <line x1="234" y1="286" x2="278" y2="288" stroke="#8b5cf6" stroke-opacity="0.4" stroke-width="4" stroke-linecap="round" />
+  <line x1="320" y1="268" x2="366" y2="266" stroke="#8b5cf6" stroke-opacity="0.55" stroke-width="4" stroke-linecap="round" />
+  <line x1="322" y1="288" x2="366" y2="286" stroke="#8b5cf6" stroke-opacity="0.4" stroke-width="4" stroke-linecap="round" />
+</svg>

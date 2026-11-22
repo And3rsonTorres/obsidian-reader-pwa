@@ -108,6 +108,8 @@ import {
   fetchBooksFromTurso, 
   syncHabitsToTurso, 
   fetchHabitsFromTurso,
+  syncHighlightsToTurso,
+  fetchHighlightsFromTurso,
   uploadEncryptedBookToTurso,
   downloadEncryptedBookFromTurso,
   getSyncedBookIdsFromTurso,
@@ -139,6 +141,7 @@ import {
 // Common Reusable Components
 import { BookCoverImage } from '@/components/common/BookCoverImage';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
+import { LunarisLogo, SolisLogo } from '@/components/common/BrandMark';
 
 // Readers, Editors, Writing Studio, Habit Meter, Flashcards & Inspirations
 import { ActiveReader } from '@/components/readers/ActiveReader';
@@ -655,6 +658,17 @@ function ObsidianReaderWorkspace() {
       settingsRef.current = storedSettings;
       setSettings(storedSettings);
       document.documentElement.setAttribute('data-theme', storedSettings.theme);
+      try {
+        localStorage.setItem('lunaris-theme', storedSettings.theme);
+        const isLightTheme =
+          storedSettings.theme === 'solis-light' ||
+          storedSettings.theme === 'light' ||
+          storedSettings.theme === 'paper';
+        const meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta) meta.setAttribute('content', isLightTheme ? 'light' : 'dark');
+      } catch {
+        // Ignore storage errors
+      }
       if (storedSettings.tursoUrl && storedSettings.tursoAuthToken && storedSettings.encryptionPassphrase) {
         setIsTursoConnected(true);
       }
@@ -1242,7 +1256,7 @@ function ObsidianReaderWorkspace() {
     }
   }, []);
 
-  // Add Highlight
+  // Add Highlight (and auto-push to shared Turso Cloud for Solis Citations Drawer)
   const handleAddHighlight = useCallback(async (hl: Omit<BookHighlight, 'id' | 'createdAt'>) => {
     const newHighlight: BookHighlight = {
       ...hl,
@@ -1252,9 +1266,20 @@ function ObsidianReaderWorkspace() {
     await dbSaveHighlight(newHighlight);
     setHighlights(prev => [...prev, newHighlight]);
     setAllHighlights(prev => [...prev, newHighlight]);
+
+    const cfg = settingsRef.current;
+    if (cfg.tursoUrl && cfg.tursoAuthToken && cfg.encryptionPassphrase) {
+      try {
+        const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
+        await initTursoSchema(client);
+        await syncHighlightsToTurso(client, [newHighlight], cfg.encryptionPassphrase);
+      } catch (err) {
+        console.warn('Background highlight sync skipped:', err);
+      }
+    }
   }, []);
 
-  // Atelier Writing Studio: Save rated draft to Vault + IDB + Local Disk + Unified Habit Log + Turso Auto-Sync
+  // Solis Writing Studio: Save rated draft to Vault + IDB + Local Disk + Unified Habit Log + Turso Auto-Sync
   const handleSaveWritingDraft = useCallback(async ({
     entry,
     updatedProfile,
@@ -1289,7 +1314,7 @@ function ObsidianReaderWorkspace() {
     const updatedHabits = await getHabitLogs();
     setHabitLogs(updatedHabits);
 
-    // Push newly saved Atelier draft + note + habits to shared Turso Cloud so standalone Writer App stays synced
+    // Push newly saved Solis draft + note + habits to shared Turso Cloud so standalone Solis Writer stays synced
     const cfg = settingsRef.current;
     if (cfg.tursoUrl && cfg.tursoAuthToken && cfg.encryptionPassphrase) {
       try {
@@ -1306,7 +1331,7 @@ function ObsidianReaderWorkspace() {
         ]);
         setIsTursoConnected(true);
       } catch (err) {
-        console.warn('Background Turso push for Atelier draft skipped:', err);
+        console.warn('Background Turso push for Solis draft skipped:', err);
       }
     }
   }, [dirHandle, writingEntries]);
@@ -1319,10 +1344,9 @@ function ObsidianReaderWorkspace() {
     await dbSaveWritingEntries(updated);
   }, [writingEntries]);
 
-  // Launch linked standalone Atelier Writer PWA on Vercel with silent #handoff= sync
+  // Launch linked standalone Solis Writer PWA on Vercel with silent #handoff= sync
   const handleOpenWriterApp = useCallback(() => {
     const cfg = settingsRef.current;
-    // Fire background metadata sync so the standalone Writer App immediately sees latest books & notes
     if (cfg.tursoUrl && cfg.tursoAuthToken && cfg.encryptionPassphrase) {
       const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
       void initTursoSchema(client)
@@ -1330,6 +1354,7 @@ function ObsidianReaderWorkspace() {
           Promise.all([
             syncNotesToTurso(client, notes, cfg.encryptionPassphrase!),
             syncBooksToTurso(client, booksRef.current, cfg.encryptionPassphrase!),
+            syncHighlightsToTurso(client, allHighlights, cfg.encryptionPassphrase!),
             syncHabitsToTurso(client, Object.values(habitLogs), cfg.encryptionPassphrase!),
             syncWritingStateToTurso(
               client,
@@ -1345,7 +1370,7 @@ function ObsidianReaderWorkspace() {
       notesCount: notes.length
     });
     window.open(url, '_blank', 'noopener,noreferrer');
-  }, [notes, habitLogs, writingEntries, writingProfile]);
+  }, [notes, allHighlights, habitLogs, writingEntries, writingProfile]);
 
   // Save Spoken/Text Quote to Note
   const handleSaveQuoteToNote = useCallback(async (quote: string, locationRef: string | number) => {
@@ -1460,6 +1485,7 @@ function ObsidianReaderWorkspace() {
       const noteCount = await syncNotesToTurso(client, notes, passphrase);
       const bookCount = await syncBooksToTurso(client, books, passphrase);
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogs), passphrase);
+      await syncHighlightsToTurso(client, allHighlights, passphrase);
       await syncWritingStateToTurso(client, { entries: writingEntries, profile: writingProfile }, passphrase);
 
       // Detect which non-demo books still need encrypted binary chunks uploaded
@@ -1479,7 +1505,6 @@ function ObsidianReaderWorkspace() {
 
       // Queue background AES-256-GCM chunked binary uploads (non-blocking, pausable & resumable)
       if (booksNeedingBinarySync.length > 0) {
-        // Ensure settingsRef has the latest credentials before queueing
         settingsRef.current = {
           ...settingsRef.current,
           tursoUrl: url,
@@ -1494,25 +1519,28 @@ function ObsidianReaderWorkspace() {
         success: true,
         message:
           booksNeedingBinarySync.length > 0
-            ? `Pushed ${noteCount} notes, ${bookCount} book records, ${habitCount} habit logs, and ${writingEntries.length} Atelier drafts. Encrypting & uploading ${booksNeedingBinarySync.length} book files in background chunks!`
-            : `All ${noteCount} notes, ${bookCount} encrypted books, ${habitCount} habit logs, and ${writingEntries.length} Atelier drafts are fully synced to Turso!`
+            ? `Pushed ${noteCount} notes, ${bookCount} books, ${allHighlights.length} highlights, ${habitCount} habit days & ${writingEntries.length} Solis drafts. Encrypting ${booksNeedingBinarySync.length} book files in background!`
+            : `All ${noteCount} notes, ${bookCount} books, ${allHighlights.length} highlights, ${habitCount} habit days & ${writingEntries.length} Solis drafts are synced to Turso!`
       };
     } catch (err: any) {
       console.error('Turso sync error:', err);
       return { success: false, message: `Turso sync error: ${err.message || 'Check database URL and token'}` };
     }
-  }, [notes, books, habitLogs, writingEntries, writingProfile, enqueueTursoEncryptedUpload]);
+  }, [notes, books, allHighlights, habitLogs, writingEntries, writingProfile, enqueueTursoEncryptedUpload]);
 
   // Turso Encrypted Pull Sync (Re-links connected series & marks cloud-backed books for on-demand decryption)
   const handlePullTurso = useCallback(async (url: string, token: string, passphrase: string) => {
     try {
       const client = getTursoClient(url, token);
       await initTursoSchema(client);
-      const pulledNotes = await fetchNotesFromTurso(client, passphrase);
-      const pulledBooks = await fetchBooksFromTurso(client, passphrase);
-      const pulledHabits = await fetchHabitsFromTurso(client, passphrase);
-      const syncedBookIds = await getSyncedBookIdsFromTurso(client);
-      const pulledWriting = await fetchWritingStateFromTurso(client, passphrase);
+      const [pulledNotes, pulledBooks, pulledHabits, pulledHighlights, syncedBookIds, pulledWriting] = await Promise.all([
+        fetchNotesFromTurso(client, passphrase),
+        fetchBooksFromTurso(client, passphrase),
+        fetchHabitsFromTurso(client, passphrase),
+        fetchHighlightsFromTurso(client, passphrase),
+        getSyncedBookIdsFromTurso(client),
+        fetchWritingStateFromTurso(client, passphrase)
+      ]);
 
       const flaggedBooks = connectSeriesEpisodes(
         pulledBooks.map(b => ({
@@ -1527,6 +1555,11 @@ function ObsidianReaderWorkspace() {
 
       setNotes(pulledNotes);
       setBooks(flaggedBooks);
+
+      if (pulledHighlights.length > 0) {
+        for (const h of pulledHighlights) await dbSaveHighlight(h);
+        setAllHighlights(pulledHighlights);
+      }
 
       const habitMap: Record<string, HabitDayLog> = {};
       for (const h of pulledHabits) habitMap[h.date] = h;
@@ -1543,7 +1576,7 @@ function ObsidianReaderWorkspace() {
       setIsTursoConnected(true);
       return {
         success: true,
-        message: `Decrypted ${pulledNotes.length} notes, ${flaggedBooks.length} books (${syncedBookIds.size} encrypted in cloud), ${pulledHabits.length} habit logs, and ${pulledWriting?.entries.length || 0} Atelier drafts from Turso.`
+        message: `Decrypted ${pulledNotes.length} notes, ${flaggedBooks.length} books (${syncedBookIds.size} encrypted in cloud), ${pulledHighlights.length} highlights, ${pulledHabits.length} habit days & ${pulledWriting?.entries.length || 0} Solis drafts from Turso.`
       };
     } catch (err: any) {
       console.error('Turso pull error:', err);
@@ -1801,10 +1834,10 @@ function ObsidianReaderWorkspace() {
 
   if (!isLoaded) {
     return (
-      <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#16161a] text-purple-400 font-mono text-sm">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 rounded-full border-2 border-purple-500 border-t-transparent animate-spin" />
-          <span>Loading Obsidian Vault...</span>
+      <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#111119] text-purple-300 font-mono text-sm">
+        <div className="flex flex-col items-center gap-3.5">
+          <LunarisLogo className="w-12 h-12 animate-pulse" />
+          <span className="tracking-wide">Opening Lunaris — Dark Moon Vault...</span>
         </div>
       </div>
     );
@@ -1814,7 +1847,7 @@ function ObsidianReaderWorkspace() {
     <div className="h-[100dvh] w-[100dvw] flex flex-col bg-[var(--bg-primary)] overflow-hidden">
       {/* Primary Workspace Row */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        {/* Obsidian Left Ribbon Bar (desktop only; replaced by MobileBottomNav on phones) */}
+        {/* Lunaris Left Ribbon Bar (desktop only; replaced by MobileBottomNav on phones) */}
         {!isImmersiveReading && (
           <RibbonBar
             primaryHub={primaryHub}
@@ -1831,6 +1864,7 @@ function ObsidianReaderWorkspace() {
             hasBooksOrNotes={books.length > 0 || notes.length > 0 || writingEntries.length > 0}
             onClearSlate={() => setIsClearSlateModalOpen(true)}
             onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
+            onOpenWriterApp={handleOpenWriterApp}
             onOpenAskBook={() => {
               if (!selectedBook && books.length > 0) {
                 setSelectedBook(books[0]);
@@ -2005,7 +2039,7 @@ function ObsidianReaderWorkspace() {
                   </>
                 )}
 
-                {/* 3. WRITING STUDIO HUB SUB-VIEWS */}
+                {/* 3. SOLIS WRITING STUDIO HUB SUB-VIEWS */}
                 {primaryHub === 'writing' && (
                   <>
                     <button
@@ -2013,9 +2047,9 @@ function ObsidianReaderWorkspace() {
                       onClick={() => setActiveView('writing-studio')}
                       className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-gradient-to-r from-amber-600 to-rose-600 text-white shadow-sm"
                     >
-                      <Feather className="w-3 h-3 shrink-0" />
-                      <span className="sm:hidden">Atelier • Lv.{writingProfile.level}</span>
-                      <span className="hidden sm:inline">Atelier Studio • Lv.{writingProfile.level} {writingProfile.rankTitle}</span>
+                      <SolisLogo className="w-3.5 h-3.5 shrink-0" />
+                      <span className="sm:hidden">Solis • Lv.{writingProfile.level}</span>
+                      <span className="hidden sm:inline">Solis Studio • Lv.{writingProfile.level} {writingProfile.rankTitle}</span>
                     </button>
 
                     <button
@@ -2041,10 +2075,11 @@ function ObsidianReaderWorkspace() {
                     <button
                       type="button"
                       onClick={handleOpenWriterApp}
-                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-700/50"
-                      title="Open dedicated Atelier Writer PWA on Vercel (auto-synced via shared Turso Cloud)"
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-700/50"
+                      title="Open dedicated Solis — Sunlit Atelier Writer PWA on Vercel (auto-synced via shared Turso Cloud)"
                     >
-                      <span>Writer App</span>
+                      <SolisLogo className="w-3.5 h-3.5 shrink-0" />
+                      <span>Solis App</span>
                       <ExternalLink className="w-3 h-3 shrink-0" />
                     </button>
                   </>
@@ -2204,19 +2239,19 @@ function ObsidianReaderWorkspace() {
               <div className="h-full overflow-y-auto p-4 sm:p-6 md:p-8">
                 {books.length === 0 && notes.length === 0 ? (
                   <div className="max-w-2xl mx-auto py-12 text-center space-y-6">
-                    <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-900 mx-auto flex items-center justify-center shadow-xl shadow-purple-950/50">
-                      <Upload className="w-8 h-8 text-white" />
+                    <div className="w-16 h-16 rounded-2xl bg-[#181628] border border-purple-500/30 mx-auto flex items-center justify-center shadow-xl shadow-purple-950/50">
+                      <LunarisLogo className="w-12 h-12" />
                     </div>
 
                     <div>
-                      <span className="text-[10px] font-mono uppercase tracking-widest text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800/40">
-                        Clean Slate Ready
+                      <span className="text-[10px] font-mono uppercase tracking-widest text-purple-300 bg-purple-950/60 px-2.5 py-0.5 rounded border border-purple-700/40">
+                        Lunaris • Dark Moon Reader
                       </span>
-                      <h1 className="text-2xl font-bold text-[var(--text-normal)] mt-2">
-                        Add Your Reading Content
+                      <h1 className="text-2xl font-bold text-[var(--text-normal)] mt-2.5">
+                        Welcome to Your Lunaris Vault
                       </h1>
                       <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto mt-2 leading-relaxed">
-                        Your vault is completely fresh. Upload your books and notes to start reading, highlighting, and tracking reading streaks offline with zero-knowledge encryption.
+                        Your dark-moon library is fresh and ready. Upload books, audiobooks, comics, and notes to read, highlight, and sync seamlessly with Solis Writer under zero-knowledge encryption.
                       </p>
                     </div>
 
@@ -2253,7 +2288,7 @@ function ObsidianReaderWorkspace() {
                         className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-[var(--border-focus)] text-left transition-all group"
                       >
                         <FolderOpen className="w-5 h-5 text-sky-400 mb-2 group-hover:scale-110 transition-transform" />
-                        <div className="font-semibold text-xs text-white">Link Local Folder</div>
+                        <div className="font-semibold text-xs text-[var(--text-normal)]">Link Local Folder</div>
                         <div className="text-[11px] text-[var(--text-faint)] mt-1">Connect disk folder</div>
                       </button>
                     </div>
@@ -2267,17 +2302,18 @@ function ObsidianReaderWorkspace() {
                         }}
                         className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-rose-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md"
                       >
-                        <Feather className="w-3.5 h-3.5" />
-                        <span>Open Atelier Writing Studio (Quests &amp; Rater)</span>
+                        <SolisLogo className="w-4 h-4" />
+                        <span>Open Solis Writing Studio (Quests &amp; Rater)</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={handleOpenWriterApp}
                         className="px-3.5 py-2 rounded-xl bg-amber-950/50 hover:bg-amber-900/50 border border-amber-700/50 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition-all"
-                        title="Open standalone Atelier Writer PWA on Vercel (synced via shared Turso Cloud)"
+                        title="Open standalone Solis — Sunlit Atelier Writer PWA on Vercel (synced via shared Turso Cloud)"
                       >
-                        <span>Writer App</span>
+                        <SolisLogo className="w-3.5 h-3.5" />
+                        <span>Solis Writer</span>
                         <ExternalLink className="w-3.5 h-3.5" />
                       </button>
 
@@ -2293,11 +2329,14 @@ function ObsidianReaderWorkspace() {
                 ) : (
                   <div className="space-y-5 sm:space-y-6 max-w-6xl mx-auto">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
-                      <div>
-                        <h1 className="text-lg sm:text-xl font-bold text-[var(--text-normal)]">Your Reading Vault</h1>
-                        <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                          {books.length} Books &amp; Media • {notes.length} Obsidian Notes • 🔥 {habitStats.currentStreak} Day Streak
-                        </p>
+                      <div className="flex items-center gap-3">
+                        <LunarisLogo className="w-9 h-9 shrink-0" />
+                        <div>
+                          <h1 className="text-lg sm:text-xl font-bold text-[var(--text-normal)]">Lunaris — Dark Moon Vault</h1>
+                          <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                            {books.length} Books &amp; Media • {notes.length} Notes • {allHighlights.length} Highlights • 🔥 {habitStats.currentStreak} Day Streak
+                          </p>
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap">
@@ -2328,17 +2367,18 @@ function ObsidianReaderWorkspace() {
                           }}
                           className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-600 to-rose-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all"
                         >
-                          <Feather className="w-3.5 h-3.5" />
-                          <span>Writing Studio (Lv.{writingProfile.level})</span>
+                          <SolisLogo className="w-3.5 h-3.5" />
+                          <span>Solis Studio (Lv.{writingProfile.level})</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={handleOpenWriterApp}
-                          className="px-2.5 py-1.5 rounded-lg bg-amber-950/50 border border-amber-700/50 text-amber-300 hover:bg-amber-900/50 text-xs font-semibold flex items-center gap-1 transition-all"
-                          title="Launch dedicated Atelier Writer PWA on Vercel (auto-synced)"
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-950/50 border border-amber-700/50 text-amber-300 hover:bg-amber-900/50 text-xs font-semibold flex items-center gap-1.5 transition-all"
+                          title="Launch dedicated Solis — Sunlit Atelier Writer PWA on Vercel (auto-synced)"
                         >
-                          <span>Writer App</span>
+                          <SolisLogo className="w-3.5 h-3.5" />
+                          <span>Solis Writer</span>
                           <ExternalLink className="w-3.5 h-3.5" />
                         </button>
 
@@ -3194,6 +3234,18 @@ function ObsidianReaderWorkspace() {
         onUpdateSettings={async (newSettings) => {
           settingsRef.current = newSettings;
           setSettings(newSettings);
+          document.documentElement.setAttribute('data-theme', newSettings.theme);
+          try {
+            localStorage.setItem('lunaris-theme', newSettings.theme);
+            const isLightTheme =
+              newSettings.theme === 'solis-light' ||
+              newSettings.theme === 'light' ||
+              newSettings.theme === 'paper';
+            const meta = document.querySelector('meta[name="color-scheme"]');
+            if (meta) meta.setAttribute('content', isLightTheme ? 'light' : 'dark');
+          } catch {
+            // Ignore storage errors
+          }
           await dbSaveSettings(newSettings);
           if (newSettings.tursoUrl && newSettings.tursoAuthToken && newSettings.encryptionPassphrase) {
             setIsTursoConnected(true);

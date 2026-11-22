@@ -24,10 +24,29 @@ import {
   AlertCircle,
   X,
   Timer,
+  Maximize2,
+  Minimize2,
+  Play,
+  Pause,
+  RotateCcw,
+  Quote,
+  Plus,
+  Trash2,
+  FileText,
+  Printer,
+  FileCode2,
+  Search
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { HabitStats } from '@/types/habit';
+import { SolisLogo } from '@/components/common/BrandMark';
+import {
+  getWipDrafts,
+  saveWipDraft,
+  deleteWipDraft,
+  WritingWipDraft
+} from '@/lib/storage/idb';
 import {
   OracleFormat,
   OracleMood,
@@ -276,6 +295,237 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
       }
     }
   }, []);
+
+  // =========================================================================
+  // SOLIS UPGRADES: Multi-Draft Auto-Save, Sunlit Focus, Sprint Timer, Citations & Export
+  // =========================================================================
+  const [wipDrafts, setWipDrafts] = useState<WritingWipDraft[]>([]);
+  const [activeDraftId, setActiveDraftId] = useState<string>(() => `wip-${Date.now()}`);
+  const [lastAutoSavedAt, setLastAutoSavedAt] = useState<number | null>(null);
+  const wipRestoredRef = useRef(false);
+
+  const [isFocusMode, setIsFocusMode] = useState(false);
+  const [sprintPresetMin, setSprintPresetMin] = useState<number>(15);
+  const [sprintSecondsLeft, setSprintSecondsLeft] = useState<number>(15 * 60);
+  const [sprintRunning, setSprintRunning] = useState(false);
+
+  const [isCitationDrawerOpen, setIsCitationDrawerOpen] = useState(false);
+  const [citationTab, setCitationTab] = useState<'highlights' | 'books' | 'notes'>('highlights');
+  const [citationQuery, setCitationQuery] = useState('');
+
+  // Load saved WIP drafts from IndexedDB and auto-restore latest unsaved draft on boot
+  useEffect(() => {
+    let active = true;
+    getWipDrafts().then((saved) => {
+      if (!active) return;
+      setWipDrafts(saved);
+      if (!wipRestoredRef.current && saved.length > 0 && !draftText && !draftTitle) {
+        wipRestoredRef.current = true;
+        const latest = saved[0];
+        setActiveDraftId(latest.id);
+        setDraftTitle(latest.title);
+        setDraftText(latest.content);
+        setWordGoal(latest.wordGoal || 250);
+        setLastAutoSavedAt(latest.updatedAt);
+        setSaveStatus('editing');
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Crash-safe debounced IndexedDB auto-save (600ms)
+  useEffect(() => {
+    if (!draftTitle.trim() && !draftText.trim()) return;
+    const timer = setTimeout(() => {
+      const updatedDraft: WritingWipDraft = {
+        id: activeDraftId,
+        title: draftTitle,
+        content: draftText,
+        wordGoal,
+        updatedAt: Date.now(),
+        questId: activeQuest?.id
+      };
+      saveWipDraft(updatedDraft)
+        .then((nextList) => {
+          setWipDrafts(nextList);
+          setLastAutoSavedAt(updatedDraft.updatedAt);
+        })
+        .catch(() => {});
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [activeDraftId, draftTitle, draftText, wordGoal, activeQuest?.id]);
+
+  // Writing Sprint Timer countdown
+  useEffect(() => {
+    if (!sprintRunning) return;
+    const interval = setInterval(() => {
+      setSprintSecondsLeft((prev) => {
+        if (prev <= 1) {
+          setSprintRunning(false);
+          showToast(`☀️ Writing sprint complete! You wrote ${liveWordCount} words.`);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [sprintRunning, showToast, liveWordCount]);
+
+  // Escape key exits Focus Mode or Citation Drawer
+  useEffect(() => {
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isCitationDrawerOpen) {
+          setIsCitationDrawerOpen(false);
+        } else if (isFocusMode) {
+          setIsFocusMode(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isFocusMode, isCitationDrawerOpen]);
+
+  const handleSelectWipDraft = useCallback((draft: WritingWipDraft) => {
+    setActiveDraftId(draft.id);
+    setDraftTitle(draft.title);
+    setDraftText(draft.content);
+    setWordGoal(draft.wordGoal || 250);
+    setLastAutoSavedAt(draft.updatedAt);
+    setRatedAnalysis(null);
+    setSaveStatus('editing');
+  }, []);
+
+  const handleCreateNewWipDraft = useCallback(() => {
+    const newId = `wip-${Date.now()}`;
+    setActiveDraftId(newId);
+    setDraftTitle('');
+    setDraftText('');
+    setRatedAnalysis(null);
+    setLastXpAward(null);
+    setActiveQuest(null);
+    setIsWeeklyTrialMode(false);
+    setLastAutoSavedAt(null);
+    setSaveStatus('idle');
+    setEditorMode('write');
+  }, []);
+
+  const handleDeleteWipDraft = useCallback(async (id: string) => {
+    const next = await deleteWipDraft(id);
+    setWipDrafts(next);
+    if (id === activeDraftId) {
+      if (next.length > 0) {
+        handleSelectWipDraft(next[0]);
+      } else {
+        handleCreateNewWipDraft();
+      }
+    }
+  }, [activeDraftId, handleSelectWipDraft, handleCreateNewWipDraft]);
+
+  const handleInsertHighlightQuote = useCallback((quote: string, sourceTitle: string) => {
+    const block = `\n> "${quote.trim()}"\n— [[${sourceTitle}]]\n\n`;
+    setDraftText((prev) => `${prev}${prev.endsWith('\n') || !prev ? '' : '\n'}${block}`);
+    lastKeystrokeRef.current = Date.now();
+    setSaveStatus('editing');
+    showToast(`Inserted citation from [[${sourceTitle}]] (+15 XP graph link)`);
+  }, [showToast]);
+
+  const handleExportMarkdown = useCallback(() => {
+    const safeTitle = (draftTitle.trim() || `Solis-Draft-${temporalCtx.todayIso}`).replace(/[\\/:*?"<>|]/g, '-');
+    const md = `---\ntitle: "${draftTitle.trim() || safeTitle}"\ndate: ${temporalCtx.todayIso}\napp: Solis Atelier Writer\nwords: ${liveWordCount}\n---\n\n# ${draftTitle.trim() || safeTitle}\n\n${draftText}\n`;
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeTitle}.md`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Exported ${safeTitle}.md`);
+  }, [draftTitle, draftText, liveWordCount, temporalCtx.todayIso, showToast]);
+
+  const handleExportHtml = useCallback(() => {
+    const titleStr = draftTitle.trim() || `Solis Draft (${temporalCtx.todayIso})`;
+    const safeFile = titleStr.replace(/[\\/:*?"<>|]/g, '-');
+    const escapedHtml = draftText
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .split(/\n{2,}/)
+      .map((p) => `<p>${p.replace(/\n/g, '<br/>')}</p>`)
+      .join('\n');
+    const docHtml = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${titleStr}</title>
+<style>
+  body { background:#fcfaf4; color:#292118; font-family:Georgia, 'Iowan Old Style', serif; line-height:1.85; max-width:68ch; margin:3rem auto; padding:0 1.5rem; }
+  h1 { font-size:2rem; line-height:1.25; margin-bottom:0.4rem; color:#1f1810; }
+  .meta { font-family:system-ui,sans-serif; font-size:0.85rem; color:#8f7c66; margin-bottom:2rem; border-bottom:1px solid #dfd2bb; padding-bottom:0.75rem; }
+  p { margin:0 0 1.25rem; }
+</style>
+</head>
+<body>
+  <h1>${titleStr}</h1>
+  <div class="meta">Written in Solis Atelier • ${temporalCtx.formattedDate} • ${liveWordCount} words</div>
+  ${escapedHtml}
+</body>
+</html>`;
+    const blob = new Blob([docHtml], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeFile}.html`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Exported ${safeFile}.html`);
+  }, [draftTitle, draftText, liveWordCount, temporalCtx.todayIso, temporalCtx.formattedDate, showToast]);
+
+  const handlePrintPdf = useCallback(() => {
+    const titleStr = draftTitle.trim() || `Solis Draft (${temporalCtx.todayIso})`;
+    const escapedHtml = draftText
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .split(/\n{2,}/)
+      .map((p) => `<p>${p.replace(/\n/g, '<br/>')}</p>`)
+      .join('\n');
+    const win = window.open('', '_blank', 'width=820,height=900');
+    if (!win) {
+      showToast('Allow popups to open the Print / Save as PDF view.');
+      return;
+    }
+    win.document.write(`<!doctype html><html><head><title>${titleStr}</title><style>
+      body { font-family: Georgia, serif; color: #1a1510; max-width: 65ch; margin: 2.5rem auto; line-height: 1.8; padding: 0 1.5rem; }
+      h1 { font-size: 1.85rem; margin-bottom: 0.35rem; }
+      .meta { font-family: system-ui, sans-serif; font-size: 0.82rem; color: #666; border-bottom: 1px solid #ddd; padding-bottom: 0.6rem; margin-bottom: 1.8rem; }
+      p { margin-bottom: 1.1rem; }
+    </style></head><body><h1>${titleStr}</h1><div class="meta">Solis Sunlit Atelier • ${temporalCtx.formattedDate} • ${liveWordCount} words</div>${escapedHtml}</body></html>`);
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 250);
+  }, [draftTitle, draftText, liveWordCount, temporalCtx.todayIso, temporalCtx.formattedDate, showToast]);
+
+  const filteredHighlights = useMemo(() => {
+    const q = citationQuery.trim().toLowerCase();
+    return highlights.filter((h) => {
+      const bookTitle = books.find((b) => b.id === h.bookId)?.title || '';
+      if (!q) return true;
+      return h.text.toLowerCase().includes(q) || bookTitle.toLowerCase().includes(q) || (h.note || '').toLowerCase().includes(q);
+    });
+  }, [highlights, books, citationQuery]);
+
+  const filteredCitationNotes = useMemo(() => {
+    const q = citationQuery.trim().toLowerCase();
+    return notes.filter((n) => !q || n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q));
+  }, [notes, citationQuery]);
+
+  const filteredCitationBooks = useMemo(() => {
+    const q = citationQuery.trim().toLowerCase();
+    return books.filter((b) => !q || b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q));
+  }, [books, citationQuery]);
 
   // CSS Custom Highlight API inside Critique Lens (zero DOM mutation!)
   useEffect(() => {
@@ -629,13 +879,11 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
         {/* TOP TIME-AWARE RPG HEADER */}
         <header className="p-4 sm:p-5 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-500 via-orange-600 to-rose-700 flex items-center justify-center text-white shadow-lg shadow-orange-950/40 shrink-0">
-              <Feather className="w-6 h-6" />
-            </div>
+            <SolisLogo className="w-12 h-12 shrink-0 shadow-md rounded-2xl" />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-bold text-[var(--text-normal)]">
-                  Atelier Writing Studio
+                  Solis — Sunlit Atelier
                 </h1>
                 <span className="px-2 py-0.5 rounded-full text-xs font-mono font-semibold bg-amber-950/60 text-amber-300 border border-amber-700/50">
                   Lv.{writingProfile.level} {writingProfile.rankTitle}
@@ -915,6 +1163,107 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
                   </div>
                 )}
 
+                {/* Multi-Draft Crash-Safe WIP Bar + Sunlit Focus & Lunaris Citations Triggers */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)] text-xs">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
+                    <button
+                      type="button"
+                      onClick={handleCreateNewWipDraft}
+                      className="px-2 py-1 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-[var(--text-normal)] font-medium flex items-center gap-1 shrink-0 transition-colors"
+                      title="Start a new auto-saved WIP draft"
+                    >
+                      <Plus className="w-3 h-3 text-[var(--accent)]" />
+                      <span>New Draft</span>
+                    </button>
+
+                    {wipDrafts.slice(0, 5).map((d) => {
+                      const isActive = d.id === activeDraftId;
+                      return (
+                        <div
+                          key={d.id}
+                          className={`flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-lg border shrink-0 transition-colors ${
+                            isActive
+                              ? 'bg-[var(--accent-faint)] border-[var(--accent)] text-[var(--text-normal)] font-semibold'
+                              : 'bg-[var(--bg-primary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectWipDraft(d)}
+                            className="max-w-[115px] truncate text-left"
+                            title={`${d.title || 'Untitled Draft'} • Auto-saved`}
+                          >
+                            {d.title || 'Untitled Draft'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteWipDraft(d.id)}
+                            aria-label={`Delete draft ${d.title || 'Untitled Draft'}`}
+                            className="p-0.5 rounded hover:text-rose-400 text-[var(--text-faint)]"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {/* Writing Sprint Timer Compact Controls */}
+                    <div className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)]">
+                      <Timer className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="font-mono text-[11px] font-semibold text-[var(--text-normal)] tabular-nums">
+                        {String(Math.floor(sprintSecondsLeft / 60)).padStart(2, '0')}:
+                        {String(sprintSecondsLeft % 60).padStart(2, '0')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSprintRunning((r) => !r)}
+                        aria-label={sprintRunning ? 'Pause writing sprint' : 'Start writing sprint'}
+                        className="p-0.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--accent)]"
+                        title={sprintRunning ? 'Pause Sprint Timer' : 'Start Writing Sprint Timer'}
+                      >
+                        {sprintRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSprintRunning(false);
+                          setSprintSecondsLeft(sprintPresetMin * 60);
+                        }}
+                        aria-label="Reset sprint timer"
+                        className="p-0.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-faint)] hover:text-[var(--text-normal)]"
+                        title="Reset Sprint Timer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    {/* Linked Lunaris Highlights & Citations Drawer Button */}
+                    <button
+                      type="button"
+                      onClick={() => setIsCitationDrawerOpen(true)}
+                      className="px-2.5 py-1 rounded-lg bg-purple-950/50 border border-purple-700/40 text-purple-300 font-medium flex items-center gap-1.5 hover:opacity-90 transition-all"
+                      title="Browse books, notes & highlights synced from Lunaris Reader to cite in your draft"
+                    >
+                      <Quote className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">Lunaris Citations</span>
+                      <span className="font-mono text-[10px] opacity-85">({highlights.length + notes.length})</span>
+                    </button>
+
+                    {/* Sunlit Fullscreen Focus Mode Trigger */}
+                    <button
+                      type="button"
+                      onClick={() => setIsFocusMode(true)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-950/60 border border-amber-700/50 text-amber-300 font-semibold flex items-center gap-1 hover:opacity-90 transition-all"
+                      title="Enter Sunlit Focus Mode (Distraction-Free Fullscreen Canvas)"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">Sunlit Focus</span>
+                    </button>
+                  </div>
+                </div>
+
                 {/* Draft Title + Mode Switcher + Goal Selector */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <input
@@ -925,7 +1274,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
                       lastKeystrokeRef.current = Date.now();
                       setSaveStatus('editing');
                     }}
-                    placeholder="Title your draft (auto-saved as an Obsidian Vault note)..."
+                    placeholder="Title your draft (auto-saved continuously & synced to Lunaris Vault)..."
                     className="flex-1 min-w-[200px] bg-transparent text-base font-bold text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none border-b border-transparent focus:border-[var(--accent)] pb-1"
                   />
 
@@ -975,15 +1324,21 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
 
                 {/* Live Word Goal Native <progress> Bar */}
                 <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-[var(--text-muted)]">
                     <span>
                       <strong className="text-[var(--text-normal)]">{liveWordCount}</strong> / {wordGoal} words ({wordGoalPct}%)
                     </span>
                     <span className="flex items-center gap-2">
-                      <span>Active typing: {formatLocalizedDuration(activeSessionSec, 'short')}</span>
+                      <span>Active: {formatLocalizedDuration(activeSessionSec, 'short')}</span>
                       <span className="text-[var(--text-faint)]">•</span>
-                      <span className={saveStatus === 'saved' ? 'text-emerald-400' : 'text-[var(--text-faint)]'}>
-                        {saveStatus === 'saved' ? 'Saved to Vault' : saveStatus === 'editing' ? 'Drafting...' : 'Clean Slate'}
+                      <span className={saveStatus === 'saved' ? 'text-emerald-400 font-medium' : 'text-[var(--text-faint)]'}>
+                        {saveStatus === 'saved'
+                          ? 'Saved & Synced'
+                          : lastAutoSavedAt
+                          ? `Auto-saved ${formatLocalTimeFromEpoch(lastAutoSavedAt)}`
+                          : saveStatus === 'editing'
+                          ? 'Drafting...'
+                          : 'Clean Slate'}
                       </span>
                     </span>
                   </div>
@@ -1003,7 +1358,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <span className="text-[var(--text-faint)] flex items-center gap-1 mr-1">
                       <Link2 className="w-3.5 h-3.5" />
-                      <span>Link Vault:</span>
+                      <span>Link Lunaris:</span>
                     </span>
                     {vaultLinkSuggestions.map((item) => (
                       <button
@@ -1029,13 +1384,13 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
                       setSaveStatus('editing');
                       setRatedAnalysis(null);
                     }}
-                    placeholder="Begin writing here—clean slate, 100% offline. Reference books or notes with [[wikilinks]] to weave your essay into the Knowledge Graph. Press Ctrl+S to Rate & Save or Ctrl+Enter to inspect sentence cadence."
-                    className="mwg-autosize rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none p-4 text-sm leading-relaxed text-[var(--text-normal)] placeholder:text-[var(--text-faint)] font-serif"
+                    placeholder="Begin writing in Solis—crash-safe auto-save is active. Cite highlights from Lunaris or link books with [[wikilinks]]. Press Ctrl+S to Rate & Save or open Sunlit Focus Mode."
+                    className="mwg-autosize rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none p-4 text-base sm:text-sm leading-relaxed text-[var(--text-normal)] placeholder:text-[var(--text-faint)] font-serif"
                   />
                 ) : (
                   <div className="rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] p-4 space-y-3">
                     <div className="flex flex-wrap items-center gap-3 text-xs pb-2 border-b border-[var(--border-subtle)]">
-                      <span className="font-semibold text-[var(--text-normal)]">Cadence & Critique Lens:</span>
+                      <span className="font-semibold text-[var(--text-normal)]">Cadence &amp; Critique Lens:</span>
                       <span className="px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-700/40 text-emerald-300">
                         Short (≤9w)
                       </span>
@@ -1087,26 +1442,45 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
                   </div>
                 )}
 
-                {/* ACTION FOOTER */}
+                {/* ACTION FOOTER (with 1-Click Markdown / HTML / Print-PDF Exports) */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <div className="text-xs text-[var(--text-faint)]">
-                    Shortcuts: <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-tertiary)] text-[var(--text-normal)] font-mono">Ctrl+S</kbd> Rate &amp; Save •{' '}
-                    <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-tertiary)] text-[var(--text-normal)] font-mono">Ctrl+Enter</kbd> Lens
-                  </div>
-
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <button
                       type="button"
-                      onClick={() => {
-                        setDraftTitle('');
-                        setDraftText('');
-                        setRatedAnalysis(null);
-                        setLastXpAward(null);
-                        setActiveQuest(null);
-                        setIsWeeklyTrialMode(false);
-                        setSaveStatus('idle');
-                        setEditorMode('write');
-                      }}
+                      onClick={handleExportMarkdown}
+                      disabled={!draftText.trim()}
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-[var(--text-muted)] hover:text-[var(--text-normal)] flex items-center gap-1 disabled:opacity-40 transition-colors"
+                      title="Download Markdown (.md) with YAML frontmatter"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>.md</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportHtml}
+                      disabled={!draftText.trim()}
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-[var(--text-muted)] hover:text-[var(--text-normal)] flex items-center gap-1 disabled:opacity-40 transition-colors"
+                      title="Export clean styled HTML document"
+                    >
+                      <FileCode2 className="w-3.5 h-3.5" />
+                      <span>.html</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePrintPdf}
+                      disabled={!draftText.trim()}
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-[var(--text-muted)] hover:text-[var(--text-normal)] flex items-center gap-1 disabled:opacity-40 transition-colors"
+                      title="Print or Save as PDF"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Print / PDF</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleCreateNewWipDraft}
                       className="px-3 py-2 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-xs text-[var(--text-muted)] hover:text-[var(--text-normal)] transition-colors"
                     >
                       New Blank Draft
@@ -1115,7 +1489,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
                     <button
                       type="button"
                       onClick={handleRateAndSave}
-                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-orange-950/40 transition-all"
+                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md transition-all"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>Rate, Earn XP &amp; Save to Vault</span>
@@ -1771,6 +2145,329 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
           </button>
         </div>
       </div>
+
+      {/* =================================================================== */}
+      {/* SUNLIT FOCUS MODE (Distraction-Free Fullscreen Canvas + Ring/Sprint)*/}
+      {/* =================================================================== */}
+      {isFocusMode && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Solis Sunlit Focus Mode"
+          className="fixed inset-0 z-50 bg-[var(--surface-pane)] text-[var(--text-normal)] flex flex-col animate-in fade-in"
+        >
+          {/* Minimal Floating Focus Header */}
+          <div className="px-3 sm:px-6 py-2.5 safe-top border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]/85 backdrop-blur-md flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <SolisLogo className="w-7 h-7 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[var(--text-normal)] truncate">
+                  Sunlit Focus Mode
+                </div>
+                <div className="text-[11px] text-[var(--text-faint)] truncate">
+                  {liveWordCount} / {wordGoal} words • {lastAutoSavedAt ? `Auto-saved ${formatLocalTimeFromEpoch(lastAutoSavedAt)}` : 'Auto-save ready'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              {/* Accessible Circular Word-Goal Progress Ring (modern-web-guidance: progress-ring) */}
+              <div
+                className="solis-ring-wrapper"
+                title={`Word goal progress: ${liveWordCount}/${wordGoal} words (${wordGoalPct}%)`}
+              >
+                <progress
+                  className="solis-progress-ring"
+                  value={wordGoalPct}
+                  max={100}
+                  aria-label="Word count goal progress"
+                  aria-valuetext={`${liveWordCount} of ${wordGoal} words (${wordGoalPct}%)`}
+                  style={{ ['--ring-value' as string]: wordGoalPct }}
+                />
+                <span className="solis-ring-content" aria-hidden="true">
+                  {wordGoalPct}%
+                </span>
+              </div>
+
+              {/* Writing Sprint Timer with 10/15/25/45m Presets */}
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-xs">
+                <select
+                  aria-label="Sprint duration"
+                  value={sprintPresetMin}
+                  onChange={(e) => {
+                    const mins = Number(e.target.value);
+                    setSprintPresetMin(mins);
+                    setSprintRunning(false);
+                    setSprintSecondsLeft(mins * 60);
+                  }}
+                  className="bg-transparent text-[11px] font-medium text-[var(--text-muted)] focus:outline-none"
+                >
+                  {[10, 15, 25, 45].map((m) => (
+                    <option key={m} value={m}>
+                      {m}m
+                    </option>
+                  ))}
+                </select>
+                <span className="font-mono font-bold text-[var(--text-normal)] tabular-nums">
+                  {String(Math.floor(sprintSecondsLeft / 60)).padStart(2, '0')}:
+                  {String(sprintSecondsLeft % 60).padStart(2, '0')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSprintRunning((r) => !r)}
+                  aria-label={sprintRunning ? 'Pause sprint' : 'Start sprint'}
+                  className="p-1 rounded-lg bg-[var(--accent)] text-white"
+                >
+                  {sprintRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSprintRunning(false);
+                    setSprintSecondsLeft(sprintPresetMin * 60);
+                  }}
+                  aria-label="Reset sprint timer"
+                  className="p-1 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)]"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsCitationDrawerOpen(true)}
+                className="px-2.5 py-1.5 rounded-xl bg-purple-950/50 border border-purple-700/40 text-purple-300 text-xs font-medium flex items-center gap-1.5"
+              >
+                <Quote className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Citations</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRateAndSave}
+                className="px-3 py-1.5 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Rate &amp; Save</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsFocusMode(false)}
+                className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-[var(--text-normal)] text-xs font-medium flex items-center gap-1"
+                title="Exit Sunlit Focus Mode (Esc)"
+              >
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Exit</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Distraction-Free Sunlit Serif Writing Canvas */}
+          <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-8 sm:py-12 safe-bottom">
+            <div className="max-w-2xl mx-auto space-y-5">
+              <input
+                type="text"
+                value={draftTitle}
+                onChange={(e) => {
+                  setDraftTitle(e.target.value);
+                  lastKeystrokeRef.current = Date.now();
+                  setSaveStatus('editing');
+                }}
+                placeholder="Untitled Solis Essay..."
+                className="w-full bg-transparent text-2xl sm:text-3xl font-bold font-serif text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none border-b border-[var(--border-subtle)] pb-3"
+              />
+              <textarea
+                value={draftText}
+                onChange={(e) => {
+                  setDraftText(e.target.value);
+                  lastKeystrokeRef.current = Date.now();
+                  setSaveStatus('editing');
+                  setRatedAnalysis(null);
+                }}
+                placeholder="Write freely in the warm stillness of Solis. Tap Citations anytime to weave highlights from Lunaris directly into your prose..."
+                className="w-full min-h-[60dvh] bg-transparent text-base sm:text-lg leading-8 sm:leading-9 font-serif text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none resize-none"
+                autoFocus
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* LINKED LUNARIS HIGHLIGHTS & CITATION DRAWER                         */}
+      {/* =================================================================== */}
+      {isCitationDrawerOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex justify-end bg-black/55 backdrop-blur-xs animate-in fade-in"
+          onClick={() => setIsCitationDrawerOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Lunaris Reader Highlights and Citations"
+            onClick={(e) => e.stopPropagation()}
+            className="w-[min(26rem,92dvw)] h-full bg-[var(--surface-pane)] border-l border-[var(--border-subtle)] shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Drawer Header */}
+            <div className="px-4 py-3.5 safe-top border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-[var(--text-normal)] flex items-center gap-1.5">
+                  <Quote className="w-4 h-4 text-purple-400 shrink-0" />
+                  <span>Lunaris Citations</span>
+                </h2>
+                <p className="text-[11px] text-[var(--text-muted)] truncate">
+                  Tap any highlight, book, or note to insert into your draft
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCitationDrawerOpen(false)}
+                aria-label="Close citations drawer"
+                className="touch-target p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Search & Tabs */}
+            <div className="p-3 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)] space-y-2 shrink-0">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[var(--text-faint)] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={citationQuery}
+                  onChange={(e) => setCitationQuery(e.target.value)}
+                  placeholder="Filter Lunaris highlights, books, notes..."
+                  className="w-full pl-8 pr-3 py-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-base sm:text-xs text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 bg-[var(--bg-secondary)] p-0.5 rounded-lg border border-[var(--border-subtle)] text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setCitationTab('highlights')}
+                  className={`py-1.5 rounded-md font-medium transition-colors ${
+                    citationTab === 'highlights' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  Highlights ({filteredHighlights.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCitationTab('books')}
+                  className={`py-1.5 rounded-md font-medium transition-colors ${
+                    citationTab === 'books' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  Books ({filteredCitationBooks.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCitationTab('notes')}
+                  className={`py-1.5 rounded-md font-medium transition-colors ${
+                    citationTab === 'notes' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  Notes ({filteredCitationNotes.length})
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable Citation Cards */}
+            <div className="flex-1 overflow-y-auto p-3 space-y-2.5 safe-bottom text-xs">
+              {citationTab === 'highlights' && (
+                filteredHighlights.length > 0 ? (
+                  filteredHighlights.map((h) => {
+                    const sourceBook = books.find((b) => b.id === h.bookId)?.title || 'Lunaris Reading Vault';
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => handleInsertHighlightQuote(h.text, sourceBook)}
+                        className="w-full text-left p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] transition-all space-y-1.5 group"
+                      >
+                        <p className="text-xs text-[var(--text-normal)] font-serif leading-relaxed">
+                          &ldquo;{h.text}&rdquo;
+                        </p>
+                        {h.note && (
+                          <p className="text-[11px] text-[var(--text-muted)] italic">
+                            Note: {h.note}
+                          </p>
+                        )}
+                        <div className="flex items-center justify-between gap-2 pt-1 text-[10px]">
+                          <span className="font-mono text-purple-300 truncate">[[{sourceBook}]]</span>
+                          <span className="text-[var(--accent)] font-semibold shrink-0 group-hover:underline">
+                            + Cite (+15 XP)
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <div className="p-6 text-center text-[var(--text-muted)] space-y-1.5">
+                    <Quote className="w-6 h-6 mx-auto text-[var(--text-faint)]" />
+                    <p className="font-semibold text-[var(--text-normal)]">No synced highlights yet</p>
+                    <p className="text-[11px]">
+                      Highlight passages in Lunaris Reader and tap Sync — they will appear right here for 1-click citations.
+                    </p>
+                  </div>
+                )
+              )}
+
+              {citationTab === 'books' && (
+                filteredCitationBooks.length > 0 ? (
+                  filteredCitationBooks.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => {
+                        handleInsertWikilink(b.title);
+                        showToast(`Linked [[${b.title}]] in your draft (+15 XP)`);
+                      }}
+                      className="w-full text-left p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] transition-all flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--text-normal)] truncate">{b.title}</div>
+                        <div className="text-[11px] text-[var(--text-faint)] truncate">{b.author}</div>
+                      </div>
+                      <span className="text-[10px] font-mono text-[var(--accent)] shrink-0">+ [[Link]]</span>
+                    </button>
+                  ))
+                ) : (
+                  <p className="p-6 text-center text-[var(--text-faint)]">No synced Lunaris books found.</p>
+                )
+              )}
+
+              {citationTab === 'notes' && (
+                filteredCitationNotes.length > 0 ? (
+                  filteredCitationNotes.map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={() => {
+                        handleInsertWikilink(n.title);
+                        showToast(`Linked [[${n.title}]] in your draft (+15 XP)`);
+                      }}
+                      className="w-full text-left p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] transition-all space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--text-normal)] truncate">{n.title}</span>
+                        <span className="text-[10px] font-mono text-[var(--accent)] shrink-0">+ [[Link]]</span>
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)] line-clamp-2">
+                        {n.content.replace(/^---[\s\S]*?---/, '').trim()}
+                      </p>
+                    </button>
+                  ))
+                ) : (
+                  <p className="p-6 text-center text-[var(--text-faint)]">No vault notes found.</p>
+                )
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

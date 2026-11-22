@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="solisBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fffdf7" />
+      <stop offset="55%" stop-color="#fef3c7" />
+      <stop offset="100%" stop-color="#fde68a" />
+    </linearGradient>
+    <linearGradient id="sunHalo" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="55%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#d97706" />
+    </linearGradient>
+    <linearGradient id="quillGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7c2d12" />
+      <stop offset="50%" stop-color="#b45309" />
+      <stop offset="100%" stop-color="#d97706" />
+    </linearGradient>
+    <filter id="sunGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="12" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="124" fill="url(#solisBg)" />
+  <rect x="18" y="18" width="476" height="476" rx="108" fill="none" stroke="#d97706" stroke-opacity="0.28" stroke-width="3" />
+  <!-- Geometric Solar Rays -->
+  <g stroke="#d97706" stroke-width="10" stroke-linecap="round" opacity="0.82">
+    <line x1="256" y1="62" x2="256" y2="96" />
+    <line x1="256" y1="416" x2="256" y2="450" />
+    <line x1="62" y1="256" x2="96" y2="256" />
+    <line x1="416" y1="256" x2="450" y2="256" />
+    <line x1="119" y1="119" x2="143" y2="143" />
+    <line x1="369" y1="369" x2="393" y2="393" />
+    <line x1="393" y1="119" x2="369" y2="143" />
+    <line x1="143" y1="369" x2="119" y2="393" />
+  </g>
+  <!-- Radiant Sun Disc -->
+  <circle cx="256" cy="256" r="134" fill="url(#sunHalo)" filter="url(#sunGlow)" />
+  <circle cx="256" cy="256" r="106" fill="#fffbeb" opacity="0.88" />
+  <!-- Geometric Fountain Nib & Sunlit Quill -->
+  <path
+    d="M334 156 C282 162 234 202 208 256 L174 344 L260 310 C312 284 342 230 334 156 Z"
+    fill="url(#quillGrad)"
+  />
+  <path
+    d="M174 344 L294 218"
+    stroke="#fef3c7"
+    stroke-width="9"
+    stroke-linecap="round"
+  />
+  <circle cx="268" cy="244" r="10" fill="#fffbeb" />
+  <!-- Crisp Sunlight Spark -->
+  <polygon points="366,136 371,149 384,154 371,159 366,172 361,159 348,154 361,149" fill="#b45309" opacity="0.85" />
+</svg>
