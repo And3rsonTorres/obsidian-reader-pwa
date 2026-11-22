@@ -14,7 +14,8 @@ import {
   Settings,
   X,
   HelpCircle,
-  Command
+  Command,
+  ExternalLink
 } from 'lucide-react';
 import { PrimaryHub, ActiveView } from '@/types/workspace';
 
@@ -32,6 +33,7 @@ interface MobileBottomNavProps {
   onOpenSettingsModal: () => void;
   onOpenCommandPalette: () => void;
   onStartTour: () => void;
+  onOpenWriterApp?: () => void;
 }
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
@@ -47,7 +49,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   onOpenSpotlightSearch,
   onOpenSettingsModal,
   onOpenCommandPalette,
-  onStartTour
+  onStartTour,
+  onOpenWriterApp
 }) => {
   const [showMoreSheet, setShowMoreSheet] = useState(false);
 
@@ -77,6 +80,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {onOpenWriterApp && (
+              <button
+                type="button"
+                onClick={() => { setShowMoreSheet(false); onOpenWriterApp(); }}
+                className="touch-target w-full p-3 rounded-xl bg-gradient-to-r from-amber-600 to-rose-600 text-white font-semibold text-xs flex items-center justify-between shadow-sm"
+              >
+                <span className="flex items-center gap-2">
+                  <Feather className="w-4 h-4 shrink-0" />
+                  <span>Open Atelier Writer App (Synced)</span>
+                </span>
+                <ExternalLink className="w-4 h-4 shrink-0" />
+              </button>
+            )}
 
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <button

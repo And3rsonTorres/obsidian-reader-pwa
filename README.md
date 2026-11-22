@@ -2,7 +2,8 @@
 
 An advanced, local-first Progressive Web App (PWA) reader for **EPUB, PDF, Audiobooks with synchronized transcripts, Comics (CBZ/CBR), and Markdown**, featuring an authentic **Obsidian-like dark workspace**, split-pane layout, bi-directional `[[wikilinks]]`, an interactive **2D Force-Directed Knowledge Graph**, and **Turso Edge Database synchronization with Zero-Knowledge Client-Side Encryption (AES-GCM-256)**.
 
-🌐 **Live Production App:** [https://obsidian-reader-pwa-and3rsontorres-projects.vercel.app](https://obsidian-reader-pwa-and3rsontorres-projects.vercel.app)
+🌐 **Live Reader PWA:** [https://obsidian-reader-pwa.vercel.app](https://obsidian-reader-pwa.vercel.app)  
+✍️ **Live Atelier Writer PWA (Linked):** [https://obsidian-writer-pwa.vercel.app](https://obsidian-writer-pwa.vercel.app)
 
 ---
 

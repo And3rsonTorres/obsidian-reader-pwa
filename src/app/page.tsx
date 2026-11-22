@@ -32,7 +32,8 @@ import {
   Palette,
   ShieldCheck,
   CloudUpload,
-  Feather
+  Feather,
+  ExternalLink
 } from 'lucide-react';
 
 // Types
@@ -48,6 +49,7 @@ import { workerBuildSearchIndex, workerEncryptData, workerDecryptData } from '@/
 import { formatTime } from '@/lib/parsers/audioParser';
 import { ensureModernWebPolyfills, getLocalTodayIso } from '@/lib/modernWeb';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
+import { IS_WRITER_APP, buildCrossAppUrl } from '@/lib/appLinks';
 
 // Storage, Crypto & Turso Database
 import { 
@@ -111,6 +113,7 @@ import {
   getSyncedBookIdsFromTurso,
   syncWritingStateToTurso,
   fetchWritingStateFromTurso,
+  decodeDirectSyncCode,
   MANAGED_TURSO_URL,
   MANAGED_TURSO_TOKEN,
   checkManagedTursoAvailable
@@ -142,6 +145,7 @@ import { ActiveReader } from '@/components/readers/ActiveReader';
 import { MarkdownEditor } from '@/components/notes/MarkdownEditor';
 import { KnowledgeGraphView } from '@/components/notes/KnowledgeGraphView';
 import { WritingStudio } from '@/components/writing/WritingStudio';
+import { StandaloneWriterApp } from '@/components/writing/StandaloneWriterApp';
 import { HabitMeter } from '@/components/habits/HabitMeter';
 import { StreakInfographicCard } from '@/components/habits/StreakInfographicCard';
 import { FlashcardDeck } from '@/components/spacedRepetition/FlashcardDeck';
@@ -157,6 +161,13 @@ import { BookDetailsDrawer } from '@/components/modals/BookDetailsDrawer';
 import { AskBookDrawer } from '@/components/ai/AskBookDrawer';
 
 export default function Home() {
+  if (IS_WRITER_APP) {
+    return <StandaloneWriterApp />;
+  }
+  return <ObsidianReaderWorkspace />;
+}
+
+function ObsidianReaderWorkspace() {
   // Core Data
   const [books, setBooks] = useState<Book[]>([]);
   const [notes, setNotes] = useState<VaultNote[]>([]);
@@ -675,6 +686,9 @@ export default function Home() {
       if (storedNotes.length > 0) {
         setSelectedNote(storedNotes[0]);
       }
+      let requestedNoteId: string | null = null;
+      let handoffSettings: WorkspaceSettings | null = null;
+
       if (typeof window !== 'undefined') {
         // Collapse left sidebar by default on phones/small tablets so main content gets full viewport width
         if (!window.matchMedia('(min-width: 768px)').matches) {
@@ -683,22 +697,45 @@ export default function Home() {
 
         const urlParams = new URLSearchParams(window.location.search);
         const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-        const codeParam =
-          hashParams.get('sync') ||
-          hashParams.get('code') ||
-          urlParams.get('sync') ||
-          urlParams.get('code');
+        requestedNoteId = urlParams.get('noteId');
 
-        if (codeParam) {
-          setSyncInitialCode(codeParam);
-          setIsDeviceSyncModalOpen(true);
-          // Immediately scrub the encrypted pairing payload from URL / browser history
-          urlParams.delete('sync');
-          urlParams.delete('code');
-          const cleanQuery = urlParams.toString();
-          const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}`;
-          window.history.replaceState({}, '', cleanUrl);
+        // 1. Silent 1-tap handoff from linked Atelier Writer PWA (#handoff=OBSYNC1_...)
+        const handoffToken = hashParams.get('handoff');
+        if (handoffToken) {
+          const decoded = decodeDirectSyncCode(handoffToken);
+          if (decoded && decoded.tursoUrl && decoded.tursoAuthToken && decoded.encryptionPassphrase) {
+            handoffSettings = {
+              ...storedSettings,
+              tursoUrl: decoded.tursoUrl.trim(),
+              tursoAuthToken: decoded.tursoAuthToken.trim(),
+              encryptionPassphrase: decoded.encryptionPassphrase.trim()
+            };
+            settingsRef.current = handoffSettings;
+            setSettings(handoffSettings);
+            await dbSaveSettings(handoffSettings);
+            setIsTursoConnected(true);
+          }
+          window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
+        } else {
+          // 2. Explicit Device Sync QR / Magic Link (#sync=... or ?sync=...)
+          const codeParam =
+            hashParams.get('sync') ||
+            hashParams.get('code') ||
+            urlParams.get('sync') ||
+            urlParams.get('code');
+
+          if (codeParam) {
+            setSyncInitialCode(codeParam);
+            setIsDeviceSyncModalOpen(true);
+            // Immediately scrub the encrypted pairing payload from URL / browser history
+            urlParams.delete('sync');
+            urlParams.delete('code');
+            const cleanQuery = urlParams.toString();
+            const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}`;
+            window.history.replaceState({}, '', cleanUrl);
+          }
         }
+
         const viewParam = urlParams.get('view');
         if (viewParam === 'writing-studio') {
           setPrimaryHub('writing');
@@ -706,10 +743,64 @@ export default function Home() {
         } else if (viewParam === 'habits') {
           setPrimaryHub('growth');
           setActiveView('habits');
+        } else if (viewParam === 'note-editor') {
+          setPrimaryHub('vault');
+          setActiveView('note-editor');
+          if (requestedNoteId) {
+            const match = storedNotes.find(n => n.id === requestedNoteId);
+            if (match) setSelectedNote(match);
+          }
         }
       }
 
       setIsLoaded(true);
+
+      // Silently pull latest Atelier drafts, notes, and habits when arriving via #handoff= or already paired
+      const syncCfg = handoffSettings || storedSettings;
+      if (handoffSettings && syncCfg.tursoUrl && syncCfg.tursoAuthToken && syncCfg.encryptionPassphrase) {
+        try {
+          const client = getTursoClient(syncCfg.tursoUrl, syncCfg.tursoAuthToken);
+          await initTursoSchema(client);
+          const [pulledNotes, pulledHabits, pulledWriting] = await Promise.all([
+            fetchNotesFromTurso(client, syncCfg.encryptionPassphrase),
+            fetchHabitsFromTurso(client, syncCfg.encryptionPassphrase),
+            fetchWritingStateFromTurso(client, syncCfg.encryptionPassphrase)
+          ]);
+
+          if (pulledNotes.length > 0) {
+            const noteMap = new Map<string, VaultNote>(storedNotes.map(n => [n.id, n]));
+            for (const n of pulledNotes) {
+              const prev = noteMap.get(n.id);
+              if (!prev || (n.updatedAt || 0) >= (prev.updatedAt || 0)) {
+                noteMap.set(n.id, n);
+                await dbSaveNote(n);
+              }
+            }
+            const mergedNotes = Array.from(noteMap.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            setNotes(mergedNotes);
+            if (requestedNoteId) {
+              const target = mergedNotes.find(n => n.id === requestedNoteId);
+              if (target) setSelectedNote(target);
+            }
+          }
+
+          if (pulledHabits.length > 0) {
+            const mergedHabits = { ...storedHabits };
+            for (const h of pulledHabits) mergedHabits[h.date] = h;
+            await saveHabitLogs(mergedHabits);
+            setHabitLogs(mergedHabits);
+          }
+
+          if (pulledWriting) {
+            await dbSaveWritingEntries(pulledWriting.entries);
+            await dbSaveWritingProfile(pulledWriting.profile);
+            setWritingEntries(pulledWriting.entries);
+            setWritingProfile(pulledWriting.profile);
+          }
+        } catch (err) {
+          console.warn('Silent cross-app handoff pull warning:', err);
+        }
+      }
 
       // Persist linked series chain cleanly on boot
       if (linkedBooks.length > 0) {
@@ -1163,7 +1254,7 @@ export default function Home() {
     setAllHighlights(prev => [...prev, newHighlight]);
   }, []);
 
-  // Atelier Writing Studio: Save rated draft to Vault + IDB + Local Disk + Unified Habit Log
+  // Atelier Writing Studio: Save rated draft to Vault + IDB + Local Disk + Unified Habit Log + Turso Auto-Sync
   const handleSaveWritingDraft = useCallback(async ({
     entry,
     updatedProfile,
@@ -1182,7 +1273,8 @@ export default function Home() {
       await writeMarkdownFileToDir(dirHandle, vaultNote.path, vaultNote.content);
     }
 
-    setWritingEntries(prev => [entry, ...prev.filter(e => e.id !== entry.id)]);
+    const nextEntries = [entry, ...writingEntries.filter(e => e.id !== entry.id)];
+    setWritingEntries(nextEntries);
     setWritingProfile(updatedProfile);
     setNotes(prev => [vaultNote, ...prev.filter(n => n.id !== vaultNote.id)]);
     setSelectedNote(vaultNote);
@@ -1196,7 +1288,28 @@ export default function Home() {
     );
     const updatedHabits = await getHabitLogs();
     setHabitLogs(updatedHabits);
-  }, [dirHandle]);
+
+    // Push newly saved Atelier draft + note + habits to shared Turso Cloud so standalone Writer App stays synced
+    const cfg = settingsRef.current;
+    if (cfg.tursoUrl && cfg.tursoAuthToken && cfg.encryptionPassphrase) {
+      try {
+        const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
+        await initTursoSchema(client);
+        await Promise.all([
+          syncNotesToTurso(client, [vaultNote], cfg.encryptionPassphrase),
+          syncHabitsToTurso(client, Object.values(updatedHabits), cfg.encryptionPassphrase),
+          syncWritingStateToTurso(
+            client,
+            { entries: nextEntries, profile: updatedProfile },
+            cfg.encryptionPassphrase
+          )
+        ]);
+        setIsTursoConnected(true);
+      } catch (err) {
+        console.warn('Background Turso push for Atelier draft skipped:', err);
+      }
+    }
+  }, [dirHandle, writingEntries]);
 
   const handleToggleStarEntry = useCallback(async (entryId: string) => {
     const updated = writingEntries.map(e =>
@@ -1205,6 +1318,34 @@ export default function Home() {
     setWritingEntries(updated);
     await dbSaveWritingEntries(updated);
   }, [writingEntries]);
+
+  // Launch linked standalone Atelier Writer PWA on Vercel with silent #handoff= sync
+  const handleOpenWriterApp = useCallback(() => {
+    const cfg = settingsRef.current;
+    // Fire background metadata sync so the standalone Writer App immediately sees latest books & notes
+    if (cfg.tursoUrl && cfg.tursoAuthToken && cfg.encryptionPassphrase) {
+      const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
+      void initTursoSchema(client)
+        .then(() =>
+          Promise.all([
+            syncNotesToTurso(client, notes, cfg.encryptionPassphrase!),
+            syncBooksToTurso(client, booksRef.current, cfg.encryptionPassphrase!),
+            syncHabitsToTurso(client, Object.values(habitLogs), cfg.encryptionPassphrase!),
+            syncWritingStateToTurso(
+              client,
+              { entries: writingEntries, profile: writingProfile },
+              cfg.encryptionPassphrase!
+            )
+          ])
+        )
+        .catch(() => {});
+    }
+    const url = buildCrossAppUrl('writer', cfg, {
+      booksCount: booksRef.current.length,
+      notesCount: notes.length
+    });
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }, [notes, habitLogs, writingEntries, writingProfile]);
 
   // Save Spoken/Text Quote to Note
   const handleSaveQuoteToNote = useCallback(async (quote: string, locationRef: string | number) => {
@@ -1896,6 +2037,16 @@ export default function Home() {
                       <span className="sm:hidden">Heatmap</span>
                       <span className="hidden sm:inline">Unified Heatmap</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={handleOpenWriterApp}
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-700/50"
+                      title="Open dedicated Atelier Writer PWA on Vercel (auto-synced via shared Turso Cloud)"
+                    >
+                      <span>Writer App</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </button>
                   </>
                 )}
 
@@ -2107,7 +2258,7 @@ export default function Home() {
                       </button>
                     </div>
 
-                    <div className="pt-2 flex flex-wrap items-center justify-center gap-4">
+                    <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
                       <button
                         type="button"
                         onClick={() => {
@@ -2118,6 +2269,16 @@ export default function Home() {
                       >
                         <Feather className="w-3.5 h-3.5" />
                         <span>Open Atelier Writing Studio (Quests &amp; Rater)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleOpenWriterApp}
+                        className="px-3.5 py-2 rounded-xl bg-amber-950/50 hover:bg-amber-900/50 border border-amber-700/50 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition-all"
+                        title="Open standalone Atelier Writer PWA on Vercel (synced via shared Turso Cloud)"
+                      >
+                        <span>Writer App</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
                       </button>
 
                       <button
@@ -2169,6 +2330,16 @@ export default function Home() {
                         >
                           <Feather className="w-3.5 h-3.5" />
                           <span>Writing Studio (Lv.{writingProfile.level})</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleOpenWriterApp}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-950/50 border border-amber-700/50 text-amber-300 hover:bg-amber-900/50 text-xs font-semibold flex items-center gap-1 transition-all"
+                          title="Launch dedicated Atelier Writer PWA on Vercel (auto-synced)"
+                        >
+                          <span>Writer App</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
                         </button>
 
                         <button
@@ -2939,6 +3110,7 @@ export default function Home() {
           onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
           onStartTour={() => setIsTourOpen(true)}
+          onOpenWriterApp={handleOpenWriterApp}
         />
       )}
 
