@@ -124,7 +124,16 @@ export async function saveBooksBatch(incoming: Book[]): Promise<Book[]> {
 }
 
 export async function saveBookContent(bookId: string, content: Blob | ArrayBuffer): Promise<void> {
-  await set(`${KEYS.BOOK_PREFIX}${bookId}`, content);
+  try {
+    await set(`${KEYS.BOOK_PREFIX}${bookId}`, content);
+  } catch (err) {
+    if (content instanceof Blob) {
+      const buf = await content.arrayBuffer();
+      await set(`${KEYS.BOOK_PREFIX}${bookId}`, buf);
+    } else {
+      throw err;
+    }
+  }
 }
 
 export async function getBookBlob(bookId: string, fallbackMimeType?: string): Promise<Blob | undefined> {

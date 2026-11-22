@@ -159,6 +159,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
       <PdfReader
         book={book}
         pdfBlobUrl={bookBlobUrl}
+        isLoadingPdf={isLoadingBookContent}
         highlights={highlights}
         onAddHighlight={onAddHighlight}
         onSaveQuoteToNote={onSaveQuoteToNote}

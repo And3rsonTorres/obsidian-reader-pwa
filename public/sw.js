@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'lunaris-solis-v5';
+const CACHE_VERSION = 'lunaris-solis-v6';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const MAX_RUNTIME_ENTRIES = 80;
@@ -62,8 +62,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Hashed immutable Next.js static bundles & icons: CacheFirst
-  if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/icons/')) {
+  // 2. Hashed immutable Next.js static bundles, PDF.js worker & icons: CacheFirst
+  if (
+    url.pathname.startsWith('/_next/static/') ||
+    url.pathname.startsWith('/icons/') ||
+    url.pathname === '/pdf.worker.min.mjs'
+  ) {
     event.respondWith(
       caches.match(event.request).then((cached) => {
         if (cached) return cached;
