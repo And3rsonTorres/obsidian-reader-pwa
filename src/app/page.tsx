@@ -40,7 +40,7 @@ import {
 } from 'lucide-react';
 
 // Types
-import { Book, BookHighlight } from '@/types/book';
+import { Book, BookHighlight, BookBookmark } from '@/types/book';
 import { VaultNote, GraphNode } from '@/types/vault';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { PrimaryHub, ActiveView, SidebarTab, WorkspaceSettings } from '@/types/workspace';
@@ -69,6 +69,11 @@ import {
   getHighlights,
   getAllHighlights,
   saveHighlight as dbSaveHighlight,
+  updateHighlight as dbUpdateHighlight,
+  deleteHighlight as dbDeleteHighlight,
+  getBookmarks,
+  saveBookmark as dbSaveBookmark,
+  deleteBookmark as dbDeleteBookmark,
   getTranscript,
   saveTranscript as dbSaveTranscript,
   getFlashcards,
@@ -183,6 +188,7 @@ function ObsidianReaderWorkspace() {
   const [notes, setNotes] = useState<VaultNote[]>([]);
   const [highlights, setHighlights] = useState<BookHighlight[]>([]);
   const [allHighlights, setAllHighlights] = useState<BookHighlight[]>([]);
+  const [bookmarks, setBookmarks] = useState<BookBookmark[]>([]);
   const [transcripts, setTranscripts] = useState<Record<string, AudiobookTranscript>>({});
   const [settings, setSettings] = useState<WorkspaceSettings>(defaultSettings);
   const [habitLogs, setHabitLogs] = useState<Record<string, HabitDayLog>>({});
@@ -1053,6 +1059,7 @@ function ObsidianReaderWorkspace() {
     setNotes([]);
     setHighlights([]);
     setAllHighlights([]);
+    setBookmarks([]);
     setTranscripts({});
     setCards([]);
     setHabitLogs({});
@@ -1306,6 +1313,74 @@ function ObsidianReaderWorkspace() {
     }
   }, []);
 
+  // Keep per-book highlights & bookmarks freshly hydrated whenever switching books
+  useEffect(() => {
+    const activeId = selectedBook?.id;
+    if (!activeId) {
+      setHighlights([]);
+      setBookmarks([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all([getHighlights(activeId), getBookmarks(activeId)])
+      .then(([hlList, bmList]) => {
+        if (!cancelled) {
+          setHighlights(hlList);
+          setBookmarks(bmList);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedBook?.id]);
+
+  // Update an existing highlight (e.g. recolor inline in EPUB or PDF Text View)
+  const handleUpdateHighlight = useCallback(async (updated: BookHighlight) => {
+    await dbUpdateHighlight(updated);
+    setHighlights(prev => prev.map(h => (h.id === updated.id ? updated : h)));
+    setAllHighlights(prev => prev.map(h => (h.id === updated.id ? updated : h)));
+
+    const cfg = settingsRef.current;
+    if (cfg.tursoUrl && cfg.tursoAuthToken && cfg.encryptionPassphrase) {
+      try {
+        const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
+        await initTursoSchema(client);
+        await syncHighlightsToTurso(client, [updated], cfg.encryptionPassphrase);
+      } catch (err) {
+        console.warn('Background highlight update sync skipped:', err);
+      }
+    }
+  }, []);
+
+  // Delete an existing highlight from active book
+  const handleDeleteHighlight = useCallback(async (highlightId: string) => {
+    const activeBookId = selectedBookRef.current?.id;
+    if (!activeBookId) return;
+    await dbDeleteHighlight(activeBookId, highlightId);
+    setHighlights(prev => prev.filter(h => h.id !== highlightId));
+    setAllHighlights(prev => prev.filter(h => h.id !== highlightId));
+  }, []);
+
+  // Add a persistent bookmark for the active book
+  const handleToggleBookmark = useCallback(async (bm: Omit<BookBookmark, 'id' | 'createdAt'>) => {
+    const newBookmark: BookBookmark = {
+      ...bm,
+      id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: Date.now()
+    };
+    await dbSaveBookmark(newBookmark);
+    setBookmarks(prev => [newBookmark, ...prev]);
+  }, []);
+
+  // Delete a bookmark from the active book
+  const handleDeleteBookmark = useCallback(async (bookmarkId: string) => {
+    const activeBookId = selectedBookRef.current?.id;
+    if (!activeBookId) return;
+    await dbDeleteBookmark(activeBookId, bookmarkId);
+    setBookmarks(prev => prev.filter(b => b.id !== bookmarkId));
+  }, []);
+
   // Solis Writing Studio: Save rated draft to Vault + IDB + Local Disk + Unified Habit Log + Turso Auto-Sync
   const handleSaveWritingDraft = useCallback(async ({
     entry,
@@ -1437,7 +1512,9 @@ function ObsidianReaderWorkspace() {
   const handleUpdateBookProgress = useCallback(async (
     progress: number,
     pageOrTime?: number,
-    totalDuration?: number
+    totalDuration?: number,
+    _forcePersist?: boolean,
+    cfi?: string
   ) => {
     const current = selectedBookRef.current;
     if (!current) return;
@@ -1447,7 +1524,14 @@ function ObsidianReaderWorkspace() {
       ...current,
       progress: clampedProgress,
       lastReadAt: Date.now(),
-      currentPage: current.format === 'pdf' || current.format === 'cbz' ? pageOrTime : current.currentPage,
+      currentPage:
+        current.format === 'pdf' ||
+        current.format === 'cbz' ||
+        current.format === 'cbr' ||
+        current.format === 'epub'
+          ? (pageOrTime ?? current.currentPage)
+          : current.currentPage,
+      currentCfi: cfi ?? current.currentCfi,
       currentAudioTime: current.format === 'audio' ? pageOrTime : current.currentAudioTime,
       totalAudioDuration:
         current.format === 'audio' && totalDuration && totalDuration > 0
@@ -2182,14 +2266,15 @@ function ObsidianReaderWorkspace() {
 
         {/* Central Panes */}
         <main className="flex-1 min-w-0 flex flex-col h-full bg-[var(--surface-pane)] overflow-hidden relative">
-          {/* Contextual Slim Sub-Bar 1: Active Reader Tools (ONLY when a book is open) */}
+          {/* Contextual Slim Sub-Bar 1: Active Reader Tools (ONLY when a book is open & not in Focus Mode) */}
           {!isImmersiveReading && isReadingActive && (
-            <div className="h-10 bg-[var(--bg-primary)]/90 border-b border-[var(--border-subtle)] px-2.5 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
-              <div className="flex items-center gap-2 min-w-0">
+            <div className="h-9 bg-[var(--bg-primary)]/90 border-b border-[var(--border-subtle)] px-2 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <button
                   type="button"
                   onClick={() => setActiveView('library')}
                   className="flex items-center gap-1 px-2 py-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] shrink-0 transition-colors"
+                  aria-label="Back to Library"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
                   <span className="hidden sm:inline">Library</span>
@@ -2254,16 +2339,6 @@ function ObsidianReaderWorkspace() {
                     <span className="hidden md:inline">Details</span>
                   </button>
                 )}
-
-                <button
-                  type="button"
-                  onClick={() => toggleImmersiveReading(true)}
-                  className="px-2 py-1 rounded-md text-[11px] font-medium text-emerald-400 hover:bg-emerald-950/40 flex items-center gap-1 transition-colors"
-                  title="Zen Read-Only Mode"
-                >
-                  <Maximize2 className="w-3 h-3" aria-hidden="true" />
-                  <span className="hidden md:inline">Zen</span>
-                </button>
 
                 <button
                   type="button"
@@ -2384,27 +2459,17 @@ function ObsidianReaderWorkspace() {
             </div>
           )}
 
-          {/* Floating Zen Read-Only Controls (Active during immersive reading) */}
-          {isImmersiveReading && (
-            <div className="fixed top-4 right-4 sm:right-6 safe-top z-50 flex items-center gap-2 bg-[var(--bg-secondary)]/90 backdrop-blur-md border border-[var(--border-subtle)] px-3 py-1.5 rounded-full shadow-2xl opacity-75 hover:opacity-100 transition-all duration-300 group">
-              <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] group-hover:text-[var(--text-normal)]">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="font-semibold text-[11px] uppercase tracking-wider text-emerald-400">Zen</span>
-                {selectedBook && (
-                  <span className="hidden sm:inline text-xs text-[var(--text-faint)] border-l border-[var(--border-subtle)] pl-2 max-w-[200px] truncate">
-                    {selectedBook.title}
-                  </span>
-                )}
-              </div>
-              <div className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
+          {/* Fallback Exit Pill ONLY for Audio View (Visual readers use full-bleed Tap-to-Reveal Focus HUD) */}
+          {isImmersiveReading && selectedBook?.format === 'audio' && (
+            <div className="fixed top-3 right-3 safe-top z-50">
               <button
                 type="button"
                 onClick={() => toggleImmersiveReading(false)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors shadow-sm"
-                title="Exit Read-Only Mode (Esc)"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-600/95 hover:bg-emerald-500 text-white text-xs font-medium shadow-xl backdrop-blur-md transition-colors"
+                title="Exit Focus Mode (Esc)"
               >
                 <Minimize2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline font-sans">Exit (Esc)</span>
+                <span>Exit Focus</span>
               </button>
             </div>
           )}
@@ -2815,8 +2880,8 @@ function ObsidianReaderWorkspace() {
             {/* 2. FULLSCREEN READER VIEW */}
             {activeView === 'reader' && selectedBook && (
               <div className="h-full flex flex-col overflow-hidden">
-                {/* Connected Series Episodes Bar if part of a multi-episode collection */}
-                {selectedBook.seriesTitle && (
+                {/* Connected Series Episodes Bar if part of a multi-episode collection (hidden in Focus Mode) */}
+                {!isImmersiveReading && selectedBook.seriesTitle && (
                   <div className="min-h-9 py-1 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-2.5 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
                     <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                       <span className="text-[10px] font-mono px-1.5 sm:px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/40 font-semibold shrink-0">
@@ -2897,10 +2962,15 @@ function ObsidianReaderWorkspace() {
                     parsedEpub={parsedEpub}
                     bookBlobUrl={bookBlobUrl}
                     highlights={highlights}
+                    bookmarks={bookmarks}
                     transcripts={transcripts}
                     isImmersiveMode={isImmersiveReading}
                     onToggleImmersiveMode={() => toggleImmersiveReading()}
                     onAddHighlight={handleAddHighlight}
+                    onUpdateHighlight={handleUpdateHighlight}
+                    onDeleteHighlight={handleDeleteHighlight}
+                    onToggleBookmark={handleToggleBookmark}
+                    onDeleteBookmark={handleDeleteBookmark}
                     onSaveQuoteToNote={handleSaveQuoteToNote}
                     onUpdateProgress={handleUpdateBookProgress}
                     onReuploadPdf={handleReuploadPdf}
@@ -2940,8 +3010,13 @@ function ObsidianReaderWorkspace() {
                       parsedEpub={parsedEpub}
                       bookBlobUrl={bookBlobUrl}
                       highlights={highlights}
+                      bookmarks={bookmarks}
                       transcripts={transcripts}
                       onAddHighlight={handleAddHighlight}
+                      onUpdateHighlight={handleUpdateHighlight}
+                      onDeleteHighlight={handleDeleteHighlight}
+                      onToggleBookmark={handleToggleBookmark}
+                      onDeleteBookmark={handleDeleteBookmark}
                       onSaveQuoteToNote={handleSaveQuoteToNote}
                       onUpdateProgress={handleUpdateBookProgress}
                       onReuploadPdf={handleReuploadPdf}
@@ -3224,8 +3299,8 @@ function ObsidianReaderWorkspace() {
         )}
       </div>
 
-      {/* Calm 4-Tab Mobile Bottom Navigation Bar (< md screens, exact twin of Solis) */}
-      {!isImmersiveReading && (
+      {/* Calm 4-Tab Mobile Bottom Navigation Bar (< md screens — hidden while reading to maximize book viewport) */}
+      {!isImmersiveReading && !isReadingActive && (
         <MobileBottomNav
           primaryHub={primaryHub}
           setPrimaryHub={setPrimaryHub}

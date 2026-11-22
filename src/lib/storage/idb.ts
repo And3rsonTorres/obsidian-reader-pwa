@@ -1,5 +1,5 @@
 import { get, set, del, keys } from 'idb-keyval';
-import { Book, BookHighlight } from '@/types/book';
+import { Book, BookHighlight, BookBookmark } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { AudiobookTranscript } from '@/types/transcript';
 import { WorkspaceSettings } from '@/types/workspace';
@@ -13,6 +13,7 @@ const KEYS = {
   NOTES_LIST: 'obsidian_notes_list',
   NOTE_PREFIX: 'obsidian_note_',
   HIGHLIGHTS_PREFIX: 'obsidian_highlights_',
+  BOOKMARKS_PREFIX: 'obsidian_bookmarks_',
   TRANSCRIPT_PREFIX: 'obsidian_transcript_',
   SETTINGS: 'obsidian_settings',
   VAULT_HANDLE: 'obsidian_vault_dir_handle',
@@ -170,6 +171,7 @@ export async function deleteBook(bookId: string): Promise<void> {
   });
   await del(`${KEYS.BOOK_PREFIX}${bookId}`);
   await del(`${KEYS.HIGHLIGHTS_PREFIX}${bookId}`);
+  await del(`${KEYS.BOOKMARKS_PREFIX}${bookId}`);
   await del(`${KEYS.TRANSCRIPT_PREFIX}${bookId}`);
 }
 
@@ -192,14 +194,46 @@ export async function getAllHighlights(): Promise<BookHighlight[]> {
 
 export async function saveHighlight(highlight: BookHighlight): Promise<void> {
   const list = await getHighlights(highlight.bookId);
-  list.push(highlight);
+  const existingIdx = list.findIndex(h => h.id === highlight.id);
+  if (existingIdx >= 0) {
+    list[existingIdx] = highlight;
+  } else {
+    list.push(highlight);
+  }
   await set(`${KEYS.HIGHLIGHTS_PREFIX}${highlight.bookId}`, list);
+}
+
+export async function updateHighlight(highlight: BookHighlight): Promise<void> {
+  await saveHighlight(highlight);
 }
 
 export async function deleteHighlight(bookId: string, highlightId: string): Promise<void> {
   const list = await getHighlights(bookId);
   const filtered = list.filter(h => h.id !== highlightId);
   await set(`${KEYS.HIGHLIGHTS_PREFIX}${bookId}`, filtered);
+}
+
+// Bookmarks
+export async function getBookmarks(bookId: string): Promise<BookBookmark[]> {
+  const list = await get<BookBookmark[]>(`${KEYS.BOOKMARKS_PREFIX}${bookId}`);
+  return list || [];
+}
+
+export async function saveBookmark(bookmark: BookBookmark): Promise<void> {
+  const list = await getBookmarks(bookmark.bookId);
+  const existingIdx = list.findIndex(b => b.id === bookmark.id);
+  if (existingIdx >= 0) {
+    list[existingIdx] = bookmark;
+  } else {
+    list.unshift(bookmark);
+  }
+  await set(`${KEYS.BOOKMARKS_PREFIX}${bookmark.bookId}`, list);
+}
+
+export async function deleteBookmark(bookId: string, bookmarkId: string): Promise<void> {
+  const list = await getBookmarks(bookId);
+  const filtered = list.filter(b => b.id !== bookmarkId);
+  await set(`${KEYS.BOOKMARKS_PREFIX}${bookId}`, filtered);
 }
 
 // Transcripts

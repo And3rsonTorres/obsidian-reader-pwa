@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -20,16 +20,38 @@ import {
   BookOpen,
   RotateCcw,
   Loader2,
-  AlertCircle
+  AlertCircle,
+  Search,
+  Bookmark,
+  List,
+  Rows3,
+  Square,
+  Trash2,
+  X
 } from 'lucide-react';
-import { Book, BookHighlight } from '@/types/book';
+import { Book, BookHighlight, BookBookmark } from '@/types/book';
+import { yieldToMain } from '@/lib/storage/idb';
+import {
+  HIGHLIGHT_COLORS,
+  HighlightColor,
+  attachScrollEndListener,
+  clampFloatingToolbarPosition,
+  applySemanticHighlightsToContainer,
+  applySearchHighlightToContainer,
+  clearSearchHighlights
+} from '@/lib/readers/readerUtils';
 
 interface PdfReaderProps {
   book: Book;
   pdfBlobUrl?: string | null;
   isLoadingPdf?: boolean;
   highlights: BookHighlight[];
+  bookmarks?: BookBookmark[];
   onAddHighlight: (highlight: Omit<BookHighlight, 'id' | 'createdAt'>) => void;
+  onUpdateHighlight?: (highlight: BookHighlight) => void;
+  onDeleteHighlight?: (highlightId: string) => void;
+  onToggleBookmark?: (bookmark: Omit<BookBookmark, 'id' | 'createdAt'>) => void;
+  onDeleteBookmark?: (bookmarkId: string) => void;
   onSaveQuoteToNote: (quote: string, pageNumber: number) => void;
   onUpdateProgress: (progress: number, currentPage: number) => void;
   isImmersiveMode?: boolean;
@@ -38,15 +60,221 @@ interface PdfReaderProps {
   onOpenAskAi?: (selectedText?: string) => void;
 }
 
-// iOS Safari blanks canvases exceeding ~16.7M pixels; cap cleanly at 12M pixels
-const MAX_CANVAS_PIXELS = 12_000_000;
+interface PdfOutlineItem {
+  id: string;
+  title: string;
+  pageNumber: number | null;
+  depth: number;
+}
+
+interface PdfSearchHit {
+  pageNumber: number;
+  snippet: string;
+  matchCount: number;
+}
+
+// iOS Safari blanks canvases exceeding ~16.7M pixels; cap cleanly for single vs multi-page continuous scroll
+const MAX_SINGLE_CANVAS_PIXELS = 12_000_000;
+const MAX_CONTINUOUS_PAGE_PIXELS = 3_600_000;
+const PDF_LAYOUT_STORAGE_KEY = 'lunaris_pdf_layout_v1';
+
+// Extract structured readable text from a PDF.js page
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function extractPagePlainText(page: any): Promise<string> {
+  const textContent = await page.getTextContent();
+  if (!Array.isArray(textContent?.items)) return '';
+  let lastY: number | null = null;
+  const chunks: string[] = [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  for (const item of textContent.items as any[]) {
+    const str = typeof item?.str === 'string' ? item.str : '';
+    const y = Array.isArray(item?.transform) ? item.transform[5] : null;
+    if (lastY !== null && y !== null && Math.abs(y - lastY) > 6) {
+      chunks.push('\n');
+    } else if (chunks.length > 0 && str && !str.startsWith(' ')) {
+      chunks.push(' ');
+    }
+    chunks.push(str);
+    if (y !== null) lastY = y;
+  }
+  return chunks
+    .join('')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// Lazy virtualized page slot used in Continuous Vertical Scroll mode (zero CLS + iOS memory safe)
+interface PdfContinuousPageSlotProps {
+  pageNumber: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  pdfDoc: any;
+  targetWidth: number;
+  defaultAspectRatio: number;
+  nightPaper: boolean;
+  isNearViewport: boolean;
+  registerSlotEl: (pageNumber: number, el: HTMLDivElement | null) => void;
+}
+
+const PdfContinuousPageSlot: React.FC<PdfContinuousPageSlotProps> = React.memo(
+  ({
+    pageNumber,
+    pdfDoc,
+    targetWidth,
+    defaultAspectRatio,
+    nightPaper,
+    isNearViewport,
+    registerSlotEl
+  }) => {
+    const canvasRef = useRef<HTMLCanvasElement>(null);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const renderTaskRef = useRef<any>(null);
+    const [aspectRatio, setAspectRatio] = useState(defaultAspectRatio);
+    const [isRendered, setIsRendered] = useState(false);
+
+    useEffect(() => {
+      setAspectRatio(defaultAspectRatio);
+    }, [defaultAspectRatio]);
+
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!pdfDoc || !canvas) return;
+
+      // Release off-screen canvas backing store to stay well below iOS Safari's GPU canvas memory ceiling
+      if (!isNearViewport) {
+        if (renderTaskRef.current) {
+          try {
+            renderTaskRef.current.cancel();
+          } catch {
+            // Ignore cancel error
+          }
+          renderTaskRef.current = null;
+        }
+        if (canvas.width > 0) {
+          canvas.width = 0;
+          canvas.height = 0;
+          setIsRendered(false);
+        }
+        return;
+      }
+
+      let cancelled = false;
+
+      async function renderSlot() {
+        try {
+          const page = await pdfDoc.getPage(pageNumber);
+          if (cancelled) return;
+
+          const baseVp = page.getViewport({ scale: 1 });
+          const ratio = baseVp.height / Math.max(1, baseVp.width);
+          setAspectRatio(ratio);
+
+          const cssScale = Math.max(0.35, targetWidth / Math.max(1, baseVp.width));
+          const viewport = page.getViewport({ scale: cssScale });
+
+          const targetCanvas = canvasRef.current;
+          if (!targetCanvas || cancelled) return;
+          const ctx = targetCanvas.getContext('2d', { alpha: false });
+          if (!ctx) return;
+
+          if (renderTaskRef.current) {
+            try {
+              renderTaskRef.current.cancel();
+            } catch {
+              // Ignore
+            }
+            renderTaskRef.current = null;
+          }
+
+          const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+          const pixelCapDpr = Math.sqrt(
+            MAX_CONTINUOUS_PAGE_PIXELS / Math.max(1, viewport.width * viewport.height)
+          );
+          const outputScale = Math.max(1, Math.min(rawDpr, pixelCapDpr));
+
+          targetCanvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
+          targetCanvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
+          targetCanvas.style.width = `${Math.floor(viewport.width)}px`;
+          targetCanvas.style.height = `${Math.floor(viewport.height)}px`;
+
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
+
+          const transform =
+            outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
+          const task = page.render({ canvasContext: ctx, viewport, transform });
+          renderTaskRef.current = task;
+          await task.promise;
+
+          if (!cancelled) {
+            if (renderTaskRef.current === task) renderTaskRef.current = null;
+            setIsRendered(true);
+          }
+        } catch (err: unknown) {
+          const errName = (err as { name?: string })?.name;
+          if (!cancelled && errName !== 'RenderingCancelledException') {
+            console.error(`PDF continuous page ${pageNumber} render error:`, err);
+          }
+        }
+      }
+
+      renderSlot();
+
+      return () => {
+        cancelled = true;
+        if (renderTaskRef.current) {
+          try {
+            renderTaskRef.current.cancel();
+          } catch {
+            // Ignore
+          }
+          renderTaskRef.current = null;
+        }
+      };
+    }, [pdfDoc, pageNumber, targetWidth, isNearViewport]);
+
+    const estHeight = Math.max(200, Math.round(targetWidth * aspectRatio));
+
+    return (
+      <div
+        ref={el => registerSlotEl(pageNumber, el)}
+        data-pdf-page={pageNumber}
+        className="relative shadow-xl rounded-lg border border-[var(--border-subtle)] bg-white overflow-hidden shrink-0"
+        style={{ width: `${Math.floor(targetWidth)}px`, minHeight: `${estHeight}px` }}
+      >
+        <canvas
+          ref={canvasRef}
+          className={`block transition-opacity duration-150 ${
+            isRendered ? 'opacity-100' : 'opacity-0'
+          }`}
+          style={nightPaper ? { filter: 'invert(0.92) hue-rotate(180deg)' } : undefined}
+        />
+        {!isRendered && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[var(--bg-secondary)]/85 text-[var(--text-faint)] text-[11px] font-mono gap-1.5">
+            {isNearViewport && <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />}
+            <span>Page {pageNumber}</span>
+          </div>
+        )}
+        <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/55 text-white/90 text-[10px] font-mono pointer-events-none">
+          {pageNumber}
+        </div>
+      </div>
+    );
+  }
+);
+PdfContinuousPageSlot.displayName = 'PdfContinuousPageSlot';
 
 export const PdfReader: React.FC<PdfReaderProps> = ({
   book,
   pdfBlobUrl,
   isLoadingPdf = false,
   highlights,
+  bookmarks = [],
   onAddHighlight,
+  onUpdateHighlight,
+  onDeleteHighlight,
+  onToggleBookmark,
+  onDeleteBookmark,
   onSaveQuoteToNote,
   onUpdateProgress,
   isImmersiveMode = false,
@@ -59,6 +287,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [pageInput, setPageInput] = useState(String(Math.max(1, book.currentPage || 1)));
   const [zoomLevel, setZoomLevel] = useState(1.0);
   const [viewMode, setViewMode] = useState<'canvas' | 'text'>('canvas');
+  const [layoutMode, setLayoutMode] = useState<'scroll' | 'single'>('scroll');
   const [nightPaper, setNightPaper] = useState(false);
 
   const [isLoadingDoc, setIsLoadingDoc] = useState(false);
@@ -67,23 +296,89 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [pageText, setPageText] = useState<string>('');
   const [docReadyVersion, setDocReadyVersion] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [defaultAspectRatio, setDefaultAspectRatio] = useState(1.294); // Standard US Letter fallback
 
+  // Continuous Scroll visibility set
+  const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set([1, 2, 3]));
+
+  // Outline (TOC) & Bookmarks drawer
+  const [activeDrawer, setActiveDrawer] = useState<'none' | 'outline'>('none');
+  const [drawerTab, setDrawerTab] = useState<'outline' | 'bookmarks'>('outline');
+  const [outlineItems, setOutlineItems] = useState<PdfOutlineItem[]>([]);
+
+  // In-PDF Search
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<PdfSearchHit[]>([]);
+  const [isSearchingPdf, setIsSearchingPdf] = useState(false);
+  const [activeSearchTerm, setActiveSearchTerm] = useState('');
+
+  // Focus Mode tap-to-reveal HUD
+  const [focusHudVisible, setFocusHudVisible] = useState(false);
+  const focusHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Selection & Interactive Highlight Toolbars (Text Reflow view)
   const [selectedText, setSelectedText] = useState('');
-  const [selectionPosition, setSelectionPosition] = useState<{ x: number; y: number } | null>(null);
+  const [selectionPos, setSelectionPos] = useState<{
+    x: number;
+    y: number;
+    placement: 'above' | 'below';
+  } | null>(null);
+  const [activeHighlight, setActiveHighlight] = useState<BookHighlight | null>(null);
+  const [activeHighlightPos, setActiveHighlightPos] = useState<{
+    x: number;
+    y: number;
+    placement: 'above' | 'below';
+  } | null>(null);
+
   const [containerWidth, setContainerWidth] = useState<number>(0);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const textArticleRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const pdfDocRef = useRef<any>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const renderTaskRef = useRef<any>(null);
+  const pageTextCacheRef = useRef<Map<number, string>>(new Map());
+  const slotElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const pinchStartRef = useRef<{ distance: number; startZoom: number } | null>(null);
+  const pointerTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const initialScrollPendingRef = useRef<boolean>(false);
 
   const onUpdateProgressRef = useRef(onUpdateProgress);
   onUpdateProgressRef.current = onUpdateProgress;
 
   const hasRenderablePdf = Boolean(pdfBlobUrl) || book.id === 'demo-pdf-1';
+
+  // Hydrate preferred layout mode: default to Continuous Scroll on mobile (<768px), Single Page on desktop
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const saved = window.localStorage.getItem(PDF_LAYOUT_STORAGE_KEY);
+      if (saved === 'scroll' || saved === 'single') {
+        setLayoutMode(saved);
+        return;
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+    setLayoutMode(window.innerWidth < 768 ? 'scroll' : 'single');
+  }, []);
+
+  const handleSetLayoutMode = (mode: 'scroll' | 'single') => {
+    setLayoutMode(mode);
+    try {
+      window.localStorage.setItem(PDF_LAYOUT_STORAGE_KEY, mode);
+    } catch {
+      // Ignore
+    }
+    if (mode === 'scroll') {
+      initialScrollPendingRef.current = true;
+    }
+  };
 
   // Sync page state when switching books
   useEffect(() => {
@@ -94,14 +389,24 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     setZoomLevel(1.0);
     setPdfError(null);
     setPageText('');
+    setOutlineItems([]);
+    setSearchQuery('');
+    setSearchHits([]);
+    setActiveSearchTerm('');
+    setShowSearchBar(false);
+    setActiveDrawer('none');
+    setActiveHighlight(null);
+    setActiveHighlightPos(null);
+    pageTextCacheRef.current.clear();
+    slotElsRef.current.clear();
+    initialScrollPendingRef.current = true;
   }, [book.id]);
 
-  // Keep editable page input synced with currentPage
   useEffect(() => {
     setPageInput(String(currentPage));
   }, [currentPage]);
 
-  // Measure viewport width via ResizeObserver whenever the scrollable container mounts or phone rotates
+  // Measure viewport width via ResizeObserver whenever container mounts or phone rotates
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -121,7 +426,41 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     return () => window.removeEventListener('resize', measure);
   }, [hasRenderablePdf, isLoadingPdf, isLoadingDoc, pdfError]);
 
-  // Load real PDF document via mobile-safe pdfjs-dist legacy build + self-hosted /pdf.worker.min.mjs
+  // Focus Mode HUD auto-hide
+  const revealFocusHud = useCallback(
+    (sticky = false) => {
+      if (!isImmersiveMode) return;
+      setFocusHudVisible(true);
+      if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
+      if (!sticky) {
+        focusHudTimerRef.current = setTimeout(() => {
+          setFocusHudVisible(false);
+        }, 4200);
+      }
+    },
+    [isImmersiveMode]
+  );
+
+  useEffect(() => {
+    if (!isImmersiveMode) {
+      setFocusHudVisible(false);
+      if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
+      return;
+    }
+    revealFocusHud(false);
+    return () => {
+      if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
+    };
+  }, [isImmersiveMode, revealFocusHud]);
+
+  useEffect(() => {
+    if (!isImmersiveMode) return;
+    if (activeDrawer !== 'none' || showSearchBar) {
+      revealFocusHud(true);
+    }
+  }, [activeDrawer, showSearchBar, isImmersiveMode, revealFocusHud]);
+
+  // Load PDF via mobile-safe pdfjs-dist legacy build + self-hosted /pdf.worker.min.mjs
   useEffect(() => {
     let cancelled = false;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -144,7 +483,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       setPdfError(null);
 
       try {
-        // Dynamically import legacy build for 100% iOS Safari & Android Chrome compatibility
         const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
         if (cancelled) return;
 
@@ -173,14 +511,80 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           try {
             await pdfDocRef.current.destroy();
           } catch {
-            // Ignore cleanup errors
+            // Ignore
           }
         }
 
         pdfDocRef.current = loadedDoc;
+        pageTextCacheRef.current.clear();
+
         const numPages = Math.max(1, loadedDoc.numPages || 1);
         setTotalPages(numPages);
         setCurrentPage(prev => Math.min(Math.max(1, prev), numPages));
+
+        // Measure page 1 aspect ratio so Continuous Scroll placeholders have zero layout shift
+        try {
+          const p1 = await loadedDoc.getPage(1);
+          const vp1 = p1.getViewport({ scale: 1 });
+          if (!cancelled && vp1.width > 0) {
+            setDefaultAspectRatio(vp1.height / vp1.width);
+          }
+        } catch {
+          // Keep default US Letter ratio
+        }
+
+        // Resolve embedded PDF Table of Contents / Outline asynchronously
+        try {
+          const rawOutline = await loadedDoc.getOutline();
+          if (!cancelled && Array.isArray(rawOutline) && rawOutline.length > 0) {
+            const flattened: PdfOutlineItem[] = [];
+            let seq = 0;
+
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const resolveDestPage = async (dest: any): Promise<number | null> => {
+              try {
+                let explicit = dest;
+                if (typeof dest === 'string') {
+                  explicit = await loadedDoc.getDestination(dest);
+                }
+                if (Array.isArray(explicit) && explicit[0]) {
+                  if (typeof explicit[0] === 'number') {
+                    return explicit[0] + 1;
+                  }
+                  const idx = await loadedDoc.getPageIndex(explicit[0]);
+                  return idx + 1;
+                }
+              } catch {
+                // Ignore unresolvable outline destination
+              }
+              return null;
+            };
+
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const walkOutline = async (items: any[], depth: number) => {
+              for (const item of items) {
+                if (cancelled || flattened.length >= 250) return;
+                const pageNum = item?.dest ? await resolveDestPage(item.dest) : null;
+                flattened.push({
+                  id: `ol-${seq++}`,
+                  title: String(item?.title || 'Untitled Section').trim(),
+                  pageNumber: pageNum,
+                  depth
+                });
+                if (Array.isArray(item?.items) && item.items.length > 0 && depth < 3) {
+                  await walkOutline(item.items, depth + 1);
+                }
+              }
+            };
+
+            await walkOutline(rawOutline, 0);
+            if (!cancelled) setOutlineItems(flattened);
+          }
+        } catch {
+          // PDF has no outline — graceful empty state
+        }
+
+        initialScrollPendingRef.current = true;
         setDocReadyVersion(v => v + 1);
       } catch (err: unknown) {
         if (!cancelled) {
@@ -206,7 +610,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         try {
           renderTaskRef.current.cancel();
         } catch {
-          // Ignore cancel error
+          // Ignore
         }
         renderTaskRef.current = null;
       }
@@ -219,21 +623,75 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, [pdfBlobUrl, retryNonce]);
 
-  // Persist real reading progress whenever page or totalPages changes
+  // Persist reading progress whenever page changes (in single mode directly, in scroll mode via scrollend)
   useEffect(() => {
     if (totalPages > 0) {
       onUpdateProgressRef.current(Math.min(1, currentPage / totalPages), currentPage);
     }
   }, [currentPage, totalPages, book.id]);
 
-  // Render active page on Canvas (PDF.js) + extract selectable text for Text View / Ask AI
+  // Compute target CSS width for canvas rendering (shared between single & continuous scroll modes)
+  const targetCanvasWidth = useMemo(() => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 375;
+    const horizPad = vw < 640 ? 16 : 48;
+    const availWidth = Math.max(260, (containerWidth || vw) - horizPad);
+    const maxReadableWidth = Math.min(availWidth, 920);
+    return Math.max(240, maxReadableWidth * zoomLevel);
+  }, [containerWidth, zoomLevel]);
+
+  // Extract current page text (for Text Reflow View & Gemini Ask AI)
   useEffect(() => {
     if (!pdfBlobUrl || !pdfDocRef.current || isLoadingPdf || isLoadingDoc) return;
     let cancelled = false;
 
-    async function renderActivePage() {
+    async function loadActivePageText() {
       const pdfDoc = pdfDocRef.current;
       if (!pdfDoc) return;
+      const safePage = Math.min(Math.max(1, currentPage), pdfDoc.numPages || 1);
+
+      const cached = pageTextCacheRef.current.get(safePage);
+      if (cached !== undefined) {
+        setPageText(cached);
+        return;
+      }
+
+      try {
+        const page = await pdfDoc.getPage(safePage);
+        if (cancelled) return;
+        const extracted = await extractPagePlainText(page);
+        if (!cancelled) {
+          pageTextCacheRef.current.set(safePage, extracted);
+          setPageText(extracted);
+        }
+      } catch {
+        if (!cancelled) setPageText('');
+      }
+    }
+
+    loadActivePageText();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfBlobUrl, docReadyVersion, currentPage, isLoadingPdf, isLoadingDoc]);
+
+  // Single-page Canvas renderer (active when viewMode === 'canvas' && layoutMode === 'single')
+  useEffect(() => {
+    if (
+      !pdfBlobUrl ||
+      !pdfDocRef.current ||
+      isLoadingPdf ||
+      isLoadingDoc ||
+      viewMode !== 'canvas' ||
+      layoutMode !== 'single'
+    ) {
+      return;
+    }
+    let cancelled = false;
+
+    async function renderSinglePage() {
+      const pdfDoc = pdfDocRef.current;
+      const canvas = canvasRef.current;
+      if (!pdfDoc || !canvas) return;
 
       const safePageNum = Math.min(Math.max(1, currentPage), pdfDoc.numPages || 1);
       setIsRenderingPage(true);
@@ -242,83 +700,43 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         const page = await pdfDoc.getPage(safePageNum);
         if (cancelled) return;
 
-        // Extract text content for Reflow Text mode and Gemini "Ask AI" page context
-        try {
-          const textContent = await page.getTextContent();
-          if (!cancelled && Array.isArray(textContent?.items)) {
-            let lastY: number | null = null;
-            const chunks: string[] = [];
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            for (const item of textContent.items as any[]) {
-              const str = typeof item?.str === 'string' ? item.str : '';
-              const y = Array.isArray(item?.transform) ? item.transform[5] : null;
-              if (lastY !== null && y !== null && Math.abs(y - lastY) > 6) {
-                chunks.push('\n');
-              } else if (chunks.length > 0 && str && !str.startsWith(' ')) {
-                chunks.push(' ');
-              }
-              chunks.push(str);
-              if (y !== null) lastY = y;
-            }
-            const extracted = chunks
-              .join('')
-              .replace(/[ \t]+\n/g, '\n')
-              .replace(/\n{3,}/g, '\n\n')
-              .trim();
-            setPageText(extracted);
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (!ctx) return;
+
+        if (renderTaskRef.current) {
+          try {
+            renderTaskRef.current.cancel();
+          } catch {
+            // Ignore
           }
-        } catch {
-          if (!cancelled) setPageText('');
+          renderTaskRef.current = null;
         }
 
-        // Render vector canvas when in Page View
-        if (viewMode === 'canvas') {
-          const canvas = canvasRef.current;
-          if (!canvas || cancelled) return;
-          const ctx = canvas.getContext('2d', { alpha: false });
-          if (!ctx) return;
+        const baseViewport = page.getViewport({ scale: 1 });
+        const cssScale = Math.max(0.35, targetCanvasWidth / Math.max(1, baseViewport.width));
+        const viewport = page.getViewport({ scale: cssScale });
 
-          // Cancel any previous in-flight render on the same canvas
-          if (renderTaskRef.current) {
-            try {
-              renderTaskRef.current.cancel();
-            } catch {
-              // Ignore
-            }
-            renderTaskRef.current = null;
-          }
+        const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+        const pixelCapDpr = Math.sqrt(
+          MAX_SINGLE_CANVAS_PIXELS / Math.max(1, viewport.width * viewport.height)
+        );
+        const outputScale = Math.max(1, Math.min(rawDpr, pixelCapDpr));
 
-          const baseViewport = page.getViewport({ scale: 1 });
-          const availWidth = Math.max(260, (containerWidth || window.innerWidth || 375) - (window.innerWidth < 640 ? 16 : 48));
-          const maxReadableWidth = Math.min(availWidth, 920);
-          const fitScale = maxReadableWidth / baseViewport.width;
-          const cssScale = Math.max(0.35, fitScale * zoomLevel);
-          const viewport = page.getViewport({ scale: cssScale });
+        canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
+        canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
 
-          const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
-          const pixelCapDpr = Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, viewport.width * viewport.height));
-          const outputScale = Math.max(1, Math.min(rawDpr, pixelCapDpr));
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-          canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
-          canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
-          canvas.style.width = `${Math.floor(viewport.width)}px`;
-          canvas.style.height = `${Math.floor(viewport.height)}px`;
+        const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
+        const renderTask = page.render({ canvasContext: ctx, viewport, transform });
+        renderTaskRef.current = renderTask;
 
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-          const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
-          const renderTask = page.render({
-            canvasContext: ctx,
-            viewport,
-            transform
-          });
-          renderTaskRef.current = renderTask;
-
-          await renderTask.promise;
-          if (renderTaskRef.current === renderTask) {
-            renderTaskRef.current = null;
-          }
+        await renderTask.promise;
+        if (renderTaskRef.current === renderTask) {
+          renderTaskRef.current = null;
         }
       } catch (err: unknown) {
         const errName = (err as { name?: string })?.name;
@@ -332,7 +750,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       }
     }
 
-    renderActivePage();
+    renderSinglePage();
 
     return () => {
       cancelled = true;
@@ -345,7 +763,117 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         renderTaskRef.current = null;
       }
     };
-  }, [pdfBlobUrl, docReadyVersion, currentPage, zoomLevel, containerWidth, viewMode, isLoadingPdf, isLoadingDoc]);
+  }, [
+    pdfBlobUrl,
+    docReadyVersion,
+    currentPage,
+    targetCanvasWidth,
+    viewMode,
+    layoutMode,
+    isLoadingPdf,
+    isLoadingDoc
+  ]);
+
+  // Continuous Vertical Scroll: IntersectionObserver for lazy page rendering + scrollend active-page tracking
+  const registerSlotEl = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
+    if (el) slotElsRef.current.set(pageNumber, el);
+    else slotElsRef.current.delete(pageNumber);
+  }, []);
+
+  useEffect(() => {
+    if (
+      !pdfBlobUrl ||
+      !pdfDocRef.current ||
+      viewMode !== 'canvas' ||
+      layoutMode !== 'scroll' ||
+      isLoadingPdf ||
+      isLoadingDoc
+    ) {
+      return;
+    }
+
+    const container = containerRef.current;
+    if (!container) return;
+
+    // Jump once to saved resume page when opening or switching into Continuous Scroll
+    if (initialScrollPendingRef.current && currentPage > 1) {
+      initialScrollPendingRef.current = false;
+      requestAnimationFrame(() => {
+        const el = slotElsRef.current.get(currentPage);
+        el?.scrollIntoView({ behavior: 'auto', block: 'start' });
+      });
+    } else {
+      initialScrollPendingRef.current = false;
+    }
+
+    // Track which pages are near the scroll viewport (render only nearby canvases, unload distant ones)
+    const activeSet = new Set<number>([
+      Math.max(1, currentPage - 1),
+      currentPage,
+      Math.min(totalPages, currentPage + 1)
+    ]);
+    setVisiblePages(new Set(activeSet));
+
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        entries => {
+          let changed = false;
+          for (const entry of entries) {
+            const p = Number((entry.target as HTMLElement).dataset.pdfPage);
+            if (!p) continue;
+            if (entry.isIntersecting) {
+              if (!activeSet.has(p)) {
+                activeSet.add(p);
+                changed = true;
+              }
+            } else {
+              if (activeSet.has(p)) {
+                activeSet.delete(p);
+                changed = true;
+              }
+            }
+          }
+          if (changed) {
+            setVisiblePages(new Set(activeSet));
+          }
+        },
+        { root: container, rootMargin: '550px 0px' }
+      );
+
+      for (const el of slotElsRef.current.values()) {
+        io.observe(el);
+      }
+    }
+
+    // Defer active-page persistence until scrolling settles via scrollend (+ debounced fallback)
+    const updateActivePageFromScroll = () => {
+      const containerRect = container.getBoundingClientRect();
+      const midY = containerRect.top + containerRect.height * 0.42;
+      let bestPage = currentPage;
+      let bestDist = Infinity;
+
+      for (const [pageNum, el] of slotElsRef.current.entries()) {
+        const r = el.getBoundingClientRect();
+        const pageMid = r.top + r.height / 2;
+        const dist = Math.abs(pageMid - midY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPage = pageNum;
+        }
+      }
+      if (bestPage >= 1 && bestPage <= totalPages) {
+        setCurrentPage(bestPage);
+      }
+    };
+
+    const detachScrollEnd = attachScrollEndListener(container, updateActivePageFromScroll, 150);
+
+    return () => {
+      io?.disconnect();
+      detachScrollEnd();
+    };
+  }, [pdfBlobUrl, docReadyVersion, viewMode, layoutMode, totalPages, isLoadingPdf, isLoadingDoc]);
 
   // Demo PDF fallback canvas ONLY for demo-pdf-1 when no raw blob exists
   useEffect(() => {
@@ -415,23 +943,152 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     ctx.restore();
   }, [currentPage, zoomLevel, book.id, book.title, highlights, pdfBlobUrl, containerWidth]);
 
+  // Page highlights & inline highlighting in Text Reflow Mode
+  const currentPageHighlights = useMemo(
+    () =>
+      highlights.filter(
+        h => h.bookId === book.id && (h.pageNumber === undefined || h.pageNumber === currentPage)
+      ),
+    [highlights, book.id, currentPage]
+  );
+
+  useEffect(() => {
+    const el = textArticleRef.current;
+    if (viewMode !== 'text' || !el || !pageText) return;
+
+    applySemanticHighlightsToContainer(el, currentPageHighlights);
+
+    if (activeSearchTerm.trim().length >= 2) {
+      const { scrollToFirst } = applySearchHighlightToContainer(el, activeSearchTerm);
+      const t = setTimeout(scrollToFirst, 50);
+      return () => {
+        clearTimeout(t);
+        clearSearchHighlights(el);
+      };
+    }
+
+    clearSearchHighlights(el);
+    return () => {
+      clearSearchHighlights(el);
+    };
+  }, [viewMode, pageText, currentPage, currentPageHighlights, activeSearchTerm]);
+
+  // Async non-blocking In-PDF Search (caches page text and yields to main thread)
+  useEffect(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!showSearchBar || q.length < 2 || !pdfDocRef.current) {
+      setSearchHits([]);
+      setIsSearchingPdf(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const pdfDoc = pdfDocRef.current;
+      if (!pdfDoc) return;
+
+      setIsSearchingPdf(true);
+      const found: PdfSearchHit[] = [];
+      const pagesCount = Math.min(pdfDoc.numPages || 0, 400);
+
+      for (let p = 1; p <= pagesCount; p++) {
+        if (cancelled) return;
+        let text = pageTextCacheRef.current.get(p);
+        if (text === undefined) {
+          try {
+            const page = await pdfDoc.getPage(p);
+            if (cancelled) return;
+            text = await extractPagePlainText(page);
+            pageTextCacheRef.current.set(p, text);
+          } catch {
+            text = '';
+          }
+          // Yield to keep mobile UI & input silky responsive on long PDFs
+          if (p % 4 === 0) await yieldToMain();
+        }
+
+        const lower = text.toLowerCase();
+        const firstIdx = lower.indexOf(q);
+        if (firstIdx !== -1) {
+          let count = 0;
+          let cur = firstIdx;
+          while (cur !== -1 && count < 99) {
+            count++;
+            cur = lower.indexOf(q, cur + q.length);
+          }
+          const start = Math.max(0, firstIdx - 38);
+          const end = Math.min(text.length, firstIdx + q.length + 64);
+          const snippet = `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\n/g, ' ')}${
+            end < text.length ? '…' : ''
+          }`;
+          found.push({ pageNumber: p, snippet, matchCount: count });
+        }
+      }
+
+      if (!cancelled) {
+        setSearchHits(found);
+        setIsSearchingPdf(false);
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchQuery, showSearchBar, docReadyVersion]);
+
+  // Unified page navigation helper (works identically in Scroll, Single, and Text views)
+  const goToPage = useCallback(
+    (targetPage: number) => {
+      const clamped = Math.min(Math.max(1, targetPage), Math.max(1, totalPages));
+      setCurrentPage(clamped);
+      setActiveHighlight(null);
+      setActiveHighlightPos(null);
+
+      if (viewMode === 'canvas' && layoutMode === 'scroll' && pdfBlobUrl) {
+        const slotEl = slotElsRef.current.get(clamped);
+        if (slotEl) {
+          slotEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      } else {
+        containerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [totalPages, viewMode, layoutMode, pdfBlobUrl]
+  );
+
   const goToPrevPage = useCallback(() => {
-    setCurrentPage(prev => {
-      const next = Math.max(1, prev - 1);
-      if (next !== prev) containerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      return next;
-    });
-  }, []);
+    if (currentPage > 1) goToPage(currentPage - 1);
+  }, [currentPage, goToPage]);
 
   const goToNextPage = useCallback(() => {
-    setCurrentPage(prev => {
-      const next = Math.min(totalPages, prev + 1);
-      if (next !== prev) containerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      return next;
-    });
-  }, [totalPages]);
+    if (currentPage < totalPages) goToPage(currentPage + 1);
+  }, [currentPage, totalPages, goToPage]);
 
-  // Keyboard navigation (ArrowLeft / ArrowRight)
+  // Bookmark toggle for current page
+  const currentPageBookmark = useMemo(
+    () => bookmarks.find(b => Number(b.location) === currentPage),
+    [bookmarks, currentPage]
+  );
+
+  const handleToggleCurrentBookmark = () => {
+    if (currentPageBookmark && onDeleteBookmark) {
+      onDeleteBookmark(currentPageBookmark.id);
+      return;
+    }
+    if (onToggleBookmark) {
+      const excerpt = pageText
+        ? pageText.split('\n')[0].trim().slice(0, 42)
+        : '';
+      onToggleBookmark({
+        bookId: book.id,
+        title: excerpt ? `Page ${currentPage} — ${excerpt}` : `Page ${currentPage}`,
+        location: currentPage
+      });
+    }
+  };
+
+  // Keyboard navigation + Ctrl+F in-PDF search
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -442,23 +1099,54 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         goToPrevPage();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setShowSearchBar(true);
+        setTimeout(() => searchInputRef.current?.focus(), 40);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [goToNextPage, goToPrevPage]);
 
-  // Touch swipe navigation on mobile (only when not horizontally zoomed in)
+  // Touch swipe (Single-Page mode) + 2-finger pinch-to-zoom (Canvas modes)
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (e.touches.length !== 1 || zoomLevel > 1.05) return;
+    if (e.touches.length === 2 && viewMode === 'canvas') {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartRef.current = { distance: Math.hypot(dx, dy), startZoom: zoomLevel };
+      touchStartRef.current = null;
+      return;
+    }
+    if (e.touches.length !== 1 || zoomLevel > 1.05 || layoutMode === 'scroll') return;
     const t = e.touches[0];
     touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
+    if (pinchStartRef.current && e.touches.length < 2) {
+      if (e.changedTouches.length >= 1 && e.touches.length === 1) {
+        const dx = e.changedTouches[0].clientX - e.touches[0].clientX;
+        const dy = e.changedTouches[0].clientY - e.touches[0].clientY;
+        const endDist = Math.hypot(dx, dy);
+        const ratio = endDist / Math.max(10, pinchStartRef.current.distance);
+        if (Math.abs(ratio - 1) > 0.12) {
+          const nextZoom = Math.min(
+            2.5,
+            Math.max(0.75, Math.round(pinchStartRef.current.startZoom * ratio * 4) / 4)
+          );
+          setZoomLevel(nextZoom);
+        }
+      }
+      pinchStartRef.current = null;
+      return;
+    }
+
     const start = touchStartRef.current;
     touchStartRef.current = null;
-    if (!start || e.changedTouches.length !== 1 || zoomLevel > 1.05) return;
+    if (!start || e.changedTouches.length !== 1 || zoomLevel > 1.05 || layoutMode === 'scroll') {
+      return;
+    }
     const t = e.changedTouches[0];
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
@@ -469,9 +1157,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
   };
 
+  // Selection handler (Text Reflow View — desktop mouseUp + mobile long-press selectionchange)
   const handleSelectionChange = useCallback(() => {
     const selection = window.getSelection();
-    if (selection && selection.toString().trim().length > 0) {
+    if (selection && !selection.isCollapsed && selection.toString().trim().length > 0) {
       const container = containerRef.current;
       if (container && selection.anchorNode && !container.contains(selection.anchorNode)) {
         return;
@@ -481,27 +1170,47 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         const range = selection.getRangeAt(0);
         const rect = range.getBoundingClientRect();
         if (rect.width === 0 && rect.height === 0) return;
+        setActiveHighlight(null);
+        setActiveHighlightPos(null);
         setSelectedText(text);
-        setSelectionPosition({
-          x: Math.min(Math.max(80, rect.left + rect.width / 2), window.innerWidth - 80),
-          y: Math.max(60, rect.top - 10)
-        });
+        setSelectionPos(clampFloatingToolbarPosition(rect));
       } catch {
         setSelectedText('');
-        setSelectionPosition(null);
+        setSelectionPos(null);
       }
     } else {
       setSelectedText('');
-      setSelectionPosition(null);
+      setSelectionPos(null);
     }
   }, []);
 
-  // Support long-press text selection on iOS Safari & Android Chrome in Text View
   useEffect(() => {
     if (viewMode !== 'text') return;
-    document.addEventListener('selectionchange', handleSelectionChange);
-    return () => document.removeEventListener('selectionchange', handleSelectionChange);
+    let rafId: number | null = null;
+    const onSel = () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(handleSelectionChange);
+    };
+    document.addEventListener('selectionchange', onSel);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      document.removeEventListener('selectionchange', onSel);
+    };
   }, [viewMode, handleSelectionChange]);
+
+  const handleCreateHighlight = (color: HighlightColor) => {
+    if (!selectedText) return;
+    onAddHighlight({
+      bookId: book.id,
+      text: selectedText,
+      color,
+      pageNumber: currentPage,
+      tags: ['pdf']
+    });
+    setSelectedText('');
+    setSelectionPos(null);
+    window.getSelection()?.removeAllRanges();
+  };
 
   const handleExportQuote = (text: string) => {
     onAddHighlight({
@@ -513,188 +1222,678 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     });
     onSaveQuoteToNote(text, currentPage);
     setSelectedText('');
-    setSelectionPosition(null);
+    setSelectionPos(null);
+    setActiveHighlight(null);
+    setActiveHighlightPos(null);
+    window.getSelection()?.removeAllRanges();
   };
 
   const handleCommitPageInput = () => {
     const parsed = parseInt(pageInput, 10);
     if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= totalPages) {
-      setCurrentPage(parsed);
-      containerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      goToPage(parsed);
     } else {
       setPageInput(String(currentPage));
     }
   };
 
-  return (
-    <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] relative overflow-hidden">
-      {/* Compact Responsive PDF Controls Toolbar */}
-      <div className="px-2.5 sm:px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between gap-2 text-xs shrink-0">
-        {/* Left: Mode Switch (Page Canvas vs Mobile Reflow Text) + Night Paper */}
-        <div className="flex items-center gap-1.5 min-w-0">
-          {pdfBlobUrl && (
-            <div className="flex items-center bg-[var(--bg-primary)] p-0.5 rounded-lg border border-[var(--border-subtle)] shrink-0">
-              <button
-                type="button"
-                onClick={() => setViewMode('canvas')}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
-                  viewMode === 'canvas'
-                    ? 'bg-[var(--accent)] text-white'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-                }`}
-                title="Page View (Vector Canvas)"
-              >
-                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Page</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('text')}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
-                  viewMode === 'text'
-                    ? 'bg-[var(--accent)] text-white'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-                }`}
-                title="Mobile Text Reflow Mode (Select & Highlight easily)"
-              >
-                <AlignLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Text</span>
-              </button>
-            </div>
-          )}
+  // Interactive tap on inline highlight <mark> OR center-tap to toggle Focus Mode HUD
+  const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointerTapRef.current = { x: e.clientX, y: e.clientY, time: Date.now() };
+  };
 
-          {hasRenderablePdf && viewMode === 'canvas' && (
-            <div className="flex items-center gap-0.5 bg-[var(--bg-primary)] px-1 py-0.5 rounded-lg border border-[var(--border-subtle)] shrink-0">
-              <button
-                type="button"
-                onClick={() => setZoomLevel(prev => Math.max(0.75, +(prev - 0.25).toFixed(2)))}
-                className="p-1 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
-                title="Zoom Out"
-                aria-label="Zoom Out"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setZoomLevel(1.0)}
-                className="font-mono text-[11px] text-[var(--text-muted)] hover:text-[var(--text-normal)] px-1 min-w-[42px] text-center"
-                title="Reset to Fit Width"
-              >
-                {Math.round(zoomLevel * 100)}%
-              </button>
-              <button
-                type="button"
-                onClick={() => setZoomLevel(prev => Math.min(2.5, +(prev + 0.25).toFixed(2)))}
-                className="p-1 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
-                title="Zoom In"
-                aria-label="Zoom In"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
+  const handleViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
 
-          {hasRenderablePdf && viewMode === 'canvas' && (
+    // 1. Tapped an existing saved highlight inside Text Reflow View
+    const markEl = target.closest('mark[data-highlight-id]') as HTMLElement | null;
+    if (markEl) {
+      const hlId = markEl.dataset.highlightId;
+      const found = currentPageHighlights.find(h => h.id === hlId);
+      if (found) {
+        e.stopPropagation();
+        setSelectedText('');
+        setSelectionPos(null);
+        setActiveHighlight(found);
+        setActiveHighlightPos(clampFloatingToolbarPosition(markEl.getBoundingClientRect()));
+        return;
+      }
+    }
+
+    if (activeHighlight) {
+      setActiveHighlight(null);
+      setActiveHighlightPos(null);
+    }
+
+    if (activeDrawer !== 'none') {
+      setActiveDrawer('none');
+      return;
+    }
+
+    // 2. Center tap in Focus Mode toggles translucent HUD
+    if (isImmersiveMode) {
+      if (target.closest('button, a, input, select, textarea, label')) return;
+      const sel = window.getSelection();
+      if (sel && sel.toString().trim().length > 0) return;
+
+      const start = pointerTapRef.current;
+      if (start) {
+        const dx = Math.abs(e.clientX - start.x);
+        const dy = Math.abs(e.clientY - start.y);
+        const dt = Date.now() - start.time;
+        if (dx > 12 || dy > 12 || dt > 320) return;
+      }
+
+      if (focusHudVisible) {
+        setFocusHudVisible(false);
+        if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
+      } else {
+        revealFocusHud(false);
+      }
+    }
+  };
+
+  const pageNumbers = useMemo(
+    () => Array.from({ length: totalPages }, (_, i) => i + 1),
+    [totalPages]
+  );
+
+  // Reusable toolbar controls (rendered inline normally, or inside translucent Focus Mode HUD)
+  const renderToolbarControls = (inHud: boolean) => (
+    <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
+      {/* Left: Canvas/Text + Scroll/Page + Zoom + Night */}
+      <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+        {inHud && (
+          <span className="hidden md:inline text-xs font-semibold truncate max-w-[160px] mr-1">
+            {book.title}
+          </span>
+        )}
+
+        {pdfBlobUrl && (
+          <div className="flex items-center bg-[var(--bg-primary)] p-0.5 rounded-lg border border-[var(--border-subtle)] shrink-0">
             <button
               type="button"
-              onClick={() => setNightPaper(prev => !prev)}
-              className={`p-1.5 rounded-lg border transition-colors shrink-0 ${
-                nightPaper
-                  ? 'bg-purple-950/60 border-purple-600/50 text-purple-300'
-                  : 'bg-[var(--bg-primary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+              onClick={() => setViewMode('canvas')}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                viewMode === 'canvas'
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
               }`}
-              title={nightPaper ? 'Switch to Original White Paper' : 'Dark-Moon Invert Filter for Night Reading'}
-              aria-label="Toggle night paper filter"
+              title="Page View (Vector Canvas)"
             >
-              {nightPaper ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Page</span>
             </button>
-          )}
-        </div>
-
-        {/* Right: Ask AI + Download / Open + Zen */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {onOpenAskAi && (
             <button
               type="button"
-              onClick={() => onOpenAskAi(selectedText || (pageText ? pageText.slice(0, 1800) : undefined))}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-950/60 border border-purple-700/50 text-purple-300 hover:text-white hover:bg-purple-900/60 text-xs font-medium transition-colors"
-              title="Ask Gemini AI about this PDF page"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-purple-400" aria-hidden="true" />
-              <span className="hidden sm:inline">Ask AI</span>
-            </button>
-          )}
-
-          {pdfBlobUrl && (
-            <>
-              <a
-                href={pdfBlobUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="p-1.5 rounded-lg hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)] transition-colors"
-                title="Open PDF in browser tab"
-                aria-label="Open PDF in new tab"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-              <a
-                href={pdfBlobUrl}
-                download={`${book.title}.pdf`}
-                className="p-1.5 rounded-lg hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)] transition-colors"
-                title="Download PDF"
-                aria-label="Download PDF"
-              >
-                <Download className="w-3.5 h-3.5" />
-              </a>
-            </>
-          )}
-
-          {onToggleImmersiveMode && (
-            <button
-              type="button"
-              onClick={onToggleImmersiveMode}
-              className={`p-1.5 rounded-lg transition-colors ${
-                isImmersiveMode
-                  ? 'bg-rose-950/60 text-rose-300 border border-rose-500/50'
-                  : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-rose-400'
+              onClick={() => setViewMode('text')}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                viewMode === 'text'
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
               }`}
-              title={isImmersiveMode ? 'Exit Zen Mode (Esc)' : 'Zen Fullscreen Mode'}
-              aria-label="Toggle Zen Mode"
+              title="Mobile Text Reflow Mode (Select & Highlight easily)"
             >
-              {isImmersiveMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              <AlignLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Text</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
+
+        {/* Continuous Scroll vs Single-Page Toggle (Canvas mode) */}
+        {pdfBlobUrl && viewMode === 'canvas' && (
+          <button
+            type="button"
+            onClick={() => handleSetLayoutMode(layoutMode === 'scroll' ? 'single' : 'scroll')}
+            className={`px-2 py-1 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-colors shrink-0 ${
+              layoutMode === 'scroll'
+                ? 'bg-purple-950/50 border-purple-700/50 text-purple-200'
+                : 'bg-[var(--bg-primary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
+            title={
+              layoutMode === 'scroll'
+                ? 'Continuous Vertical Scroll (Click for Single-Page Swipe)'
+                : 'Single-Page Swipe (Click for Continuous Scroll)'
+            }
+            aria-label="Toggle Scroll or Single Page Mode"
+          >
+            {layoutMode === 'scroll' ? (
+              <>
+                <Rows3 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden md:inline">Scroll</span>
+              </>
+            ) : (
+              <>
+                <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden md:inline">Single</span>
+              </>
+            )}
+          </button>
+        )}
+
+        {/* Zoom Controls */}
+        {hasRenderablePdf && viewMode === 'canvas' && (
+          <div className="flex items-center gap-0.5 bg-[var(--bg-primary)] px-0.5 py-0.5 rounded-lg border border-[var(--border-subtle)] shrink-0">
+            <button
+              type="button"
+              onClick={() => setZoomLevel(prev => Math.max(0.75, +(prev - 0.25).toFixed(2)))}
+              className="p-1 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
+              title="Zoom Out"
+              aria-label="Zoom Out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomLevel(1.0)}
+              className="font-mono text-[10px] sm:text-[11px] text-[var(--text-muted)] hover:text-[var(--text-normal)] px-1 min-w-[36px] text-center"
+              title="Reset to Fit Width"
+            >
+              {Math.round(zoomLevel * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomLevel(prev => Math.min(2.5, +(prev + 0.25).toFixed(2)))}
+              className="p-1 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
+              title="Zoom In"
+              aria-label="Zoom In"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Night Paper Invert Filter */}
+        {hasRenderablePdf && viewMode === 'canvas' && (
+          <button
+            type="button"
+            onClick={() => setNightPaper(prev => !prev)}
+            className={`p-1.5 rounded-lg border transition-colors shrink-0 ${
+              nightPaper
+                ? 'bg-purple-950/60 border-purple-600/50 text-purple-300'
+                : 'bg-[var(--bg-primary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
+            title={
+              nightPaper
+                ? 'Switch to Original White Paper'
+                : 'Dark-Moon Invert Filter for Night Reading'
+            }
+            aria-label="Toggle night paper filter"
+          >
+            {nightPaper ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
+        )}
       </div>
 
-      {/* Floating Selection Tooltip (Text View / Demo Canvas) */}
-      {selectionPosition && selectedText && (
+      {/* Right: Search + Bookmark + Outline/Bookmarks + Ask AI + Download + Focus */}
+      <div className="flex items-center gap-1 shrink-0">
+        {pdfBlobUrl && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowSearchBar(prev => {
+                const next = !prev;
+                if (next) setTimeout(() => searchInputRef.current?.focus(), 40);
+                else setActiveSearchTerm('');
+                return next;
+              });
+              setActiveDrawer('none');
+            }}
+            className={`p-1.5 rounded-lg transition-colors ${
+              showSearchBar
+                ? 'bg-[var(--accent)] text-white'
+                : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
+            title="Search inside PDF (Ctrl+F)"
+            aria-label="Search inside PDF"
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {onToggleBookmark && hasRenderablePdf && (
+          <button
+            type="button"
+            onClick={handleToggleCurrentBookmark}
+            className={`p-1.5 rounded-lg transition-colors ${
+              currentPageBookmark
+                ? 'text-amber-400 bg-amber-950/50'
+                : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
+            title={currentPageBookmark ? 'Remove Page Bookmark' : `Bookmark Page ${currentPage}`}
+            aria-label={currentPageBookmark ? 'Remove Page Bookmark' : 'Bookmark Current Page'}
+          >
+            <Bookmark
+              className="w-3.5 h-3.5"
+              fill={currentPageBookmark ? 'currentColor' : 'none'}
+            />
+          </button>
+        )}
+
+        {hasRenderablePdf && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveDrawer(prev => (prev === 'outline' ? 'none' : 'outline'));
+            }}
+            className={`p-1.5 rounded-lg transition-colors ${
+              activeDrawer === 'outline'
+                ? 'bg-[var(--accent)] text-white'
+                : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
+            title="Outline & Bookmarks"
+            aria-label="Outline and Bookmarks"
+          >
+            <List className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {onOpenAskAi && (
+          <button
+            type="button"
+            onClick={() =>
+              onOpenAskAi(selectedText || (pageText ? pageText.slice(0, 1800) : undefined))
+            }
+            className="flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-950/60 border border-purple-700/50 text-purple-300 hover:text-white hover:bg-purple-900/60 text-xs font-medium transition-colors"
+            title="Ask Gemini AI about this PDF page"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-purple-400" aria-hidden="true" />
+            <span className="hidden sm:inline">Ask AI</span>
+          </button>
+        )}
+
+        {pdfBlobUrl && !inHud && (
+          <>
+            <a
+              href={pdfBlobUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)] transition-colors"
+              title="Open PDF in browser tab"
+              aria-label="Open PDF in new tab"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <a
+              href={pdfBlobUrl}
+              download={`${book.title}.pdf`}
+              className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)] transition-colors"
+              title="Download PDF"
+              aria-label="Download PDF"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </a>
+          </>
+        )}
+
+        {/* Single Unified Focus Mode Toggle */}
+        {onToggleImmersiveMode && (
+          <button
+            type="button"
+            onClick={onToggleImmersiveMode}
+            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors ${
+              isImmersiveMode
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-emerald-400'
+            }`}
+            title={isImmersiveMode ? 'Exit Focus Mode (Esc)' : 'Enter Full-Bleed Focus Mode'}
+            aria-label={isImmersiveMode ? 'Exit Focus Mode' : 'Enter Focus Mode'}
+          >
+            {isImmersiveMode ? (
+              <>
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Exit</span>
+              </>
+            ) : (
+              <Maximize2 className="w-4 h-4" />
+            )}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] relative overflow-hidden">
+      {/* Compact Normal PDF Toolbar (completely hidden in Focus Mode) */}
+      {!isImmersiveMode && (
+        <div className="px-2 sm:px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center text-xs shrink-0 z-20">
+          {renderToolbarControls(false)}
+        </div>
+      )}
+
+      {/* Focus Mode Floating Top HUD (Tap center of page to toggle) */}
+      {isImmersiveMode && focusHudVisible && (
+        <div className="absolute top-0 inset-x-0 safe-top px-2.5 sm:px-4 py-2 bg-[var(--bg-secondary)]/92 backdrop-blur-md border-b border-[var(--border-subtle)] shadow-xl z-30 animate-in fade-in slide-in-from-top-2 duration-150">
+          {renderToolbarControls(true)}
+        </div>
+      )}
+
+      {/* In-PDF Search Bar */}
+      {showSearchBar && (!isImmersiveMode || focusHudVisible) && (
         <div
-          className="fixed transform -translate-x-1/2 -translate-y-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg shadow-xl p-1.5 flex items-center gap-1.5 z-50 animate-in fade-in"
-          style={{ left: `${selectionPosition.x}px`, top: `${selectionPosition.y}px` }}
+          className={`px-3 py-2 bg-[var(--bg-secondary)]/95 backdrop-blur-md border-b border-[var(--border-subtle)] text-xs z-30 space-y-2 ${
+            isImmersiveMode ? 'absolute top-12 inset-x-0 shadow-xl' : 'shrink-0'
+          }`}
         >
+          <div className="flex items-center gap-2 max-w-2xl mx-auto">
+            <Search className="w-3.5 h-3.5 text-[var(--text-faint)] shrink-0" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={searchQuery}
+              onChange={e => {
+                setSearchQuery(e.target.value);
+                setActiveSearchTerm(e.target.value);
+              }}
+              placeholder="Search text across PDF pages..."
+              className="flex-1 bg-[var(--bg-primary)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1 text-base sm:text-xs text-[var(--text-normal)] focus:outline-none focus:border-[var(--accent)]"
+            />
+            {isSearchingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)] shrink-0" />
+            ) : (
+              searchQuery.trim().length >= 2 && (
+                <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                  {searchHits.reduce((acc, h) => acc + h.matchCount, 0)} hits
+                </span>
+              )
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setShowSearchBar(false);
+                setSearchQuery('');
+                setActiveSearchTerm('');
+                setSearchHits([]);
+              }}
+              className="p-1 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)]"
+              aria-label="Close PDF search"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {searchQuery.trim().length >= 2 && !isSearchingPdf && (
+            <div className="max-w-2xl mx-auto max-h-44 overflow-y-auto space-y-1">
+              {searchHits.length > 0 ? (
+                searchHits.slice(0, 25).map(hit => (
+                  <button
+                    key={hit.pageNumber}
+                    type="button"
+                    onClick={() => {
+                      setActiveSearchTerm(searchQuery.trim());
+                      goToPage(hit.pageNumber);
+                      if (isImmersiveMode) revealFocusHud(false);
+                    }}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-lg border transition-colors ${
+                      hit.pageNumber === currentPage
+                        ? 'bg-purple-950/40 border-purple-700/50'
+                        : 'bg-[var(--bg-primary)]/70 border-[var(--border-subtle)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+                      <span>Page {hit.pageNumber}</span>
+                      <span className="font-mono text-[10px] text-amber-400 shrink-0">
+                        {hit.matchCount}×
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)] line-clamp-1 mt-0.5">
+                      {hit.snippet}
+                    </p>
+                  </button>
+                ))
+              ) : (
+                <p className="text-center text-[11px] text-[var(--text-faint)] py-2">
+                  No embedded text matches found in this PDF.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 2-Tab Responsive Outline (TOC) & Bookmarks Drawer */}
+      {activeDrawer === 'outline' && (
+        <div className="absolute top-12 inset-x-3 sm:inset-x-auto sm:right-4 sm:w-80 max-h-[70dvh] bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-xl shadow-2xl p-3 z-40 space-y-2.5 text-xs flex flex-col animate-in fade-in zoom-in-95">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
+            <div className="flex items-center bg-[var(--bg-primary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => setDrawerTab('outline')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                  drawerTab === 'outline'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                }`}
+              >
+                Outline ({outlineItems.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab('bookmarks')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                  drawerTab === 'bookmarks'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                }`}
+              >
+                Bookmarks ({bookmarks.length})
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveDrawer('none')}
+              className="p-1 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)]"
+              aria-label="Close drawer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {drawerTab === 'outline' ? (
+            <div className="overflow-y-auto space-y-1 flex-1 pr-1">
+              {outlineItems.length > 0 ? (
+                outlineItems.map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={!item.pageNumber}
+                    onClick={() => {
+                      if (item.pageNumber) {
+                        goToPage(item.pageNumber);
+                        setActiveDrawer('none');
+                      }
+                    }}
+                    style={{ paddingLeft: `${10 + item.depth * 14}px` }}
+                    className={`w-full text-left pr-2.5 py-2 rounded-lg text-xs transition-colors flex items-center justify-between gap-2 ${
+                      item.pageNumber === currentPage
+                        ? 'bg-[var(--accent)] text-white font-semibold'
+                        : 'text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] disabled:opacity-50'
+                    }`}
+                  >
+                    <span className="truncate">{item.title}</span>
+                    {item.pageNumber && (
+                      <span className="text-[10px] opacity-75 font-mono shrink-0">
+                        p.{item.pageNumber}
+                      </span>
+                    )}
+                  </button>
+                ))
+              ) : (
+                <div className="py-6 text-center space-y-1.5 text-[var(--text-muted)]">
+                  <p className="text-xs font-medium">No embedded outline in this PDF</p>
+                  <p className="text-[11px] text-[var(--text-faint)]">
+                    Use Bookmarks or Search to jump straight to key pages.
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="overflow-y-auto space-y-1.5 flex-1 pr-1">
+              {bookmarks.length > 0 ? (
+                bookmarks.map(bm => (
+                  <div
+                    key={bm.id}
+                    className="flex items-center gap-1.5 rounded-lg bg-[var(--bg-primary)]/70 border border-[var(--border-subtle)] px-2.5 py-1.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const p = Number(bm.location);
+                        if (!Number.isNaN(p) && p >= 1) {
+                          goToPage(p);
+                          setActiveDrawer('none');
+                        }
+                      }}
+                      className="flex-1 text-left min-w-0"
+                    >
+                      <div className="font-medium text-xs truncate text-[var(--text-normal)]">
+                        {bm.title}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-faint)]">
+                        {new Date(bm.createdAt).toLocaleDateString()}
+                      </div>
+                    </button>
+                    {onDeleteBookmark && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteBookmark(bm.id)}
+                        className="p-1 rounded text-[var(--text-faint)] hover:text-rose-400 hover:bg-rose-950/40"
+                        aria-label="Delete bookmark"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))
+              ) : (
+                <div className="py-6 text-center space-y-2">
+                  <p className="text-xs text-[var(--text-muted)]">No bookmarks yet.</p>
+                  {onToggleBookmark && (
+                    <button
+                      type="button"
+                      onClick={handleToggleCurrentBookmark}
+                      className="px-3 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-medium"
+                    >
+                      Bookmark Page {currentPage}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Floating Selection Tooltip (Text View — viewport-clamped for mobile & desktop) */}
+      {selectionPos && selectedText && (
+        <div
+          className={`fixed -translate-x-1/2 ${
+            selectionPos.placement === 'above' ? '-translate-y-full' : ''
+          } bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-xl shadow-2xl p-1.5 flex items-center gap-1.5 z-50 animate-in fade-in zoom-in-95`}
+          style={{ left: `${selectionPos.x}px`, top: `${selectionPos.y}px` }}
+        >
+          {HIGHLIGHT_COLORS.map(c => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => handleCreateHighlight(c.id)}
+              title={`Highlight ${c.label}`}
+              aria-label={`Highlight ${c.label}`}
+              className={`w-5 h-5 rounded-full ${c.swatchClass} hover:scale-110 transition-transform`}
+            />
+          ))}
+          <div className="w-px h-4 bg-[var(--border-subtle)] mx-0.5" />
           {onOpenAskAi && (
             <button
               type="button"
               onClick={() => onOpenAskAi(selectedText)}
-              className="flex items-center gap-1 px-2 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium"
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium"
             >
               <Sparkles className="w-3 h-3" />
-              <span>Ask AI</span>
+              <span>AI</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => handleExportQuote(selectedText)}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent)] text-white text-xs font-medium"
+            className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--accent)] text-white text-xs font-medium"
           >
             <Plus className="w-3 h-3" />
-            <span>Quote (p.{currentPage})</span>
+            <span>Quote</span>
           </button>
         </div>
       )}
 
-      {/* Main Scrollable PDF Viewport */}
+      {/* Interactive Highlight Pill when tapping a saved inline highlight in Text Reflow View */}
+      {activeHighlight && activeHighlightPos && (
+        <div
+          className={`fixed -translate-x-1/2 ${
+            activeHighlightPos.placement === 'above' ? '-translate-y-full' : ''
+          } bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-xl shadow-2xl p-1.5 flex items-center gap-1.5 z-50 animate-in fade-in zoom-in-95`}
+          style={{ left: `${activeHighlightPos.x}px`, top: `${activeHighlightPos.y}px` }}
+        >
+          {onUpdateHighlight &&
+            HIGHLIGHT_COLORS.map(c => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => {
+                  const updated = { ...activeHighlight, color: c.id };
+                  onUpdateHighlight(updated);
+                  setActiveHighlight(updated);
+                }}
+                title={`Change highlight to ${c.label}`}
+                aria-label={`Change highlight to ${c.label}`}
+                className={`w-5 h-5 rounded-full ${c.swatchClass} transition-transform ${
+                  activeHighlight.color === c.id
+                    ? 'ring-2 ring-white scale-110'
+                    : 'opacity-80 hover:scale-110'
+                }`}
+              />
+            ))}
+          <div className="w-px h-4 bg-[var(--border-subtle)] mx-0.5" />
+          {onOpenAskAi && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenAskAi(activeHighlight.text);
+                setActiveHighlight(null);
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>AI</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => handleExportQuote(activeHighlight.text)}
+            className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--accent)] text-white text-xs font-medium"
+          >
+            <Plus className="w-3 h-3" />
+            <span>Quote</span>
+          </button>
+          {onDeleteHighlight && (
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteHighlight(activeHighlight.id);
+                setActiveHighlight(null);
+                setActiveHighlightPos(null);
+              }}
+              className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-950/50 transition-colors"
+              title="Delete Highlight"
+              aria-label="Delete Highlight"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Main Scrollable PDF Viewport (100% full-bleed in Focus Mode) */}
       {isLoadingPdf || isLoadingDoc ? (
         <div className="flex-1 flex flex-col items-center justify-center p-8 bg-[var(--bg-primary)] text-center gap-3">
           <Loader2 className="w-8 h-8 text-[var(--accent)] animate-spin" />
@@ -710,7 +1909,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <div className="max-w-md w-full bg-[var(--bg-secondary)] border border-rose-800/40 rounded-2xl p-6 space-y-4">
             <AlertCircle className="w-8 h-8 text-rose-400 mx-auto" />
             <div className="space-y-1">
-              <h3 className="text-sm font-bold text-[var(--text-normal)]">Could not render PDF inline</h3>
+              <h3 className="text-sm font-bold text-[var(--text-normal)]">
+                Could not render PDF inline
+              </h3>
               <p className="text-xs text-[var(--text-muted)]">{pdfError}</p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -739,31 +1940,62 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       ) : hasRenderablePdf ? (
         <div
           ref={containerRef}
+          onPointerDown={handleViewportPointerDown}
+          onClick={handleViewportClick}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
           onMouseUp={handleSelectionChange}
-          className="flex-1 overflow-auto p-2 sm:p-6 bg-[var(--bg-primary)] relative overscroll-contain"
+          className={`flex-1 overflow-auto bg-[var(--bg-primary)] relative overscroll-contain ${
+            isImmersiveMode ? 'p-1.5 sm:p-5' : 'p-2 sm:p-5'
+          }`}
         >
           {viewMode === 'canvas' || !pdfBlobUrl ? (
-            <div className="min-h-full flex flex-col items-center justify-start">
-              <div className="relative shadow-2xl rounded-lg border border-[var(--border-subtle)] bg-white overflow-hidden">
-                <canvas
-                  ref={canvasRef}
-                  className={`block transition-opacity duration-150 ${isRenderingPage ? 'opacity-60' : 'opacity-100'}`}
-                  style={nightPaper ? { filter: 'invert(0.92) hue-rotate(180deg)' } : undefined}
-                />
-                {isRenderingPage && (
-                  <div className="absolute top-3 right-3 px-2 py-1 rounded-full bg-black/70 text-white text-[10px] font-mono flex items-center gap-1.5">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>p.{currentPage}</span>
-                  </div>
+            layoutMode === 'scroll' && pdfBlobUrl && pdfDocRef.current ? (
+              /* Continuous Vertical Scroll Stack (Lazy-rendered per visible viewport window) */
+              <div className="min-h-full flex flex-col items-center gap-3 sm:gap-5 pb-12">
+                {pageNumbers.map(pageNum => (
+                  <PdfContinuousPageSlot
+                    key={`${book.id}-${docReadyVersion}-${pageNum}`}
+                    pageNumber={pageNum}
+                    pdfDoc={pdfDocRef.current}
+                    targetWidth={targetCanvasWidth}
+                    defaultAspectRatio={defaultAspectRatio}
+                    nightPaper={nightPaper}
+                    isNearViewport={
+                      visiblePages.has(pageNum) || Math.abs(pageNum - currentPage) <= 1
+                    }
+                    registerSlotEl={registerSlotEl}
+                  />
+                ))}
+              </div>
+            ) : (
+              /* Single-Page Swipe Canvas View (or Demo PDF fallback) */
+              <div className="min-h-full flex flex-col items-center justify-start">
+                <div className="relative shadow-2xl rounded-lg border border-[var(--border-subtle)] bg-white overflow-hidden">
+                  <canvas
+                    ref={canvasRef}
+                    className={`block transition-opacity duration-150 ${
+                      isRenderingPage ? 'opacity-60' : 'opacity-100'
+                    }`}
+                    style={nightPaper ? { filter: 'invert(0.92) hue-rotate(180deg)' } : undefined}
+                  />
+                  {isRenderingPage && (
+                    <div className="absolute top-3 right-3 px-2 py-1 rounded-full bg-black/70 text-white text-[10px] font-mono flex items-center gap-1.5">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      <span>p.{currentPage}</span>
+                    </div>
+                  )}
+                </div>
+                {!isImmersiveMode && (
+                  <p className="text-[10px] text-[var(--text-faint)] mt-3 mb-2 text-center">
+                    Swipe left/right to turn pages • Switch to <strong>Scroll</strong> for continuous
+                    reading or <strong>Text</strong> to highlight
+                  </p>
                 )}
               </div>
-              <p className="text-[10px] text-[var(--text-faint)] mt-3 mb-2 text-center">
-                Swipe left/right or use arrows to turn pages • Switch to <strong>Text</strong> view for easy mobile highlighting
-              </p>
-            </div>
+            )
           ) : (
+            /* Mobile Reflow Text View with Interactive Inline Highlights */
             <article className="max-w-2xl mx-auto p-4 sm:p-6 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] space-y-4 select-text">
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)] text-xs">
                 <span className="font-mono text-[var(--text-faint)]">
@@ -782,7 +2014,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               </div>
 
               {pageText ? (
-                <div className="font-serif text-[15px] leading-7 text-[var(--text-normal)] whitespace-pre-line break-words">
+                <div
+                  ref={textArticleRef}
+                  className="font-serif text-[15px] leading-7 text-[var(--text-normal)] whitespace-pre-line break-words"
+                >
                   {pageText}
                 </div>
               ) : (
@@ -812,7 +2047,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 PDF Document Not Cached
               </h3>
               <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                The original PDF file for <strong className="text-[var(--text-normal)]">&ldquo;{book.title}&rdquo;</strong> is not yet stored in this device&rsquo;s offline storage. Attach it once (or sync encrypted chunks via Turso) to read offline.
+                The original PDF file for{' '}
+                <strong className="text-[var(--text-normal)]">&ldquo;{book.title}&rdquo;</strong> is
+                not yet stored in this device&rsquo;s offline storage. Attach it once (or sync
+                encrypted chunks via Turso) to read offline.
               </p>
             </div>
 
@@ -824,7 +2062,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   type="file"
                   accept=".pdf,application/pdf"
                   className="hidden"
-                  onChange={async (e) => {
+                  onChange={async e => {
                     const file = e.target.files?.[0];
                     if (file) {
                       const buffer = await file.arrayBuffer();
@@ -838,20 +2076,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </div>
 
             <p className="text-[11px] text-[var(--text-faint)]">
-              Stored locally in IndexedDB — your highlights, reading position, and notes are preserved.
+              Stored locally in IndexedDB — your highlights, reading position, and notes are
+              preserved.
             </p>
           </div>
         </div>
       )}
 
-      {/* Touch-Friendly Bottom Page Navigation Bar (Always shown for real PDFs & demo PDF) */}
-      {hasRenderablePdf && !pdfError && (
-        <div className="px-2.5 sm:px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between gap-2 text-xs shrink-0">
+      {/* Bottom Page Navigation Bar (Inline in Normal Mode, OR translucent HUD in Focus Mode) */}
+      {hasRenderablePdf && !pdfError && (!isImmersiveMode || focusHudVisible) && (
+        <div
+          className={`px-2.5 sm:px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)]/95 backdrop-blur-md flex items-center justify-between gap-2 text-xs ${
+            isImmersiveMode
+              ? 'absolute bottom-0 inset-x-0 safe-bottom z-30 shadow-2xl animate-in fade-in slide-in-from-bottom-2 duration-150'
+              : 'shrink-0 safe-bottom'
+          }`}
+        >
           <button
             type="button"
             onClick={goToPrevPage}
             disabled={currentPage <= 1}
-            className="touch-target flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:border-[var(--accent)] transition-colors"
+            className="touch-target sm:min-w-0 sm:min-h-0 flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:border-[var(--accent)] transition-colors"
             aria-label="Previous Page"
           >
             <ChevronLeft className="w-4 h-4" />
@@ -864,27 +2109,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               min={1}
               max={totalPages}
               value={currentPage}
-              onChange={(e) => {
+              onChange={e => {
                 const p = parseInt(e.target.value, 10);
-                if (!Number.isNaN(p)) setCurrentPage(p);
+                if (!Number.isNaN(p)) goToPage(p);
               }}
               aria-label="Jump to PDF page"
-              className="hidden sm:block flex-1 accent-[var(--accent)] cursor-pointer"
+              className="flex-1 accent-[var(--accent)] cursor-pointer"
             />
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               <input
                 type="number"
                 inputMode="numeric"
                 min={1}
                 max={totalPages}
                 value={pageInput}
-                onChange={(e) => setPageInput(e.target.value)}
+                onChange={e => setPageInput(e.target.value)}
                 onBlur={handleCommitPageInput}
-                onKeyDown={(e) => {
+                onKeyDown={e => {
                   if (e.key === 'Enter') handleCommitPageInput();
                 }}
                 aria-label="Current page number"
-                className="w-12 bg-[var(--bg-primary)] border border-[var(--border-subtle)] rounded-md px-1.5 py-1 text-center font-mono text-xs text-[var(--text-normal)] focus:outline-none focus:border-[var(--accent)]"
+                className="w-11 bg-[var(--bg-primary)] border border-[var(--border-subtle)] rounded-md px-1 py-1 text-center font-mono text-xs text-[var(--text-normal)] focus:outline-none focus:border-[var(--accent)]"
               />
               <span className="text-[var(--text-faint)] font-mono">/ {totalPages}</span>
             </div>
@@ -894,7 +2139,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             type="button"
             onClick={goToNextPage}
             disabled={currentPage >= totalPages}
-            className="touch-target flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:border-[var(--accent)] transition-colors"
+            className="touch-target sm:min-w-0 sm:min-h-0 flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:border-[var(--accent)] transition-colors"
             aria-label="Next Page"
           >
             <span className="hidden sm:inline">Next</span>

@@ -34,7 +34,18 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   const [currentPage, setCurrentPage] = useState(book.currentPage || 1);
   const [totalPages, setTotalPages] = useState(comicData?.totalPages || book.totalPages || 24);
   const [isDoublePage, setIsDoublePage] = useState(false);
-  const [zoom, setZoom] = useState(1.0);
+  const [zoom] = useState(1.0);
+  const [focusHudVisible, setFocusHudVisible] = useState(false);
+
+  useEffect(() => {
+    if (!isImmersiveMode) {
+      setFocusHudVisible(false);
+    } else {
+      setFocusHudVisible(true);
+      const t = setTimeout(() => setFocusHudVisible(false), 3500);
+      return () => clearTimeout(t);
+    }
+  }, [isImmersiveMode]);
 
   useEffect(() => {
     onUpdateProgress(currentPage / totalPages, currentPage);
@@ -61,51 +72,70 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   const nextPageData = isDoublePage ? comicData?.pages.find(p => p.pageNumber === currentPage + 1) : null;
 
   return (
-    <div className="flex flex-col h-full bg-[#0a0a0f] text-[var(--text-normal)] select-none">
-      {/* Top Header */}
-      <div className="px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
-        <div className="flex items-center gap-2 truncate">
-          <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-cyan-950/60 text-cyan-400 border border-cyan-800/40">
-            COMIC / CBZ
-          </span>
-          <span className="font-semibold text-[var(--text-normal)] truncate">{book.title}</span>
-        </div>
+    <div className="flex flex-col h-full bg-[#0a0a0f] text-[var(--text-normal)] select-none relative overflow-hidden">
+      {/* Top Header (inline normally, translucent HUD when tapped in Focus Mode) */}
+      {(!isImmersiveMode || focusHudVisible) && (
+        <div
+          className={`px-4 sm:px-6 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]/95 backdrop-blur-md flex items-center justify-between text-xs ${
+            isImmersiveMode ? 'absolute top-0 inset-x-0 safe-top z-30 shadow-xl' : 'shrink-0'
+          }`}
+        >
+          <div className="flex items-center gap-2 truncate">
+            <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-cyan-950/60 text-cyan-400 border border-cyan-800/40">
+              COMIC / CBZ
+            </span>
+            <span className="font-semibold text-[var(--text-normal)] truncate">{book.title}</span>
+          </div>
 
-        {/* View mode buttons */}
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setIsDoublePage(!isDoublePage)}
-            className={`p-1.5 rounded transition-colors ${
-              isDoublePage ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)]'
-            }`}
-            title={isDoublePage ? "Switch to Single Page" : "Switch to Double Page Spread"}
-          >
-            {isDoublePage ? <Columns className="w-4 h-4" /> : <Square className="w-4 h-4" />}
-          </button>
-
-          {/* Zen Read-Only Mode Toggle */}
-          {onToggleImmersiveMode && (
+          <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={onToggleImmersiveMode}
+              type="button"
+              onClick={() => setIsDoublePage(!isDoublePage)}
               className={`p-1.5 rounded transition-colors ${
-                isImmersiveMode 
-                  ? 'bg-cyan-950/60 text-cyan-300 border border-cyan-500/50' 
-                  : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-cyan-400'
+                isDoublePage ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)]'
               }`}
-              title={isImmersiveMode ? "Exit Zen Read-Only Mode (Esc)" : "Enter Zen Read-Only Mode"}
+              title={isDoublePage ? 'Switch to Single Page' : 'Switch to Double Page Spread'}
             >
-              {isImmersiveMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              {isDoublePage ? <Columns className="w-4 h-4" /> : <Square className="w-4 h-4" />}
             </button>
-          )}
 
-          <span className="font-mono text-[11px] text-[var(--text-faint)]">
-            Page {currentPage} {isDoublePage && currentPage + 1 <= totalPages ? `- ${currentPage + 1}` : ''} of {totalPages}
-          </span>
+            {onToggleImmersiveMode && (
+              <button
+                type="button"
+                onClick={onToggleImmersiveMode}
+                className={`flex items-center gap-1 px-2 py-1 rounded-lg transition-colors ${
+                  isImmersiveMode
+                    ? 'bg-emerald-600 text-white'
+                    : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-cyan-400'
+                }`}
+                title={isImmersiveMode ? 'Exit Focus Mode (Esc)' : 'Enter Full-Bleed Focus Mode'}
+              >
+                {isImmersiveMode ? (
+                  <>
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Exit</span>
+                  </>
+                ) : (
+                  <Maximize2 className="w-4 h-4" />
+                )}
+              </button>
+            )}
+
+            <span className="font-mono text-[11px] text-[var(--text-faint)]">
+              {currentPage}
+              {isDoublePage && currentPage + 1 <= totalPages ? `-${currentPage + 1}` : ''} / {totalPages}
+            </span>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Main Comic Page Viewer */}
-      <div className="flex-1 overflow-auto flex items-center justify-center p-4">
+      <div
+        onClick={() => {
+          if (isImmersiveMode) setFocusHudVisible(v => !v);
+        }}
+        className="flex-1 overflow-auto flex items-center justify-center p-4"
+      >
         {currentPageData ? (
           <div className="flex items-center justify-center gap-2 max-h-full">
             <img
@@ -134,7 +164,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
               PAGE #{currentPage.toString().padStart(2, '0')}
             </div>
             <p className="text-xs text-slate-300 max-w-md leading-relaxed italic">
-              "The optic cable flashed with azure data packets. In the shadows of Neo-Kyoto, the memory runner knew there was no turning back."
+              &ldquo;The optic cable flashed with azure data packets. In the shadows of Neo-Kyoto, the memory runner knew there was no turning back.&rdquo;
             </p>
             <div className="mt-8 text-[10px] text-slate-500 font-mono">
               Press [ → ] to flip to next page spread
@@ -144,32 +174,40 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       </div>
 
       {/* Bottom Navigation */}
-      <div className="px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
-        <button
-          onClick={() => setCurrentPage(p => Math.max(1, p - (isDoublePage ? 2 : 1)))}
-          disabled={currentPage <= 1}
-          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+      {(!isImmersiveMode || focusHudVisible) && (
+        <div
+          className={`px-4 sm:px-6 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)]/95 backdrop-blur-md flex items-center justify-between text-xs ${
+            isImmersiveMode ? 'absolute bottom-0 inset-x-0 safe-bottom z-30 shadow-2xl' : 'shrink-0 safe-bottom'
+          }`}
         >
-          <ChevronLeft className="w-4 h-4" />
-          <span>Previous</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setCurrentPage(p => Math.max(1, p - (isDoublePage ? 2 : 1)))}
+            disabled={currentPage <= 1}
+            className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>Previous</span>
+          </button>
 
-        <div className="w-48 bg-[var(--bg-primary)] h-1 rounded-full overflow-hidden">
-          <div 
-            className="bg-cyan-500 h-full transition-all"
-            style={{ width: `${(currentPage / totalPages) * 100}%` }}
-          />
+          <div className="w-48 bg-[var(--bg-primary)] h-1 rounded-full overflow-hidden">
+            <div
+              className="bg-cyan-500 h-full transition-all"
+              style={{ width: `${(currentPage / totalPages) * 100}%` }}
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCurrentPage(p => Math.min(totalPages, p + (isDoublePage ? 2 : 1)))}
+            disabled={currentPage >= totalPages}
+            className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
+          >
+            <span>Next</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
         </div>
-
-        <button
-          onClick={() => setCurrentPage(p => Math.min(totalPages, p + (isDoublePage ? 2 : 1)))}
-          disabled={currentPage >= totalPages}
-          className="flex items-center gap-1 px-3 py-1.5 rounded text-[var(--text-muted)] hover:text-[var(--text-normal)] disabled:opacity-30 disabled:pointer-events-none hover:bg-[var(--bg-tertiary)]"
-        >
-          <span>Next</span>
-          <ChevronRight className="w-4 h-4" />
-        </button>
-      </div>
+      )}
     </div>
   );
 };

@@ -2,7 +2,7 @@
 
 import React, { useMemo, useCallback } from 'react';
 import { CloudDownload } from 'lucide-react';
-import { Book, BookHighlight } from '@/types/book';
+import { Book, BookHighlight, BookBookmark } from '@/types/book';
 import { ParsedEpub } from '@/lib/parsers/epubParser';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { normalizeSeriesKey, compareNatural } from '@/lib/metadata/seriesDetector';
@@ -17,12 +17,23 @@ interface ActiveReaderProps {
   parsedEpub: ParsedEpub | null;
   bookBlobUrl: string | null;
   highlights: BookHighlight[];
+  bookmarks?: BookBookmark[];
   transcripts: Record<string, AudiobookTranscript>;
   isImmersiveMode?: boolean;
   onToggleImmersiveMode?: () => void;
   onAddHighlight: (highlight: Omit<BookHighlight, 'id' | 'createdAt'>) => void;
+  onUpdateHighlight?: (highlight: BookHighlight) => void;
+  onDeleteHighlight?: (highlightId: string) => void;
+  onToggleBookmark?: (bookmark: Omit<BookBookmark, 'id' | 'createdAt'>) => void;
+  onDeleteBookmark?: (bookmarkId: string) => void;
   onSaveQuoteToNote: (quote: string, location: any) => void;
-  onUpdateProgress: (progress: number, pageOrTime?: number, totalDuration?: number, forcePersist?: boolean) => void;
+  onUpdateProgress: (
+    progress: number,
+    pageOrTime?: number,
+    totalDuration?: number,
+    forcePersist?: boolean,
+    cfi?: string
+  ) => void;
   onReuploadPdf?: (file: File, buffer: ArrayBuffer) => void;
   onReuploadEpub?: (file: File, buffer: ArrayBuffer) => void;
   onSelectBook: (book: Book, autoPlayAudio?: boolean) => void;
@@ -44,10 +55,15 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
   parsedEpub,
   bookBlobUrl,
   highlights,
+  bookmarks = [],
   transcripts,
   isImmersiveMode = false,
   onToggleImmersiveMode,
   onAddHighlight,
+  onUpdateHighlight,
+  onDeleteHighlight,
+  onToggleBookmark,
+  onDeleteBookmark,
   onSaveQuoteToNote,
   onUpdateProgress,
   onReuploadPdf,
@@ -140,7 +156,12 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         book={book}
         parsedEpub={parsedEpub}
         highlights={highlights}
+        bookmarks={bookmarks}
         onAddHighlight={onAddHighlight}
+        onUpdateHighlight={onUpdateHighlight}
+        onDeleteHighlight={onDeleteHighlight}
+        onToggleBookmark={onToggleBookmark}
+        onDeleteBookmark={onDeleteBookmark}
         onSaveQuoteToNote={onSaveQuoteToNote}
         onUpdateProgress={onUpdateProgress}
         isWhispersyncActive={isWhispersyncActive}
@@ -161,7 +182,12 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         pdfBlobUrl={bookBlobUrl}
         isLoadingPdf={isLoadingBookContent}
         highlights={highlights}
+        bookmarks={bookmarks}
         onAddHighlight={onAddHighlight}
+        onUpdateHighlight={onUpdateHighlight}
+        onDeleteHighlight={onDeleteHighlight}
+        onToggleBookmark={onToggleBookmark}
+        onDeleteBookmark={onDeleteBookmark}
         onSaveQuoteToNote={onSaveQuoteToNote}
         onUpdateProgress={onUpdateProgress}
         isImmersiveMode={isImmersiveMode}
