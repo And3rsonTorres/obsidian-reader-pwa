@@ -76,7 +76,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
 
     if (matching.length <= 1) return [book];
 
-    return [...matching].sort((a, b) => {
+    return matching.toSorted((a, b) => {
       const sA = a.seasonNumber || 1;
       const sB = b.seasonNumber || 1;
       if (sA !== sB) return sA - sB;

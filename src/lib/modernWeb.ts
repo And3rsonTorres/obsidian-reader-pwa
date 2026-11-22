@@ -90,6 +90,22 @@ function getTemporal(): any | null {
   return (globalThis as Record<string, unknown>).Temporal || null;
 }
 
+/**
+ * Yields back to the browser main thread using `scheduler.yield()` when available,
+ * falling back to a macrotask `setTimeout(..., 0)` so long loops never degrade INP.
+ */
+export async function yieldToMain(): Promise<void> {
+  if (typeof window !== 'undefined') {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sched = (window as unknown as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+    if (sched && typeof sched.yield === 'function') {
+      await sched.yield();
+      return;
+    }
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
 export function getUserTimeZone(): string {
   try {
     const T = getTemporal();

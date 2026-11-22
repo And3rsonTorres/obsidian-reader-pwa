@@ -574,7 +574,25 @@ textarea.mwg-autosize {
   }
 }
 
-/* 11. Mobile Form-Factor Adaptation, Touch Targets & Safe-Area Insets */
+/* 11. Below-the-fold rendering deferral & layout isolation (INP optimization) */
+.mwg-deferred-card {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 7.5rem;
+}
+
+.mwg-deferred-book-card {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 19rem;
+}
+
+@supports not (content-visibility: auto) {
+  .mwg-deferred-card,
+  .mwg-deferred-book-card {
+    contain: layout style paint;
+  }
+}
+
+/* 12. Mobile Form-Factor Adaptation, Touch Targets & Safe-Area Insets */
 :root {
   --target-size: 24px;
 }
