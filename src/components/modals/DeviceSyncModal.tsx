@@ -170,6 +170,11 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
     }
   };
 
+  const hasTursoEndpoint = Boolean(
+    (quickTursoUrl || settings.tursoUrl || '').trim() &&
+    (quickTursoToken || settings.tursoAuthToken || '').trim()
+  );
+
   // Push latest library to Turso, then generate 6-char Relay Code + Hash Magic Link + QR Code
   const generateNewCode = async () => {
     const activeUrl = (quickTursoUrl || settings.tursoUrl || '').trim();
@@ -180,7 +185,9 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
       setShowTursoConfig(true);
       setStatusMessage({
         type: 'error',
-        message: 'Connect Turso Cloud below first (or use Encrypted File Transfer at the bottom) so your second device has a cloud vault to download from.'
+        message: !activePass && activeUrl && activeToken
+          ? 'Turso Edge DB is already connected! Enter a Vault Encryption Passphrase above, then tap Generate.'
+          : 'Connect Turso Cloud below first (or use Encrypted File Transfer at the bottom) so your second device has a cloud vault to download from.'
       });
       return;
     }
@@ -189,6 +196,21 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
     setStatusMessage({ type: 'info', message: 'Encrypting & pushing latest books and notes to Turso...' });
 
     try {
+      // Persist credentials/passphrase locally if newly entered
+      if (
+        activeUrl !== settings.tursoUrl ||
+        activeToken !== settings.tursoAuthToken ||
+        activePass !== settings.encryptionPassphrase
+      ) {
+        await onUpdateSettings({
+          ...settings,
+          tursoUrl: activeUrl,
+          tursoAuthToken: activeToken,
+          encryptionPassphrase: activePass
+        });
+        setShowTursoConfig(false);
+      }
+
       // 1. Push latest library metadata + queue encrypted book chunks before pairing
       if (onPushBeforeSync) {
         const pushRes = await onPushBeforeSync(activeUrl, activeToken, activePass);
@@ -541,6 +563,8 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
                   <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
                     {hasTursoConfig
                       ? 'Turso Cloud E2EE connected & ready to pair'
+                      : hasTursoEndpoint
+                      ? 'Turso Cloud DB pre-connected — enter a Vault Encryption Passphrase below'
                       : 'Turso Cloud not connected yet (required for live cloud sync)'}
                   </div>
                 </div>
@@ -550,46 +574,64 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
                   className={`text-[11px] font-mono px-2.5 py-1 rounded-lg border transition-colors flex items-center gap-1 ${
                     hasTursoConfig
                       ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/40 hover:bg-emerald-900/60'
+                      : hasTursoEndpoint
+                      ? 'bg-cyan-950/60 text-cyan-300 border-cyan-700/50 hover:bg-cyan-900/60'
                       : 'bg-amber-950/60 text-amber-300 border-amber-700/50 hover:bg-amber-900/60'
                   }`}
                 >
                   <Database className="w-3 h-3" />
-                  <span>{hasTursoConfig ? 'Turso Ready' : 'Configure Turso'}</span>
+                  <span>{hasTursoConfig ? 'Turso Ready' : hasTursoEndpoint ? 'Set Passphrase' : 'Configure Turso'}</span>
                 </button>
               </div>
 
               {/* Inline Quick Turso Cloud Setup */}
               {(showTursoConfig || !hasTursoConfig) && (
                 <div className="p-4 rounded-xl bg-purple-950/20 border border-purple-700/40 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-xs text-purple-200 flex items-center gap-1.5">
                       <Database className="w-3.5 h-3.5 text-purple-400" />
-                      Turso Cloud Vault Credentials
+                      {hasTursoEndpoint && !showTursoConfig
+                        ? 'Set Your Vault Encryption Passphrase'
+                        : 'Turso Cloud Vault Credentials'}
                     </span>
-                    <a
-                      href="https://turso.tech"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[11px] text-cyan-400 hover:underline"
-                    >
-                      Free Turso DB →
-                    </a>
+                    {hasTursoEndpoint && !showTursoConfig ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowTursoConfig(true)}
+                        className="text-[11px] text-cyan-400 hover:underline"
+                      >
+                        Edit DB Credentials
+                      </button>
+                    ) : (
+                      <a
+                        href="https://turso.tech"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[11px] text-cyan-400 hover:underline"
+                      >
+                        Free Turso DB →
+                      </a>
+                    )}
                   </div>
                   <div className="space-y-2">
-                    <input
-                      type="url"
-                      value={quickTursoUrl}
-                      onChange={e => setQuickTursoUrl(e.target.value)}
-                      placeholder="libsql://your-db-name.turso.io"
-                      className="w-full bg-[var(--bg-primary)] text-white border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-base sm:text-xs font-mono outline-none"
-                    />
-                    <input
-                      type="password"
-                      value={quickTursoToken}
-                      onChange={e => setQuickTursoToken(e.target.value)}
-                      placeholder="Turso Auth Token (eyJ...)"
-                      className="w-full bg-[var(--bg-primary)] text-white border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-base sm:text-xs font-mono outline-none"
-                    />
+                    {(showTursoConfig || !hasTursoEndpoint) && (
+                      <>
+                        <input
+                          type="url"
+                          value={quickTursoUrl}
+                          onChange={e => setQuickTursoUrl(e.target.value)}
+                          placeholder="libsql://your-db-name.turso.io"
+                          className="w-full bg-[var(--bg-primary)] text-white border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-base sm:text-xs font-mono outline-none"
+                        />
+                        <input
+                          type="password"
+                          value={quickTursoToken}
+                          onChange={e => setQuickTursoToken(e.target.value)}
+                          placeholder="Turso Auth Token (eyJ...)"
+                          className="w-full bg-[var(--bg-primary)] text-white border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-base sm:text-xs font-mono outline-none"
+                        />
+                      </>
+                    )}
                     <input
                       type="password"
                       value={quickPassphrase}
@@ -604,7 +646,7 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
                     disabled={isProcessing}
                     className="w-full py-2.5 px-4 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs transition-colors"
                   >
-                    Save Turso E2EE Settings
+                    {hasTursoEndpoint && !showTursoConfig ? 'Save Vault Passphrase' : 'Save Turso E2EE Settings'}
                   </button>
                 </div>
               )}

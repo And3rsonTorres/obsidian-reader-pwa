@@ -110,7 +110,10 @@ import {
   downloadEncryptedBookFromTurso,
   getSyncedBookIdsFromTurso,
   syncWritingStateToTurso,
-  fetchWritingStateFromTurso
+  fetchWritingStateFromTurso,
+  MANAGED_TURSO_URL,
+  MANAGED_TURSO_TOKEN,
+  checkManagedTursoAvailable
 } from '@/lib/turso/tursoClient';
 import { calculateNextReview, isCardDue, createFlashcardFromHighlight } from '@/lib/spacedRepetition/sm2';
 import { HEADWAY_INSPIRATIONS } from '@/lib/inspirations/headwayInspirations';
@@ -627,7 +630,18 @@ export default function Home() {
     async function init() {
       await ensureModernWebPolyfills();
 
-      const storedSettings = await getSettings();
+      let storedSettings = await getSettings();
+      if (!storedSettings.tursoUrl?.trim() || !storedSettings.tursoAuthToken?.trim()) {
+        const hasManaged = await checkManagedTursoAvailable();
+        if (hasManaged) {
+          storedSettings = {
+            ...storedSettings,
+            tursoUrl: MANAGED_TURSO_URL,
+            tursoAuthToken: MANAGED_TURSO_TOKEN
+          };
+        }
+      }
+      settingsRef.current = storedSettings;
       setSettings(storedSettings);
       document.documentElement.setAttribute('data-theme', storedSettings.theme);
       if (storedSettings.tursoUrl && storedSettings.tursoAuthToken && storedSettings.encryptionPassphrase) {

@@ -216,7 +216,14 @@ export async function deleteNote(noteId: string): Promise<void> {
 // Settings
 export async function getSettings(): Promise<WorkspaceSettings> {
   const settings = await get<WorkspaceSettings>(KEYS.SETTINGS);
-  return { ...defaultSettings, ...(settings || {}) };
+  const merged = { ...defaultSettings, ...(settings || {}) };
+  if (!merged.tursoUrl?.trim() && defaultSettings.tursoUrl) {
+    merged.tursoUrl = defaultSettings.tursoUrl;
+  }
+  if (!merged.tursoAuthToken?.trim() && defaultSettings.tursoAuthToken) {
+    merged.tursoAuthToken = defaultSettings.tursoAuthToken;
+  }
+  return merged;
 }
 
 export async function saveSettings(settings: WorkspaceSettings): Promise<void> {
