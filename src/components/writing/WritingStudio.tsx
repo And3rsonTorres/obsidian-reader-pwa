@@ -878,81 +878,84 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   return (
     <div className="h-full overflow-y-auto bg-[var(--surface-pane)] text-[var(--text-normal)] atelier-container atelier-prose">
       <div className="max-w-6xl mx-auto p-5 sm:p-6 space-y-5">
-        {/* TOP TIME-AWARE RPG HEADER */}
-        <header className="p-4 sm:p-5 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3.5">
-            <SolisLogo className="w-12 h-12 shrink-0 shadow-md rounded-2xl" />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg font-bold text-[var(--text-normal)]">
-                  Solis — Sunlit Atelier
-                </h1>
-                <span className="px-2 py-0.5 rounded-full text-xs font-mono font-semibold bg-amber-950/60 text-amber-300 border border-amber-700/50">
-                  Lv.{writingProfile.level} {writingProfile.rankTitle}
-                </span>
-                {temporalCtx.isWeeklyRitualDay && (
-                  <button
-                    type="button"
-                    onClick={handleStartWeeklyTrial}
-                    className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-600/90 hover:bg-rose-500 text-white flex items-center gap-1 transition-colors"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    <span>Weekly Trial Due (+250 XP)</span>
-                  </button>
-                )}
-              </div>
-              {/* Live Temporal Clock, IANA Timezone & Daily Quest Reset */}
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] mt-1">
-                <span className="flex items-center gap-1 font-medium text-[var(--text-normal)]">
-                  <Clock className="w-3.5 h-3.5 text-amber-400" />
-                  <time dateTime={temporalCtx.todayIso}>
-                    {temporalCtx.formattedDate} • {temporalCtx.formattedTime}
-                  </time>
-                </span>
-                <span className="text-[var(--text-faint)]">({temporalCtx.timeZone})</span>
-                <span className="text-purple-300">
-                  {temporalCtx.greeting} • Quests reset in {temporalCtx.timeUntilResetLabel}
-                </span>
-              </div>
-            </div>
+        {/* SLEEK 1-LINE STUDIO STRIP (Write / Mastery / Drafts + Compact Lv/Streak + Ask Oracle) */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pb-1">
+          <div
+            role="tablist"
+            aria-label="Solis studio sections"
+            className="flex items-center bg-[var(--bg-secondary)] p-1 rounded-xl border border-[var(--border-subtle)] text-xs"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioTab === 'studio'}
+              onClick={() => switchStudioTab('studio')}
+              className={`px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5 transition-colors ${
+                studioTab === 'studio'
+                  ? 'bg-[var(--accent)] text-white shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+              }`}
+            >
+              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Write</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioTab === 'mastery'}
+              onClick={() => switchStudioTab('mastery')}
+              className={`px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5 transition-colors ${
+                studioTab === 'mastery'
+                  ? 'bg-amber-600 text-white shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+              }`}
+            >
+              <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Mastery</span>
+              {temporalCtx.isWeeklyRitualDay && (
+                <span className="w-1.5 h-1.5 rounded-full bg-rose-400" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioTab === 'archive'}
+              onClick={() => switchStudioTab('archive')}
+              className={`px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5 transition-colors ${
+                studioTab === 'archive'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Drafts ({writingEntries.length})</span>
+            </button>
           </div>
 
-          {/* XP Progress + Streak + Ask Oracle Trigger */}
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Overall Level Progress Bar (native <progress>) */}
-            <div className="min-w-[175px] p-2.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-1">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-amber-300">{writingProfile.totalXp} XP</span>
-                <span className="text-[var(--text-faint)] font-mono">
-                  Next: {writingProfile.nextLevelXp}
-                </span>
-              </div>
-              <progress
-                className="mwg-bar"
-                value={levelProgressPct}
-                max={100}
-                aria-label={`Overall writing level progress: ${levelProgressPct}%`}
-                style={{ ['--bar-fill' as string]: '#f59e0b' }}
-              />
-            </div>
-
-            {/* Unified Reading + Writing Streak Pill */}
-            <div
-              className="px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] flex items-center gap-2 text-xs"
-              title="Unified Reading & Writing Streak"
+          <div className="flex items-center gap-2">
+            {/* Compact Lv / Streak Status Pill (jumps to Mastery details) */}
+            <button
+              type="button"
+              onClick={() => switchStudioTab('mastery')}
+              title={`Lv.${writingProfile.level} ${writingProfile.rankTitle} • ${writingProfile.totalXp} / ${writingProfile.nextLevelXp} XP • ${habitStats.currentStreak}d Streak`}
+              className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-amber-500/50 text-xs flex items-center gap-2 transition-colors"
             >
-              <Flame className="w-4 h-4 text-amber-400" />
-              <div>
-                <div className="font-bold text-[var(--text-normal)] leading-tight">
-                  {habitStats.currentStreak}d Streak
-                </div>
-                <div className="text-[var(--text-faint)] leading-tight">
-                  {habitStats.todayWordsWritten || 0}w today
-                </div>
-              </div>
-            </div>
+              <span className="font-mono font-semibold text-amber-300">Lv.{writingProfile.level}</span>
+              <span className="text-[var(--border-focus)]">·</span>
+              <span className="flex items-center gap-1 text-[var(--text-normal)] font-medium">
+                <Flame className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                {habitStats.currentStreak}d
+              </span>
+              {temporalCtx.isWeeklyRitualDay && (
+                <span className="hidden sm:inline px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-rose-600/90 text-white">
+                  Trial
+                </span>
+              )}
+            </button>
 
-            {/* Interactive "Ask Me / Suggest Topic" Oracle Modal Button (Declarative commandfor + fallback onClick) */}
+            {/* Interactive "Ask Oracle" Modal Trigger */}
             <button
               type="button"
               {...({ command: 'show-modal', commandfor: 'atelier-oracle-dialog' } as Record<string, string>)}
@@ -961,66 +964,11 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
                   oracleDialogRef.current.showModal();
                 }
               }}
-              className="px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-purple-950/40 transition-all"
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all"
             >
-              <Wand2 className="w-4 h-4" />
-              <span>Ask Oracle: What to Write?</span>
-            </button>
-          </div>
-        </header>
-
-        {/* SUB-NAVIGATION BAR */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center bg-[var(--bg-secondary)] p-1 rounded-xl border border-[var(--border-subtle)] text-xs">
-            <button
-              type="button"
-              onClick={() => switchStudioTab('studio')}
-              className={`px-3.5 py-1.5 rounded-lg font-medium flex items-center gap-1.5 transition-colors ${
-                studioTab === 'studio'
-                  ? 'bg-[var(--accent)] text-white shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-              }`}
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              <span>Write, Quests & Rater</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => switchStudioTab('mastery')}
-              className={`px-3.5 py-1.5 rounded-lg font-medium flex items-center gap-1.5 transition-colors ${
-                studioTab === 'mastery'
-                  ? 'bg-amber-600 text-white shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-              }`}
-            >
-              <Trophy className="w-3.5 h-3.5" />
-              <span>Levels, Pillars & Weekly Trial</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => switchStudioTab('archive')}
-              className={`px-3.5 py-1.5 rounded-lg font-medium flex items-center gap-1.5 transition-colors ${
-                studioTab === 'archive'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>Rated Drafts ({writingEntries.length})</span>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2 text-xs">
-            <button
-              type="button"
-              onClick={handleExportCalendarIcs}
-              className="px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-amber-500/60 text-[var(--text-muted)] hover:text-amber-300 flex items-center gap-1.5 transition-colors"
-              title="Export Sunday Weekly Assessment + Writing Sessions to Apple/Google/Outlook Calendar (.ics)"
-            >
-              <Calendar className="w-3.5 h-3.5 text-amber-400" />
-              <span>Export Calendar (.ics)</span>
+              <Wand2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Ask Oracle</span>
+              <span className="sm:hidden">Oracle</span>
             </button>
           </div>
         </div>
@@ -1662,6 +1610,70 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
         {/* =============================================================== */}
         {studioTab === 'mastery' && (
           <div className="space-y-5">
+            {/* Mastery Overview Card: Rank, XP Progress, Local Clock/Reset & Calendar Export */}
+            <section className="p-4 sm:p-5 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start sm:items-center gap-3.5">
+                <SolisLogo className="w-11 h-11 shrink-0 shadow-sm rounded-2xl" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-bold text-[var(--text-normal)]">
+                      Lv.{writingProfile.level} {writingProfile.rankTitle}
+                    </h2>
+                    {temporalCtx.isWeeklyRitualDay && (
+                      <button
+                        type="button"
+                        onClick={handleStartWeeklyTrial}
+                        className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-600/90 hover:bg-rose-500 text-white flex items-center gap-1 transition-colors"
+                      >
+                        <Sparkles className="w-3 h-3" aria-hidden="true" />
+                        <span>Weekly Trial Due (+250 XP)</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] mt-1">
+                    <span className="flex items-center gap-1 font-medium text-[var(--text-normal)]">
+                      <Clock className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                      <time dateTime={temporalCtx.todayIso}>
+                        {temporalCtx.formattedDate} • {temporalCtx.formattedTime}
+                      </time>
+                    </span>
+                    <span className="text-[var(--text-faint)]">({temporalCtx.timeZone})</span>
+                    <span className="text-purple-300">
+                      {temporalCtx.greeting} • Quests reset in {temporalCtx.timeUntilResetLabel}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="min-w-[180px] p-2.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-amber-300">{writingProfile.totalXp} XP</span>
+                    <span className="text-[var(--text-faint)] font-mono">
+                      Next: {writingProfile.nextLevelXp}
+                    </span>
+                  </div>
+                  <progress
+                    className="mwg-bar"
+                    value={levelProgressPct}
+                    max={100}
+                    aria-label={`Overall writing level progress: ${levelProgressPct}%`}
+                    style={{ ['--bar-fill' as string]: '#f59e0b' }}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportCalendarIcs}
+                  className="px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] hover:border-amber-500/60 text-xs text-[var(--text-muted)] hover:text-amber-300 flex items-center gap-1.5 transition-colors"
+                  title="Export Sunday Weekly Assessment + Writing Sessions to Apple/Google/Outlook Calendar (.ics)"
+                >
+                  <Calendar className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                  <span>Export Calendar (.ics)</span>
+                </button>
+              </div>
+            </section>
+
             {/* 4 Pillar Mastery Cards */}
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {(['clarity', 'cadence', 'voice', 'volume'] as const).map((pillar) => {

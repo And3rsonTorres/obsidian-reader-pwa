@@ -33,7 +33,10 @@ import {
   ShieldCheck,
   CloudUpload,
   Feather,
-  ExternalLink
+  ExternalLink,
+  ArrowLeft,
+  Command,
+  Download
 } from 'lucide-react';
 
 // Types
@@ -124,9 +127,7 @@ import { calculateNextReview, isCardDue, createFlashcardFromHighlight } from '@/
 import { HEADWAY_INSPIRATIONS } from '@/lib/inspirations/headwayInspirations';
 
 // Lightweight Core Chrome (always visible above-the-fold)
-import { RibbonBar } from '@/components/layout/RibbonBar';
 import { LeftSidebar } from '@/components/layout/LeftSidebar';
-import { StatusBar } from '@/components/layout/StatusBar';
 import { MobileBottomNav } from '@/components/layout/MobileBottomNav';
 import {
   BackgroundTaskDock,
@@ -137,6 +138,7 @@ import {
 import { BookCoverImage } from '@/components/common/BookCoverImage';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 import { LunarisLogo, SolisLogo } from '@/components/common/BrandMark';
+import { OverflowMenu, OverflowMenuItem } from '@/components/common/OverflowMenu';
 
 // Code-Split Heavy Views & On-Demand Modals (modern-web-guidance: dynamic imports for faster LCP/TTI)
 const ViewLoader = () => (
@@ -1844,8 +1846,7 @@ function ObsidianReaderWorkspace() {
         setActiveView('habits');
       } else if ((e.ctrlKey || e.metaKey) && e.key === '4') {
         e.preventDefault();
-        setPrimaryHub('writing');
-        setActiveView('writing-studio');
+        handleOpenWriterApp();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         handleCreateNote();
@@ -1853,7 +1854,138 @@ function ObsidianReaderWorkspace() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleCreateNote, isImmersiveReading, toggleImmersiveReading]);
+  }, [handleCreateNote, handleOpenWriterApp, isImmersiveReading, toggleImmersiveReading]);
+
+  // PWA Install availability (modern Web Install API + beforeinstallprompt fallback)
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
+  const [isPwaInstallable, setIsPwaInstallable] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isStandalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+    if (isStandalone) return;
+
+    if ('install' in navigator && typeof (navigator as Navigator & { install?: () => Promise<void> }).install === 'function') {
+      setIsPwaInstallable(true);
+    }
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e);
+      setIsPwaInstallable(true);
+    };
+    const onInstalled = () => {
+      setIsPwaInstallable(false);
+      setDeferredInstallPrompt(null);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const handleInstallPwa = useCallback(async () => {
+    try {
+      const navWithInstall = navigator as Navigator & { install?: () => Promise<void> };
+      if (typeof navWithInstall.install === 'function') {
+        await navWithInstall.install();
+        setIsPwaInstallable(false);
+        return;
+      }
+      if (deferredInstallPrompt?.prompt) {
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice?.outcome === 'accepted') setIsPwaInstallable(false);
+        setDeferredInstallPrompt(null);
+      }
+    } catch {
+      // Ignore user cancellation
+    }
+  }, [deferredInstallPrompt]);
+
+  const hasVaultContent = books.length > 0 || notes.length > 0 || writingEntries.length > 0;
+
+  const lunarisMenuItems = useMemo<OverflowMenuItem[]>(() => {
+    const items: OverflowMenuItem[] = [
+      {
+        type: 'item',
+        id: 'device-sync',
+        label: 'Device Sync (QR / Code)',
+        icon: <Smartphone className="w-3.5 h-3.5 text-cyan-400" />,
+        badge: isTursoConnected ? 'Synced' : undefined,
+        onSelect: () => setIsDeviceSyncModalOpen(true),
+      },
+      {
+        type: 'item',
+        id: 'ask-book',
+        label: 'Ask this Book (AI)',
+        icon: <Sparkles className="w-3.5 h-3.5 text-purple-400" />,
+        onSelect: () => {
+          if (!selectedBook && books.length > 0) setSelectedBook(books[0]);
+          setIsAskBookOpen(true);
+        },
+      },
+      {
+        type: 'item',
+        id: 'command-palette',
+        label: 'Command Palette',
+        icon: <Command className="w-3.5 h-3.5" />,
+        hint: '⌘K',
+        onSelect: () => setIsCommandPaletteOpen(true),
+      },
+      { type: 'separator', id: 'sep-prefs' },
+      {
+        type: 'item',
+        id: 'settings',
+        label: 'Settings & Themes',
+        icon: <Settings className="w-3.5 h-3.5" />,
+        onSelect: () => setIsSettingsModalOpen(true),
+      },
+      {
+        type: 'item',
+        id: 'demo-data',
+        label: hasVaultContent ? 'Reload Demo Library' : 'Load Demo Library',
+        icon: <BookOpen className="w-3.5 h-3.5 text-purple-400" />,
+        onSelect: handleLoadDemoData,
+      },
+      {
+        type: 'item',
+        id: 'tour',
+        label: 'Interactive Tour',
+        icon: <HelpCircle className="w-3.5 h-3.5" />,
+        onSelect: () => setIsTourOpen(true),
+      },
+    ];
+
+    if (isPwaInstallable) {
+      items.push({
+        type: 'item',
+        id: 'install-pwa',
+        label: 'Install Lunaris PWA',
+        icon: <Download className="w-3.5 h-3.5 text-emerald-400" />,
+        accent: true,
+        onSelect: handleInstallPwa,
+      });
+    }
+
+    if (hasVaultContent) {
+      items.push(
+        { type: 'separator', id: 'sep-danger' },
+        {
+          type: 'item',
+          id: 'clear-slate',
+          label: 'Clear Slate',
+          icon: <Trash2 className="w-3.5 h-3.5 text-rose-400" />,
+          danger: true,
+          onSelect: () => setIsClearSlateModalOpen(true),
+        }
+      );
+    }
+    return items;
+  }, [books, handleInstallPwa, handleLoadDemoData, hasVaultContent, isPwaInstallable, isTursoConnected, selectedBook]);
 
   // Build Graph Data
   const graphData = useMemo(() => buildGraphData(books, notes), [books, notes]);
@@ -1869,37 +2001,152 @@ function ObsidianReaderWorkspace() {
     );
   }
 
+  const isReadingActive =
+    activeView === 'reader' || activeView === 'split-reader-note' || activeView === 'audio-transcripts';
+
   return (
     <div className="h-[100dvh] w-[100dvw] flex flex-col bg-[var(--bg-primary)] overflow-hidden">
+      {/* Unified Single Topbar (Exact Twin Architecture with Solis) */}
+      {!isImmersiveReading && (
+        <header className="h-12 safe-top bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-2.5 sm:px-4 grid grid-cols-[1fr_auto] md:grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs select-none shrink-0 z-20">
+          {/* Left: Sidebar Drawer Toggle + Lunaris Identity */}
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setIsLeftSidebarOpen(!isLeftSidebarOpen)}
+              className="touch-target md:min-w-0 md:min-h-0 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] shrink-0 flex items-center justify-center transition-colors"
+              title={isLeftSidebarOpen ? 'Hide Sidebar' : 'Show Sidebar'}
+              aria-label={isLeftSidebarOpen ? 'Hide Sidebar' : 'Show Sidebar'}
+            >
+              {isLeftSidebarOpen ? (
+                <PanelLeftClose className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <PanelLeftOpen className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPrimaryHub('reader');
+                setActiveView('library');
+              }}
+              className="flex items-center gap-2 min-w-0 rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+              aria-label="Lunaris Home"
+            >
+              <LunarisLogo className="w-7 h-7 shrink-0 shadow-sm rounded-xl" />
+              <span className="font-bold text-sm text-[var(--text-normal)] tracking-tight truncate">
+                Lunaris
+              </span>
+            </button>
+          </div>
+
+          {/* Center (Desktop md+ only — mobile uses the 4-tab bottom nav, zero duplication) */}
+          <nav
+            aria-label="Primary"
+            className="hidden md:flex items-center gap-1 bg-[var(--bg-primary)]/80 p-0.5 rounded-xl border border-[var(--border-subtle)]"
+          >
+            <button
+              type="button"
+              aria-current={primaryHub === 'reader' ? 'page' : undefined}
+              onClick={() => {
+                setPrimaryHub('reader');
+                if (activeView !== 'reader' && activeView !== 'split-reader-note' && activeView !== 'audio-transcripts') {
+                  setActiveView('library');
+                }
+              }}
+              className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
+                primaryHub === 'reader'
+                  ? 'bg-[var(--bg-secondary)] text-purple-300 shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Library</span>
+            </button>
+
+            <button
+              type="button"
+              aria-current={primaryHub === 'vault' ? 'page' : undefined}
+              onClick={() => {
+                setPrimaryHub('vault');
+                if (activeView !== 'graph') setActiveView('note-editor');
+              }}
+              className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
+                primaryHub === 'vault'
+                  ? 'bg-[var(--bg-secondary)] text-purple-300 shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Vault</span>
+            </button>
+
+            <button
+              type="button"
+              aria-current={primaryHub === 'growth' ? 'page' : undefined}
+              onClick={() => {
+                setPrimaryHub('growth');
+                if (activeView !== 'flashcards' && activeView !== 'inspirations') {
+                  setActiveView('habits');
+                }
+              }}
+              className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
+                primaryHub === 'growth'
+                  ? 'bg-[var(--bg-secondary)] text-amber-400 shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Growth</span>
+            </button>
+          </nav>
+
+          {/* Right: 4 Calm Controls (+ Upload + Search + ⋯ OverflowMenu + Solis ↗ on desktop) */}
+          <div className="flex items-center justify-end gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsImportModalOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:opacity-90 text-white shadow-xs transition-all"
+              title="Upload Books, Audiobooks, Comics, or Notes"
+              aria-label="Upload Content"
+            >
+              <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">Upload</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsSpotlightOpen(true)}
+              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] transition-colors"
+              title="Search Vault (Ctrl+Shift+F)"
+              aria-label="Search Vault"
+            >
+              <Search className="w-4 h-4" aria-hidden="true" />
+            </button>
+
+            <OverflowMenu
+              label="Lunaris tools and settings"
+              items={lunarisMenuItems}
+              statusDot={isTursoConnected ? 'synced' : 'none'}
+            />
+
+            <button
+              type="button"
+              onClick={handleOpenWriterApp}
+              className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-950/60 hover:bg-amber-900/60 border border-amber-600/40 text-amber-200 font-semibold text-xs shadow-xs transition-all"
+              title="Open Solis — Sunlit Atelier Writer PWA (auto-synced via shared Turso Cloud)"
+            >
+              <SolisLogo className="w-4 h-4 shrink-0" />
+              <span>Solis</span>
+              <ExternalLink className="w-3 h-3 shrink-0 text-amber-300" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+      )}
+
       {/* Primary Workspace Row */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        {/* Lunaris Left Ribbon Bar (desktop only; replaced by MobileBottomNav on phones) */}
-        {!isImmersiveReading && (
-          <RibbonBar
-            primaryHub={primaryHub}
-            setPrimaryHub={setPrimaryHub}
-            activeView={activeView}
-            setActiveView={setActiveView}
-            writingLevel={writingProfile.level}
-            onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
-            onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
-            onOpenImportModal={() => setIsImportModalOpen(true)}
-            onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
-            onStartTour={() => setIsTourOpen(true)}
-            onLoadDemoData={handleLoadDemoData}
-            hasBooksOrNotes={books.length > 0 || notes.length > 0 || writingEntries.length > 0}
-            onClearSlate={() => setIsClearSlateModalOpen(true)}
-            onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
-            onOpenWriterApp={handleOpenWriterApp}
-            onOpenAskBook={() => {
-              if (!selectedBook && books.length > 0) {
-                setSelectedBook(books[0]);
-              }
-              setIsAskBookOpen(true);
-            }}
-          />
-        )}
-
         {/* Left Collapsible Sidebar (Slide-over drawer on mobile, static rail on md+) */}
         {!isImmersiveReading && isLeftSidebarOpen && (
           <div
@@ -1935,302 +2182,206 @@ function ObsidianReaderWorkspace() {
 
         {/* Central Panes */}
         <main className="flex-1 min-w-0 flex flex-col h-full bg-[var(--surface-pane)] overflow-hidden relative">
-          {/* Top Bar for Hub Sub-Views & Sidebar Toggles */}
-          {!isImmersiveReading && (
-            <div className="min-h-11 md:min-h-9 py-1 safe-top bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-1.5 px-2 sm:px-3 text-xs select-none z-10 shrink-0">
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-              <button
-                type="button"
-                onClick={() => setIsLeftSidebarOpen(!isLeftSidebarOpen)}
-                className="touch-target md:min-w-0 md:min-h-0 p-1.5 md:p-1 rounded text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] shrink-0 flex items-center justify-center"
-                title={isLeftSidebarOpen ? "Collapse Left Sidebar" : "Expand Left Sidebar"}
-                aria-label={isLeftSidebarOpen ? "Collapse Left Sidebar" : "Expand Left Sidebar"}
-              >
-                {isLeftSidebarOpen ? <PanelLeftClose className="w-4 h-4 md:w-3.5 md:h-3.5" /> : <PanelLeftOpen className="w-4 h-4 md:w-3.5 md:h-3.5" />}
-              </button>
-
-              <div className="w-px h-3.5 bg-[var(--border-subtle)] shrink-0" />
-
-              {/* Segmented Pill Switcher for Active Hub (horizontally scrollable on small phones) */}
-              <div className="flex items-center bg-[var(--bg-primary)] p-0.5 rounded-lg border border-[var(--border-subtle)] overflow-x-auto no-scrollbar max-w-full min-w-0">
-                {/* 1. READER HUB SUB-VIEWS */}
-                {primaryHub === 'reader' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('library')}
-                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                        activeView === 'library'
-                          ? 'bg-[var(--accent)] text-white shadow-sm'
-                          : 'text-[var(--text-muted)] hover:text-white'
-                      }`}
-                    >
-                      <BookOpen className="w-3 h-3 shrink-0" />
-                      <span>Library</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (selectedBook) {
-                          if (selectedBook.format === 'audio') setActiveView('audio-transcripts');
-                          else setActiveView('reader');
-                        } else {
-                          setActiveView('library');
-                        }
-                      }}
-                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                        activeView === 'reader'
-                          ? 'bg-[var(--accent)] text-white shadow-sm'
-                          : 'text-[var(--text-muted)] hover:text-white'
-                      }`}
-                    >
-                      <span className="max-w-[96px] sm:max-w-[160px] truncate">{selectedBook ? selectedBook.title : 'Reader'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('split-reader-note')}
-                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                        activeView === 'split-reader-note'
-                          ? 'bg-[var(--accent)] text-white shadow-sm'
-                          : 'text-[var(--text-muted)] hover:text-white'
-                      }`}
-                    >
-                      <Columns className="w-3 h-3 shrink-0" />
-                      <span className="sm:hidden">Split</span>
-                      <span className="hidden sm:inline">Split View</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('audio-transcripts')}
-                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                        activeView === 'audio-transcripts'
-                          ? 'bg-amber-600 text-white shadow-sm'
-                          : 'text-[var(--text-muted)] hover:text-amber-400'
-                      }`}
-                    >
-                      <Headphones className="w-3 h-3 shrink-0" />
-                      <span className="sm:hidden">Audio</span>
-                      <span className="hidden sm:inline">Audiobook &amp; Transcripts</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (selectedBook) {
-                          setDrawerBook(selectedBook);
-                          setIsDetailsDrawerOpen(true);
-                        }
-                      }}
-                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 text-amber-300 hover:text-amber-200 bg-amber-950/40 hover:bg-amber-900/40 border border-amber-800/40 shadow-sm"
-                      title="View Synopsis, Executive Takeaways & Flashcards"
-                    >
-                      <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
-                      <span className="sm:hidden">Details</span>
-                      <span className="hidden sm:inline">Takeaways &amp; Details</span>
-                    </button>
-                  </>
-                )}
-
-                {/* 2. VAULT HUB SUB-VIEWS */}
-                {primaryHub === 'vault' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('note-editor')}
-                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                        activeView === 'note-editor'
-                          ? 'bg-purple-600 text-white shadow-sm'
-                          : 'text-[var(--text-muted)] hover:text-white'
-                      }`}
-                    >
-                      <FileText className="w-3 h-3 shrink-0" />
-                      <span className="max-w-[110px] sm:max-w-[180px] truncate">{selectedNote ? selectedNote.title : 'Markdown Notes'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('graph')}
-                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                        activeView === 'graph'
-                          ? 'bg-purple-600 text-white shadow-sm'
-                          : 'text-[var(--text-muted)] hover:text-white'
-                      }`}
-                    >
-                      <Share2 className="w-3 h-3 shrink-0" />
-                      <span>Graph</span>
-                    </button>
-                  </>
-                )}
-
-                {/* 3. SOLIS WRITING STUDIO HUB SUB-VIEWS */}
-                {primaryHub === 'writing' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('writing-studio')}
-                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-gradient-to-r from-amber-600 to-rose-600 text-white shadow-sm"
-                    >
-                      <SolisLogo className="w-3.5 h-3.5 shrink-0" />
-                      <span className="sm:hidden">Solis • Lv.{writingProfile.level}</span>
-                      <span className="hidden sm:inline">Solis Studio • Lv.{writingProfile.level} {writingProfile.rankTitle}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('graph')}
-                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 text-[var(--text-muted)] hover:text-purple-300"
-                    >
-                      <Share2 className="w-3 h-3 shrink-0" />
-                      <span className="sm:hidden">Graph</span>
-                      <span className="hidden sm:inline">Knowledge Graph</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('habits')}
-                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 text-[var(--text-muted)] hover:text-amber-300"
-                    >
-                      <Flame className="w-3 h-3 shrink-0" />
-                      <span className="sm:hidden">Heatmap</span>
-                      <span className="hidden sm:inline">Unified Heatmap</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleOpenWriterApp}
-                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-700/50"
-                      title="Open dedicated Solis — Sunlit Atelier Writer PWA on Vercel (auto-synced via shared Turso Cloud)"
-                    >
-                      <SolisLogo className="w-3.5 h-3.5 shrink-0" />
-                      <span>Solis App</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </button>
-                  </>
-                )}
-
-                {/* 4. GROWTH HUB SUB-VIEWS */}
-                {primaryHub === 'growth' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('habits')}
-                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                        activeView === 'habits'
-                          ? 'bg-amber-600 text-white shadow-sm'
-                          : 'text-[var(--text-muted)] hover:text-amber-400'
-                      }`}
-                    >
-                      <Flame className="w-3 h-3 shrink-0" />
-                      <span className="sm:hidden">Habits</span>
-                      <span className="hidden sm:inline">Habit Meter &amp; Streaks</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('flashcards')}
-                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                        activeView === 'flashcards'
-                          ? 'bg-indigo-600 text-white shadow-sm'
-                          : 'text-[var(--text-muted)] hover:text-indigo-400'
-                      }`}
-                    >
-                      <Brain className="w-3 h-3 shrink-0" />
-                      <span className="sm:hidden">Cards</span>
-                      <span className="hidden sm:inline">SM-2 Flashcards</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('inspirations')}
-                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                        activeView === 'inspirations'
-                          ? 'bg-amber-500 text-white shadow-sm'
-                          : 'text-[var(--text-muted)] hover:text-amber-300'
-                      }`}
-                    >
-                      <Lightbulb className="w-3 h-3 shrink-0" />
-                      <span className="sm:hidden">Wisdom</span>
-                      <span className="hidden sm:inline">Headway Wisdom</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setIsImportModalOpen(true)}
-                className="flex items-center justify-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1 rounded-md text-[11px] font-semibold bg-[var(--accent)] hover:opacity-90 text-white shadow-sm transition-all"
-                title="Upload Content: EPUB, PDF, Audiobook, Comics, or Markdown notes"
-                aria-label="Upload Content"
-              >
-                <Upload className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline lg:hidden">Upload</span>
-                <span className="hidden lg:inline">Upload Content</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsDeviceSyncModalOpen(true)}
-                className="flex items-center justify-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1 rounded-md text-[11px] font-medium bg-cyan-950/40 hover:bg-cyan-900/50 border border-cyan-800/40 text-cyan-300 transition-all shadow-sm"
-                title="Cross-Device Vault Sync: Pair with QR, Magic Link, or Code"
-                aria-label="Device Sync"
-              >
-                <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden lg:inline">Device Sync</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => toggleImmersiveReading(true)}
-                className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/40 border border-emerald-800/40 transition-all shadow-sm"
-                title="Enter Read-Only Zen Mode (Distraction-Free, No Split Screen)"
-              >
-                <Maximize2 className="w-3 h-3 shrink-0" />
-                <span className="hidden lg:inline font-sans">Zen Read-Only</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsSpotlightOpen(true)}
-                className="hidden md:flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] text-[var(--text-muted)] hover:text-purple-300 hover:bg-[var(--bg-tertiary)] border border-transparent hover:border-[var(--border-subtle)] transition-all"
-                title="Global Spotlight Search (Ctrl+Shift+F)"
-              >
-                <Search className="w-3 h-3 shrink-0" />
-                <span className="hidden xl:inline font-mono text-[10px]">Spotlight</span>
-              </button>
-
-              {(books.length > 0 || notes.length > 0) && (
+          {/* Contextual Slim Sub-Bar 1: Active Reader Tools (ONLY when a book is open) */}
+          {!isImmersiveReading && isReadingActive && (
+            <div className="h-10 bg-[var(--bg-primary)]/90 border-b border-[var(--border-subtle)] px-2.5 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
+              <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
-                  onClick={() => setIsClearSlateModalOpen(true)}
-                  className="hidden md:flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--text-faint)] hover:text-rose-400 hover:bg-rose-950/30 transition-all"
-                  title="Clear Slate: Reset to empty vault so you can add your content"
+                  onClick={() => setActiveView('library')}
+                  className="flex items-center gap-1 px-2 py-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] shrink-0 transition-colors"
                 >
-                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden xl:inline">Clear Slate</span>
+                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Library</span>
+                </button>
+                {selectedBook && (
+                  <span className="text-xs font-medium text-[var(--text-normal)] truncate max-w-[140px] sm:max-w-[260px]">
+                    {selectedBook.title}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+                <div className="flex items-center bg-[var(--bg-secondary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
+                  <button
+                    type="button"
+                    onClick={() => setActiveView(selectedBook?.format === 'audio' ? 'audio-transcripts' : 'reader')}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                      activeView === 'reader'
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                    }`}
+                  >
+                    Read
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('split-reader-note')}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                      activeView === 'split-reader-note'
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                    }`}
+                  >
+                    <Columns className="w-3 h-3" aria-hidden="true" />
+                    <span>Split</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('audio-transcripts')}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                      activeView === 'audio-transcripts'
+                        ? 'bg-amber-600 text-white'
+                        : 'text-[var(--text-muted)] hover:text-amber-400'
+                    }`}
+                  >
+                    <Headphones className="w-3 h-3" aria-hidden="true" />
+                    <span>Audio</span>
+                  </button>
+                </div>
+
+                {selectedBook && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerBook(selectedBook);
+                      setIsDetailsDrawerOpen(true);
+                    }}
+                    className="px-2 py-1 rounded-md text-[11px] font-medium text-amber-300 hover:bg-amber-950/40 flex items-center gap-1 transition-colors"
+                    title="Synopsis, Takeaways & Flashcards"
+                  >
+                    <Sparkles className="w-3 h-3" aria-hidden="true" />
+                    <span className="hidden md:inline">Details</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => toggleImmersiveReading(true)}
+                  className="px-2 py-1 rounded-md text-[11px] font-medium text-emerald-400 hover:bg-emerald-950/40 flex items-center gap-1 transition-colors"
+                  title="Zen Read-Only Mode"
+                >
+                  <Maximize2 className="w-3 h-3" aria-hidden="true" />
+                  <span className="hidden md:inline">Zen</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
+                  className={`p-1 rounded-md transition-colors ${
+                    isRightSidebarOpen
+                      ? 'text-purple-400 bg-purple-950/40'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
+                  }`}
+                  title={isRightSidebarOpen ? 'Hide Backlinks & Highlights' : 'Show Backlinks & Highlights'}
+                  aria-label={isRightSidebarOpen ? 'Hide Backlinks & Highlights' : 'Show Backlinks & Highlights'}
+                >
+                  {isRightSidebarOpen ? (
+                    <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <PanelRightOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Contextual Slim Sub-Bar 2: Vault Sub-Tabs (Notes / Graph + Backlinks) */}
+          {!isImmersiveReading && primaryHub === 'vault' && (activeView === 'note-editor' || activeView === 'graph') && (
+            <div className="h-10 bg-[var(--bg-primary)]/90 border-b border-[var(--border-subtle)] px-3 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
+              <div className="flex items-center bg-[var(--bg-secondary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
+                <button
+                  type="button"
+                  onClick={() => setActiveView('note-editor')}
+                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                    activeView === 'note-editor'
+                      ? 'bg-purple-600 text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                  }`}
+                >
+                  <FileText className="w-3 h-3" aria-hidden="true" />
+                  <span className="max-w-[140px] sm:max-w-[200px] truncate">
+                    {selectedNote ? selectedNote.title : 'Notes'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('graph')}
+                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                    activeView === 'graph'
+                      ? 'bg-purple-600 text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                  }`}
+                >
+                  <Share2 className="w-3 h-3" aria-hidden="true" />
+                  <span>Graph</span>
+                </button>
+              </div>
+
+              {activeView === 'note-editor' && (
+                <button
+                  type="button"
+                  onClick={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                    isRightSidebarOpen
+                      ? 'text-purple-400 bg-purple-950/40'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
+                  }`}
+                  title={isRightSidebarOpen ? 'Hide Backlinks' : 'Show Backlinks'}
+                >
+                  {isRightSidebarOpen ? (
+                    <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <PanelRightOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span className="hidden sm:inline">Backlinks</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
-                className={`touch-target md:min-w-0 md:min-h-0 p-1.5 md:p-1 rounded transition-colors shrink-0 flex items-center justify-center ${
-                  isRightSidebarOpen 
-                    ? 'text-purple-400 bg-purple-950/30' 
-                    : 'text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
-                }`}
-                title={isRightSidebarOpen ? "Collapse Context Sidebar" : "Expand Backlinks & Highlights"}
-                aria-label={isRightSidebarOpen ? "Collapse Context Sidebar" : "Expand Backlinks & Highlights"}
-              >
-                {isRightSidebarOpen ? <PanelRightClose className="w-4 h-4 md:w-3.5 md:h-3.5" /> : <PanelRightOpen className="w-4 h-4 md:w-3.5 md:h-3.5" />}
-              </button>
             </div>
-          </div>
+          )}
+
+          {/* Contextual Slim Sub-Bar 3: Growth Sub-Tabs (Habits / Flashcards / Daily Wisdom) */}
+          {!isImmersiveReading && primaryHub === 'growth' && (activeView === 'habits' || activeView === 'flashcards' || activeView === 'inspirations') && (
+            <div className="h-10 bg-[var(--bg-primary)]/90 border-b border-[var(--border-subtle)] px-3 sm:px-4 flex items-center gap-2 text-xs select-none shrink-0 z-10">
+              <div className="flex items-center bg-[var(--bg-secondary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
+                <button
+                  type="button"
+                  onClick={() => setActiveView('habits')}
+                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                    activeView === 'habits'
+                      ? 'bg-amber-600 text-white'
+                      : 'text-[var(--text-muted)] hover:text-amber-400'
+                  }`}
+                >
+                  <Flame className="w-3 h-3" aria-hidden="true" />
+                  <span>Habits</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('flashcards')}
+                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                    activeView === 'flashcards'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-[var(--text-muted)] hover:text-indigo-400'
+                  }`}
+                >
+                  <Brain className="w-3 h-3" aria-hidden="true" />
+                  <span>Flashcards</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('inspirations')}
+                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                    activeView === 'inspirations'
+                      ? 'bg-amber-500 text-white'
+                      : 'text-[var(--text-muted)] hover:text-amber-300'
+                  }`}
+                >
+                  <Lightbulb className="w-3 h-3" aria-hidden="true" />
+                  <span>Wisdom</span>
+                </button>
+              </div>
+            </div>
           )}
 
           {/* Floating Zen Read-Only Controls (Active during immersive reading) */}
@@ -2322,25 +2473,13 @@ function ObsidianReaderWorkspace() {
                     <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
                       <button
                         type="button"
-                        onClick={() => {
-                          setPrimaryHub('writing');
-                          setActiveView('writing-studio');
-                        }}
-                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-rose-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md"
+                        onClick={handleOpenWriterApp}
+                        className="px-4 py-2 rounded-xl bg-amber-950/50 hover:bg-amber-900/50 border border-amber-700/50 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition-all"
+                        title="Open Solis — Sunlit Atelier Writer PWA on Vercel (synced via shared Turso Cloud)"
                       >
                         <SolisLogo className="w-4 h-4" />
-                        <span>Open Solis Writing Studio (Quests &amp; Rater)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleOpenWriterApp}
-                        className="px-3.5 py-2 rounded-xl bg-amber-950/50 hover:bg-amber-900/50 border border-amber-700/50 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition-all"
-                        title="Open standalone Solis — Sunlit Atelier Writer PWA on Vercel (synced via shared Turso Cloud)"
-                      >
-                        <SolisLogo className="w-3.5 h-3.5" />
-                        <span>Solis Writer</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open Solis Writer</span>
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
 
                       <button
@@ -2355,66 +2494,24 @@ function ObsidianReaderWorkspace() {
                 ) : (
                   <div className="space-y-5 sm:space-y-6 max-w-6xl mx-auto">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
-                      <div className="flex items-center gap-3">
-                        <LunarisLogo className="w-9 h-9 shrink-0" />
-                        <div>
-                          <h1 className="text-lg sm:text-xl font-bold text-[var(--text-normal)]">Lunaris — Dark Moon Vault</h1>
-                          <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                            {books.length} Books &amp; Media • {notes.length} Notes • {allHighlights.length} Highlights • 🔥 {habitStats.currentStreak} Day Streak
-                          </p>
-                        </div>
+                      <div>
+                        <h1 className="text-lg sm:text-xl font-bold text-[var(--text-normal)]">Your Library</h1>
+                        <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                          {books.length} Books &amp; Media • {notes.length} Notes • {allHighlights.length} Highlights • 🔥 {habitStats.currentStreak}d Streak
+                        </p>
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap">
                         <button
                           type="button"
-                          onClick={() => setIsImportModalOpen(true)}
-                          className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>Upload Content</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setIsClearSlateModalOpen(true)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-faint)] hover:text-rose-400 hover:border-rose-800/40 text-xs font-medium flex items-center gap-1.5 transition-all"
-                          title="Clear slate so you can start completely fresh"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Clear Slate</span>
-                        </button>
-
-                        <button
-                          type="button"
                           onClick={() => {
-                            setPrimaryHub('writing');
-                            setActiveView('writing-studio');
+                            setPrimaryHub('growth');
+                            setActiveView('habits');
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-600 to-rose-600 hover:opacity-95 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all"
+                          className="px-3 py-1.5 rounded-lg bg-amber-950/40 border border-amber-800/40 text-amber-300 text-xs font-medium flex items-center gap-1.5 hover:bg-amber-900/40 transition-colors"
                         >
-                          <SolisLogo className="w-3.5 h-3.5" />
-                          <span>Solis Studio (Lv.{writingProfile.level})</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={handleOpenWriterApp}
-                          className="px-2.5 py-1.5 rounded-lg bg-amber-950/50 border border-amber-700/50 text-amber-300 hover:bg-amber-900/50 text-xs font-semibold flex items-center gap-1.5 transition-all"
-                          title="Launch dedicated Solis — Sunlit Atelier Writer PWA on Vercel (auto-synced)"
-                        >
-                          <SolisLogo className="w-3.5 h-3.5" />
-                          <span>Solis Writer</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setActiveView('habits')}
-                          className="px-3 py-1.5 rounded-lg bg-amber-950/40 border border-amber-800/40 text-amber-300 text-xs font-medium flex items-center gap-1.5 hover:bg-amber-900/40"
-                        >
-                          <Flame className="w-3.5 h-3.5 text-amber-400" />
-                          <span>Habit Meter ({habitStats.todayMinutes}m)</span>
+                          <Flame className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                          <span>{habitStats.todayMinutes}m today</span>
                         </button>
                       </div>
                     </div>
@@ -3026,10 +3123,7 @@ function ObsidianReaderWorkspace() {
                   }}
                   onGenerateDailyNote={handleGenerateDailyReadingNote}
                   onOpenStreakCard={() => setIsStreakModalOpen(true)}
-                  onOpenWritingStudio={() => {
-                    setPrimaryHub('writing');
-                    setActiveView('writing-studio');
-                  }}
+                  onOpenWritingStudio={handleOpenWriterApp}
                 />
               </div>
             )}
@@ -3130,52 +3224,13 @@ function ObsidianReaderWorkspace() {
         )}
       </div>
 
-      {/* Obsidian Bottom Status Bar (Desktop md+ only) */}
-      {!isImmersiveReading && (
-        <StatusBar
-          currentBook={selectedBook}
-          currentNote={selectedNote}
-          hasFsaConnected={!!dirHandle}
-          hasTursoConnected={isTursoConnected}
-          writingLevel={writingProfile.level}
-          writingRank={writingProfile.rankTitle}
-          writingXp={writingProfile.totalXp}
-          onOpenWritingStudio={() => {
-            setPrimaryHub('writing');
-            setActiveView('writing-studio');
-          }}
-          audioState={audioPlayback.book ? {
-            isPlaying: audioPlayback.isPlaying,
-            currentTime: audioPlayback.currentTime,
-            duration: audioPlayback.duration,
-            bookTitle: audioPlayback.book.title
-          } : undefined}
-          onStartTour={() => setIsTourOpen(true)}
-          onLoadDemoData={handleLoadDemoData}
-        />
-      )}
-
-      {/* Mobile Primary Bottom Navigation Bar (< md screens) */}
+      {/* Calm 4-Tab Mobile Bottom Navigation Bar (< md screens, exact twin of Solis) */}
       {!isImmersiveReading && (
         <MobileBottomNav
           primaryHub={primaryHub}
           setPrimaryHub={setPrimaryHub}
           activeView={activeView}
           setActiveView={setActiveView}
-          writingLevel={writingProfile.level}
-          hasTursoConnected={isTursoConnected}
-          onOpenImportModal={() => setIsImportModalOpen(true)}
-          onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
-          onOpenAskBook={() => {
-            if (!selectedBook && books.length > 0) {
-              setSelectedBook(books[0]);
-            }
-            setIsAskBookOpen(true);
-          }}
-          onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
-          onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
-          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
-          onStartTour={() => setIsTourOpen(true)}
           onOpenWriterApp={handleOpenWriterApp}
         />
       )}

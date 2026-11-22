@@ -14,7 +14,8 @@ import {
   CheckCircle2,
   CloudUpload,
   Sun,
-  Moon
+  Moon,
+  Download
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -79,6 +80,7 @@ import { workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge
 import { buildCrossAppUrl } from '@/lib/appLinks';
 
 import { SolisLogo, LunarisLogo } from '@/components/common/BrandMark';
+import { OverflowMenu, OverflowMenuItem } from '@/components/common/OverflowMenu';
 import { WritingStudio } from '@/components/writing/WritingStudio';
 import { HabitMeter } from '@/components/habits/HabitMeter';
 import { StreakInfographicCard } from '@/components/habits/StreakInfographicCard';
@@ -647,6 +649,32 @@ export const StandaloneWriterApp: React.FC = () => {
     showToast('Saved Daily Reading & Writing Log to shared vault.');
   }, [habitStats, habitGoal, showToast]);
 
+  const solisMenuItems = useMemo<OverflowMenuItem[]>(() => [
+    {
+      type: 'item',
+      id: 'device-sync',
+      label: 'Device Sync (QR / Code)',
+      icon: <Smartphone className="w-3.5 h-3.5 text-cyan-400" />,
+      badge: isTursoConnected ? 'Synced' : undefined,
+      onSelect: () => setIsDeviceSyncOpen(true),
+    },
+    {
+      type: 'item',
+      id: 'export-zip',
+      label: 'Export Vault Notes (.zip)',
+      icon: <Download className="w-3.5 h-3.5" />,
+      onSelect: handleExportVaultZip,
+    },
+    { type: 'separator', id: 'sep-settings' },
+    {
+      type: 'item',
+      id: 'settings',
+      label: 'Settings & Themes',
+      icon: <Settings className="w-3.5 h-3.5" />,
+      onSelect: () => setIsSettingsOpen(true),
+    },
+  ], [handleExportVaultZip, isTursoConnected]);
+
   if (!isLoaded) {
     return (
       <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#fcfaf4] text-[#92400e] font-mono text-sm">
@@ -660,119 +688,119 @@ export const StandaloneWriterApp: React.FC = () => {
 
   return (
     <div className="h-[100dvh] w-[100dvw] flex flex-col bg-[var(--bg-primary)] overflow-hidden">
-      {/* Top Linked Solis Companion Header */}
-      <header className="min-h-12 py-1.5 safe-top bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-3 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-20">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <SolisLogo className="w-8 h-8 shrink-0 shadow-sm rounded-xl" />
-          <div className="min-w-0 hidden sm:block">
-            <div className="font-bold text-xs text-[var(--text-normal)] flex items-center gap-1.5 truncate">
-              <span>Solis</span>
-              <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-amber-950/60 text-amber-300 border border-amber-700/50">
-                Lv.{writingProfile.level}
-              </span>
-            </div>
-            <div className="text-[10px] text-[var(--text-faint)] truncate">
-              {books.length} Lunaris Books • {highlights.length} Highlights
-            </div>
-          </div>
-
-          {/* Sub-view Switcher */}
-          <div className="flex items-center bg-[var(--bg-primary)] p-0.5 rounded-lg border border-[var(--border-subtle)] overflow-x-auto no-scrollbar sm:ml-2">
-            <button
-              type="button"
-              onClick={() => setActiveView('studio')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                activeView === 'studio'
-                  ? 'bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-              }`}
-            >
-              <Feather className="w-3 h-3 shrink-0" />
-              <span>Studio</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('habits')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                activeView === 'habits'
-                  ? 'bg-amber-600 text-white shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-amber-400'
-              }`}
-            >
-              <Flame className="w-3 h-3 shrink-0" />
-              <span>Habits</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('graph')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                activeView === 'graph'
-                  ? 'bg-purple-600 text-white shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-purple-400'
-              }`}
-            >
-              <Share2 className="w-3 h-3 shrink-0" />
-              <span>Graph</span>
-            </button>
-          </div>
+      {/* Unified Single Topbar (Twin Architecture with Lunaris) */}
+      <header className="h-12 safe-top bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-3 sm:px-4 grid grid-cols-[1fr_auto] md:grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs select-none shrink-0 z-20">
+        {/* Left: Brand Identity */}
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setActiveView('studio')}
+            className="flex items-center gap-2 min-w-0 rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            aria-label="Solis Home"
+          >
+            <SolisLogo className="w-7 h-7 shrink-0 shadow-sm rounded-xl" />
+            <span className="font-bold text-sm text-[var(--text-normal)] tracking-tight truncate">
+              Solis
+            </span>
+          </button>
+          <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-amber-950/50 text-amber-300 border border-amber-700/40 shrink-0">
+            Lv.{writingProfile.level}
+          </span>
         </div>
 
-        {/* Right Actions: Sun/Moon Toggle + Sync + Device Pair + Settings + Linked Lunaris Reader */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* Center (Desktop md+ only — mobile uses the 4-tab bottom nav, zero duplication) */}
+        <nav
+          aria-label="Primary"
+          className="hidden md:flex items-center gap-1 bg-[var(--bg-primary)]/80 p-0.5 rounded-xl border border-[var(--border-subtle)]"
+        >
+          <button
+            type="button"
+            aria-current={activeView === 'studio' ? 'page' : undefined}
+            onClick={() => setActiveView('studio')}
+            className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
+              activeView === 'studio'
+                ? 'bg-[var(--bg-secondary)] text-[var(--accent)] shadow-xs'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
+          >
+            <Feather className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Studio</span>
+          </button>
+          <button
+            type="button"
+            aria-current={activeView === 'habits' ? 'page' : undefined}
+            onClick={() => setActiveView('habits')}
+            className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
+              activeView === 'habits'
+                ? 'bg-[var(--bg-secondary)] text-amber-400 shadow-xs'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Habits</span>
+          </button>
+          <button
+            type="button"
+            aria-current={activeView === 'graph' ? 'page' : undefined}
+            onClick={() => setActiveView('graph')}
+            className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
+              activeView === 'graph'
+                ? 'bg-[var(--bg-secondary)] text-purple-400 shadow-xs'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
+          >
+            <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Graph</span>
+          </button>
+        </nav>
+
+        {/* Right: 4 Calm Controls (Sun/Moon + Sync + ⋯ OverflowMenu + Lunaris ↗ on desktop) */}
+        <div className="flex items-center justify-end gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleToggleSunMoonTheme}
             aria-label={isLightTheme ? 'Switch to Dark Moon theme' : 'Switch to Sunlit Ivory theme'}
             title={isLightTheme ? 'Switch to Dark Moon theme' : 'Switch to Sunlit Ivory theme'}
-            className="p-1.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--accent)] transition-colors"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-tertiary)] transition-colors"
           >
-            {isLightTheme ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5 text-amber-400" />}
+            {isLightTheme ? (
+              <Moon className="w-4 h-4" aria-hidden="true" />
+            ) : (
+              <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+            )}
           </button>
 
           <button
             type="button"
             onClick={handleManualSyncNow}
             disabled={isSyncing}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-all ${
-              isTursoConnected
-                ? 'bg-emerald-950/50 border-emerald-700/50 text-emerald-300'
-                : 'bg-amber-950/50 border-amber-700/50 text-amber-300'
-            }`}
+            aria-label={isTursoConnected ? 'Sync now with Lunaris Cloud' : 'Connect Vault Sync'}
             title={isTursoConnected ? 'Sync now with shared Lunaris Turso Cloud' : 'Connect Vault Passphrase to sync with Lunaris Reader'}
+            className={`relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+              isTursoConnected
+                ? 'bg-emerald-950/40 border-emerald-700/40 text-emerald-300 hover:bg-emerald-900/40'
+                : 'bg-[var(--bg-primary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
           >
-            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span className="hidden md:inline">{isTursoConnected ? 'Synced' : 'Sync'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span className="hidden sm:inline">{isTursoConnected ? 'Sync' : 'Connect'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setIsDeviceSyncOpen(true)}
-            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-cyan-950/50 border border-cyan-800/50 text-cyan-300 transition-all"
-            title="Pair Device via QR Code, Magic Link, or 6-char Code"
-          >
-            <Smartphone className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden lg:inline">Device Sync</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsSettingsOpen(true)}
-            aria-label="Solis Settings"
-            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] transition-colors"
-            title="Themes & Turso Settings"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+          <OverflowMenu
+            label="Solis tools and settings"
+            items={solisMenuItems}
+            statusDot={isTursoConnected ? 'synced' : 'none'}
+          />
 
           <button
             type="button"
             onClick={() => handleOpenInLunaris()}
-            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#181828] hover:bg-[#23233b] border border-purple-500/40 text-purple-100 font-semibold text-[11px] shadow-sm transition-all"
+            className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#181828] hover:bg-[#23233b] border border-purple-500/40 text-purple-100 font-semibold text-xs shadow-xs transition-all"
             title="Open Linked Lunaris Dark Moon Reader (auto-synced via shared Turso Cloud)"
           >
             <LunarisLogo className="w-4 h-4 shrink-0" />
-            <span className="hidden sm:inline">Lunaris</span>
-            <ExternalLink className="w-3 h-3 shrink-0 text-purple-300" />
+            <span>Lunaris</span>
+            <ExternalLink className="w-3 h-3 shrink-0 text-purple-300" aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -784,7 +812,7 @@ export const StandaloneWriterApp: React.FC = () => {
           aria-live="polite"
           className="fixed top-14 right-3 sm:right-5 z-50 px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] border border-emerald-700/50 text-emerald-300 text-xs font-medium shadow-2xl flex items-center gap-2 animate-in fade-in"
         >
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
           <span>{syncToast}</span>
         </div>
       )}
@@ -843,27 +871,29 @@ export const StandaloneWriterApp: React.FC = () => {
         )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar (< md) */}
+      {/* Calm 4-Tab Mobile Bottom Navigation Bar (< md, exact twin of Lunaris) */}
       <nav
         aria-label="Solis Mobile Navigation"
-        className="md:hidden bg-[var(--bg-secondary)]/95 backdrop-blur-md border-t border-[var(--border-subtle)] px-1 pt-1 safe-bottom grid grid-cols-5 gap-0.5 shrink-0 z-30 select-none"
+        className="md:hidden bg-[var(--bg-secondary)]/95 backdrop-blur-md border-t border-[var(--border-subtle)] px-2 pt-1 safe-bottom grid grid-cols-4 gap-1 shrink-0 z-30 select-none"
       >
         <button
           type="button"
+          aria-current={activeView === 'studio' ? 'page' : undefined}
           onClick={() => setActiveView('studio')}
           className={`touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium ${
-            activeView === 'studio' ? 'text-amber-400 bg-amber-950/40' : 'text-[var(--text-muted)]'
+            activeView === 'studio' ? 'text-amber-400 bg-amber-950/40 font-semibold' : 'text-[var(--text-muted)]'
           }`}
         >
           <Feather className="w-5 h-5 mb-0.5" aria-hidden="true" />
-          <span>Solis</span>
+          <span>Studio</span>
         </button>
 
         <button
           type="button"
+          aria-current={activeView === 'habits' ? 'page' : undefined}
           onClick={() => setActiveView('habits')}
           className={`touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium ${
-            activeView === 'habits' ? 'text-amber-400 bg-amber-950/40' : 'text-[var(--text-muted)]'
+            activeView === 'habits' ? 'text-amber-400 bg-amber-950/40 font-semibold' : 'text-[var(--text-muted)]'
           }`}
         >
           <Flame className="w-5 h-5 mb-0.5" aria-hidden="true" />
@@ -872,9 +902,10 @@ export const StandaloneWriterApp: React.FC = () => {
 
         <button
           type="button"
+          aria-current={activeView === 'graph' ? 'page' : undefined}
           onClick={() => setActiveView('graph')}
           className={`touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium ${
-            activeView === 'graph' ? 'text-purple-400 bg-purple-950/40' : 'text-[var(--text-muted)]'
+            activeView === 'graph' ? 'text-purple-400 bg-purple-950/40 font-semibold' : 'text-[var(--text-muted)]'
           }`}
         >
           <Share2 className="w-5 h-5 mb-0.5" aria-hidden="true" />
@@ -883,22 +914,10 @@ export const StandaloneWriterApp: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setIsDeviceSyncOpen(true)}
-          className="touch-target relative flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium text-cyan-400"
-        >
-          <CloudUpload className="w-5 h-5 mb-0.5" aria-hidden="true" />
-          <span>Sync</span>
-          {isTursoConnected && (
-            <span className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
-          )}
-        </button>
-
-        <button
-          type="button"
           onClick={() => handleOpenInLunaris()}
-          className="touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-semibold text-purple-400 bg-purple-950/30"
+          className="touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-semibold text-purple-300 bg-purple-950/30"
         >
-          <BookOpen className="w-5 h-5 mb-0.5" aria-hidden="true" />
+          <LunarisLogo className="w-5 h-5 mb-0.5" />
           <span>Lunaris ↗</span>
         </button>
       </nav>
