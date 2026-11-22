@@ -341,8 +341,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
               {serverGeminiConfigured
-                ? 'Server-secured Google Gemini 2.5 Flash is pre-configured for Ask this Book, Executive Summaries, and Solis AI Craft Coaching (your key stays encrypted on the server). You may optionally override it below.'
-                : 'Lunaris & Solis use on-device Built-in AI (window.ai) and offline synthesis by default. Provide an optional Google Gemini API key below to unlock Gemini 2.5 Flash.'}
+                ? 'Server-secured Google Gemini Flash is pre-configured for Ask this Book, Executive Summaries, and Solis AI Craft Coaching (your key stays encrypted on the server). You may optionally override it below.'
+                : 'Lunaris & Solis use on-device Built-in AI (window.ai) and offline synthesis by default. Provide an optional Google Gemini API key below to unlock Cloud Gemini Flash.'}
             </p>
             <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-2">
               <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block">

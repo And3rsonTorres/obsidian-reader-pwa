@@ -240,7 +240,7 @@ ${msg.content}
                 <BookFormatBadge format={book.format} />
                 {(serverGeminiReady || apiKey) && (
                   <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-700/40">
-                    Gemini 2.5
+                    Gemini Flash
                   </span>
                 )}
               </div>
@@ -280,7 +280,7 @@ ${msg.content}
             <div className="flex items-center justify-between text-[11px]">
               <span className="font-semibold text-purple-200 flex items-center gap-1">
                 <Key className="w-3.5 h-3.5 text-purple-400" />
-                {serverGeminiReady ? 'Gemini 2.5 Flash Active (Server-Secured)' : 'Google Gemini API Key'}
+                {serverGeminiReady ? 'Gemini Flash Active (Server-Secured)' : 'Google Gemini API Key'}
               </span>
               <a 
                 href="https://aistudio.google.com/app/apikey" 
@@ -308,7 +308,7 @@ ${msg.content}
             </div>
             <p className="text-[10px] text-purple-300/80">
               {serverGeminiReady
-                ? 'Cloud Gemini 2.5 Flash is already enabled securely via server proxy. Leave blank to use it automatically.'
+                ? 'Cloud Gemini Flash is already enabled securely via server proxy. Leave blank to use it automatically.'
                 : 'Saved securely in local storage. When omitted, on-device Chrome AI or offline heuristics are used.'}
             </p>
           </div>

@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 
 type GatewayKind = 'ai-studio' | 'vertex-express';
 
-const MODEL_CANDIDATES = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+const MODEL_CANDIDATES = [
+  'gemini-flash-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+] as const;
 
 let cachedServerRoute: { gateway: GatewayKind; model: string } | null = null;
 
@@ -92,8 +98,12 @@ export async function POST(request: NextRequest) {
 
     let lastStatus = 502;
     let lastError = 'Gemini upstream request failed.';
+    let aiStudioError: string | null = null;
+    let skipAiStudio = false;
 
     for (const candidate of candidates) {
+      if (skipAiStudio && candidate.gateway === 'ai-studio') continue;
+
       const url = buildEndpointUrl(candidate.gateway, candidate.model);
       const res = await fetch(url, {
         method: 'POST',
@@ -109,7 +119,9 @@ export async function POST(request: NextRequest) {
         const parts = data?.candidates?.[0]?.content?.parts;
         const text = Array.isArray(parts)
           ? parts
-              .map((p: { text?: string }) => (typeof p?.text === 'string' ? p.text : ''))
+              .map((p: { text?: string; thought?: boolean }) =>
+                !p?.thought && typeof p?.text === 'string' ? p.text : ''
+              )
               .join('')
               .trim()
           : '';
@@ -134,14 +146,20 @@ export async function POST(request: NextRequest) {
         lastError = `HTTP ${res.status}`;
       }
 
-      // If key/quota rate-limited (429), stop retrying other gateways immediately
+      if (candidate.gateway === 'ai-studio' && !aiStudioError) {
+        aiStudioError = `${candidate.model} (${res.status}): ${lastError}`;
+      }
+      // If AI Studio explicitly blocks the key (401/403), skip remaining AI Studio models and try Vertex Express
+      if (candidate.gateway === 'ai-studio' && (res.status === 401 || res.status === 403)) {
+        skipAiStudio = true;
+      }
       if (res.status === 429) {
         break;
       }
     }
 
     return NextResponse.json(
-      { error: lastError },
+      { error: aiStudioError || lastError },
       { status: lastStatus >= 400 && lastStatus < 600 ? lastStatus : 502 }
     );
   } catch (err: unknown) {

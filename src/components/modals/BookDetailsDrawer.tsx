@@ -264,7 +264,7 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
                   <span className="text-xs font-bold text-[var(--text-normal)]">Key Insights & Principles</span>
                   {summaryResult && (
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-800/40">
-                      via {summaryResult.engineUsed === 'window.ai' ? 'On-Device AI' : (summaryResult.engineUsed === 'gemini' ? 'Gemini 2.5 Flash' : 'Headway Engine')}
+                      via {summaryResult.engineUsed === 'window.ai' ? 'On-Device AI' : (summaryResult.engineUsed === 'gemini' ? 'Gemini Flash' : 'Headway Engine')}
                     </span>
                   )}
                 </div>
