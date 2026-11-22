@@ -1,5 +1,5 @@
-// Web Worker for Client-Side Crypto & Full-Text Search
-// Runs in background thread to prevent any UI blocking or frame drops
+// Web Worker for Client-Side Crypto (Metadata + Binary Book Chunks) & Full-Text Search
+// Runs off the main thread with Transferable ArrayBuffers so large book syncs never freeze the UI
 
 export interface SearchIndexItem {
   id: string;
@@ -18,11 +18,33 @@ export interface SearchHit {
   score: number;
 }
 
-// Inverted token index & store
 let searchStore: SearchIndexItem[] = [];
+const workerKeyCache = new Map<string, CryptoKey>();
 
-// Helper: derive AES-GCM key from passphrase using PBKDF2
-async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+function uint8ToBase64Chunked(bytes: Uint8Array): string {
+  const CHUNK = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i += CHUNK) {
+    const slice = bytes.subarray(i, Math.min(i + CHUNK, bytes.byteLength));
+    binary += String.fromCharCode.apply(null, Array.from(slice));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function deriveKeyCached(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+  const cacheKey = `${passphrase.length}:${passphrase}:${uint8ToBase64Chunked(salt)}`;
+  const cached = workerKeyCache.get(cacheKey);
+  if (cached) return cached;
+
   const enc = new TextEncoder();
   const keyMaterial = await self.crypto.subtle.importKey(
     'raw',
@@ -32,10 +54,10 @@ async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKe
     ['deriveKey']
   );
 
-  return await self.crypto.subtle.deriveKey(
+  const key = await self.crypto.subtle.deriveKey(
     {
       name: 'PBKDF2',
-      salt: salt as any,
+      salt: salt as BufferSource,
       iterations: 100000,
       hash: 'SHA-256'
     },
@@ -44,32 +66,48 @@ async function deriveKey(passphrase: string, salt: Uint8Array): Promise<CryptoKe
     false,
     ['encrypt', 'decrypt']
   );
+
+  if (workerKeyCache.size > 64) {
+    const oldest = workerKeyCache.keys().next().value;
+    if (oldest) workerKeyCache.delete(oldest);
+  }
+  workerKeyCache.set(cacheKey, key);
+  return key;
 }
 
-// Web Worker message listener
 self.onmessage = async (e: MessageEvent) => {
-  const { type, id, payload, passphrase, encrypted, items, query, limit } = e.data;
+  const {
+    type,
+    id,
+    payload,
+    passphrase,
+    encrypted,
+    items,
+    query,
+    limit,
+    chunkBuffer,
+    saltBytes,
+    ivBytes,
+    aadString
+  } = e.data;
 
   try {
     switch (type) {
       case 'ENCRYPT': {
         const salt = self.crypto.getRandomValues(new Uint8Array(16));
         const iv = self.crypto.getRandomValues(new Uint8Array(12));
-        const key = await deriveKey(passphrase, salt);
+        const key = await deriveKeyCached(passphrase, salt);
 
-        const enc = new TextEncoder();
-        const encodedData = enc.encode(payload);
-
+        const encodedData = new TextEncoder().encode(payload);
         const cipherBuffer = await self.crypto.subtle.encrypt(
-          { name: 'AES-GCM', iv: iv as any },
+          { name: 'AES-GCM', iv: iv as BufferSource },
           key,
           encodedData
         );
 
-        // Convert to base64
-        const ciphertextB64 = btoa(String.fromCharCode(...new Uint8Array(cipherBuffer)));
-        const ivB64 = btoa(String.fromCharCode(...iv));
-        const saltB64 = btoa(String.fromCharCode(...salt));
+        const ciphertextB64 = uint8ToBase64Chunked(new Uint8Array(cipherBuffer));
+        const ivB64 = uint8ToBase64Chunked(iv);
+        const saltB64 = uint8ToBase64Chunked(salt);
 
         self.postMessage({
           type: 'ENCRYPT_SUCCESS',
@@ -80,26 +118,80 @@ self.onmessage = async (e: MessageEvent) => {
       }
 
       case 'DECRYPT': {
-        const saltBytes = Uint8Array.from(atob(encrypted.salt), c => c.charCodeAt(0));
-        const ivBytes = Uint8Array.from(atob(encrypted.iv), c => c.charCodeAt(0));
-        const cipherBytes = Uint8Array.from(atob(encrypted.ciphertext), c => c.charCodeAt(0));
+        const salt = base64ToUint8(encrypted.salt);
+        const iv = base64ToUint8(encrypted.iv);
+        const cipher = base64ToUint8(encrypted.ciphertext);
 
-        const key = await deriveKey(passphrase, saltBytes);
-
+        const key = await deriveKeyCached(passphrase, salt);
         const decryptedBuffer = await self.crypto.subtle.decrypt(
-          { name: 'AES-GCM', iv: ivBytes as any },
+          { name: 'AES-GCM', iv: iv as BufferSource },
           key,
-          cipherBytes as any
+          cipher as BufferSource
         );
 
-        const dec = new TextDecoder();
-        const decryptedString = dec.decode(decryptedBuffer);
-
+        const decryptedString = new TextDecoder().decode(decryptedBuffer);
         self.postMessage({
           type: 'DECRYPT_SUCCESS',
           id,
           result: decryptedString
         });
+        break;
+      }
+
+      case 'ENCRYPT_CHUNK': {
+        const salt = new Uint8Array(saltBytes);
+        // Always generate a fresh 12-byte IV per chunk (never reuse iv + key)
+        const iv = self.crypto.getRandomValues(new Uint8Array(12));
+        const key = await deriveKeyCached(passphrase, salt);
+        const additionalData = new TextEncoder().encode(aadString || '');
+
+        const cipherBuffer = await self.crypto.subtle.encrypt(
+          {
+            name: 'AES-GCM',
+            iv: iv as BufferSource,
+            additionalData: additionalData as BufferSource
+          },
+          key,
+          chunkBuffer
+        );
+
+        (self as unknown as Worker).postMessage(
+          {
+            type: 'ENCRYPT_CHUNK_SUCCESS',
+            id,
+            ciphertextBuffer: cipherBuffer,
+            ivBuffer: iv.buffer,
+            saltBuffer: salt.buffer
+          },
+          [cipherBuffer, iv.buffer, salt.buffer]
+        );
+        break;
+      }
+
+      case 'DECRYPT_CHUNK': {
+        const salt = new Uint8Array(saltBytes);
+        const iv = new Uint8Array(ivBytes);
+        const key = await deriveKeyCached(passphrase, salt);
+        const additionalData = new TextEncoder().encode(aadString || '');
+
+        const plainBuffer = await self.crypto.subtle.decrypt(
+          {
+            name: 'AES-GCM',
+            iv: iv as BufferSource,
+            additionalData: additionalData as BufferSource
+          },
+          key,
+          chunkBuffer
+        );
+
+        (self as unknown as Worker).postMessage(
+          {
+            type: 'DECRYPT_CHUNK_SUCCESS',
+            id,
+            plainBuffer
+          },
+          [plainBuffer]
+        );
         break;
       }
 
@@ -142,7 +234,6 @@ self.onmessage = async (e: MessageEvent) => {
           }
 
           if (matchScore > 0) {
-            // Generate surrounding contextual snippet with matched highlight
             let snippet = '';
             if (matchedTermIndex >= 0) {
               const start = Math.max(0, matchedTermIndex - 40);
@@ -164,7 +255,6 @@ self.onmessage = async (e: MessageEvent) => {
           }
         }
 
-        // Sort descending by score
         hits.sort((a, b) => b.score - a.score);
         const results = hits.slice(0, maxResults);
 
@@ -183,7 +273,7 @@ self.onmessage = async (e: MessageEvent) => {
     self.postMessage({
       type: 'ERROR',
       id,
-      error: err.message || 'Worker processing error'
+      error: err?.message || 'Worker processing error'
     });
   }
 };

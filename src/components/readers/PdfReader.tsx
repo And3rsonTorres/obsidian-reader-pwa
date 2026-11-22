@@ -53,9 +53,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
+  const onUpdateProgressRef = useRef(onUpdateProgress);
+  onUpdateProgressRef.current = onUpdateProgress;
+
   useEffect(() => {
-    onUpdateProgress(currentPage / totalPages, currentPage);
-  }, [currentPage, totalPages, onUpdateProgress]);
+    setCurrentPage(book.currentPage || 1);
+    setTotalPages(book.totalPages || 48);
+  }, [book.id, book.currentPage, book.totalPages]);
+
+  useEffect(() => {
+    onUpdateProgressRef.current(currentPage / Math.max(1, totalPages), currentPage);
+  }, [currentPage, totalPages, book.id]);
 
   // Render PDF page on canvas ONLY for demo books when no raw blob is available
   useEffect(() => {

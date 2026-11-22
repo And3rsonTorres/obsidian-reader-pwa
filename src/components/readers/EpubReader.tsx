@@ -76,13 +76,16 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
     setCurrentChapterIndex(0);
   }, [book.id]);
 
+  const onUpdateProgressRef = useRef(onUpdateProgress);
+  onUpdateProgressRef.current = onUpdateProgress;
+
   // Update progress based on chapter
   useEffect(() => {
     if (chapters.length > 0) {
       const progress = (currentChapterIndex + 1) / chapters.length;
-      onUpdateProgress(progress);
+      onUpdateProgressRef.current(progress);
     }
-  }, [currentChapterIndex, chapters.length, onUpdateProgress]);
+  }, [currentChapterIndex, chapters.length, book.id]);
 
   // Handle text selection for highlights & Obsidian quotes
   const handleMouseUp = () => {
@@ -163,9 +166,9 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   return (
     <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] select-none relative">
       {/* Top Header / Reading Controls */}
-      <div className="px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs shrink-0">
-        <div className="flex items-center gap-2 truncate">
-          <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40 font-semibold">
+      <div className="px-3 sm:px-6 py-2.5 sm:py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between gap-2 text-xs shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 truncate">
+          <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-400 border border-emerald-800/40 font-semibold shrink-0">
             EPUB
           </span>
           <span className="font-semibold text-[var(--text-normal)] truncate">{book.title}</span>
@@ -173,7 +176,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
         </div>
 
         {/* Right tools */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           {/* Table of Contents Toggle */}
           <button
             onClick={() => {

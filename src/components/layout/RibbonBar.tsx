@@ -123,7 +123,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
   return (
     <aside 
       id="obsidian-ribbon"
-      className="w-12 bg-[var(--bg-primary)] border-r border-[var(--border-subtle)] flex flex-col items-center py-3 select-none z-30 shrink-0 justify-between"
+      className="hidden md:flex w-12 bg-[var(--bg-primary)] border-r border-[var(--border-subtle)] flex-col items-center py-3 select-none z-30 shrink-0 justify-between"
       aria-label="Obsidian Ribbon Navigation"
     >
       {/* Accessible install status announcement */}

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import { 
   BookOpen, 
@@ -30,7 +30,10 @@ import {
   Smartphone,
   Layers,
   Palette,
-  Feather
+  ShieldCheck,
+  CloudUpload,
+  Feather,
+  ExternalLink
 } from 'lucide-react';
 
 // Types
@@ -42,16 +45,19 @@ import { HabitGoal, HabitStats, HabitDayLog } from '@/types/habit';
 import { Flashcard, FlashcardGrade, HeadwayInspiration } from '@/types/flashcard';
 import { WritingEntry, WritingProfile } from '@/types/writing';
 import { SearchIndexItem } from '@/workers/cryptoSearchWorker';
-import { workerBuildSearchIndex } from '@/lib/workers/workerBridge';
+import { workerBuildSearchIndex, workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 import { formatTime } from '@/lib/parsers/audioParser';
 import { ensureModernWebPolyfills, getLocalTodayIso, yieldToMain } from '@/lib/modernWeb';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
+import { IS_WRITER_APP, buildCrossAppUrl } from '@/lib/appLinks';
 
 // Storage, Crypto & Turso Database
 import { 
   getBooks, 
   saveBook, 
+  saveBooksList,
   saveBookContent,
+  getBookBlob,
   getBookContent,
   deleteBook as dbDeleteBook,
   getNotes, 
@@ -80,10 +86,11 @@ import { pickVaultDirectory, readMarkdownFilesFromDir, writeMarkdownFileToDir } 
 import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT, getDemoEpubKafka } from '@/lib/demoData';
 import { buildGraphData } from '@/lib/graph/graphBuilder';
 import type { ParsedEpub } from '@/lib/parsers/epubParser';
-import { connectSeriesEpisodes } from '@/lib/metadata/seriesDetector';
+import { connectSeriesEpisodes, normalizeSeriesKey, compareNatural } from '@/lib/metadata/seriesDetector';
 import { autoEnrichBook } from '@/lib/metadata/metadataService';
 import { 
-  getHabitLogs, 
+  getHabitLogs,
+  saveHabitLogs,
   getHabitGoal, 
   saveHabitGoal, 
   logReadingSession, 
@@ -92,6 +99,25 @@ import {
   generateDailyReadingMarkdownNote,
   defaultGoal 
 } from '@/lib/habits/habitTracker';
+import { 
+  getTursoClient, 
+  initTursoSchema, 
+  syncNotesToTurso, 
+  fetchNotesFromTurso, 
+  syncBooksToTurso, 
+  fetchBooksFromTurso, 
+  syncHabitsToTurso, 
+  fetchHabitsFromTurso,
+  uploadEncryptedBookToTurso,
+  downloadEncryptedBookFromTurso,
+  getSyncedBookIdsFromTurso,
+  syncWritingStateToTurso,
+  fetchWritingStateFromTurso,
+  decodeDirectSyncCode,
+  MANAGED_TURSO_URL,
+  MANAGED_TURSO_TOKEN,
+  checkManagedTursoAvailable
+} from '@/lib/turso/tursoClient';
 import { calculateNextReview, isCardDue, createFlashcardFromHighlight } from '@/lib/spacedRepetition/sm2';
 import { HEADWAY_INSPIRATIONS } from '@/lib/inspirations/headwayInspirations';
 
@@ -99,6 +125,13 @@ import { HEADWAY_INSPIRATIONS } from '@/lib/inspirations/headwayInspirations';
 import { RibbonBar } from '@/components/layout/RibbonBar';
 import { LeftSidebar } from '@/components/layout/LeftSidebar';
 import { StatusBar } from '@/components/layout/StatusBar';
+import { MobileBottomNav } from '@/components/layout/MobileBottomNav';
+import {
+  BackgroundTaskDock,
+  LocalUploadStatus,
+  TursoCloudQueueStatus,
+  EnrichmentStatus
+} from '@/components/layout/BackgroundTaskDock';
 import { BookCoverImage } from '@/components/common/BookCoverImage';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 
@@ -119,6 +152,7 @@ const ActiveReader = dynamic(() => import('@/components/readers/ActiveReader').t
 const MarkdownEditor = dynamic(() => import('@/components/notes/MarkdownEditor').then(m => m.MarkdownEditor), { ssr: false, loading: ViewLoader });
 const KnowledgeGraphView = dynamic(() => import('@/components/notes/KnowledgeGraphView').then(m => m.KnowledgeGraphView), { ssr: false, loading: ViewLoader });
 const WritingStudio = dynamic(() => import('@/components/writing/WritingStudio').then(m => m.WritingStudio), { ssr: false, loading: ViewLoader });
+const StandaloneWriterApp = dynamic(() => import('@/components/writing/StandaloneWriterApp').then(m => m.StandaloneWriterApp), { ssr: false, loading: ViewLoader });
 const HabitMeter = dynamic(() => import('@/components/habits/HabitMeter').then(m => m.HabitMeter), { ssr: false, loading: ViewLoader });
 const StreakInfographicCard = dynamic(() => import('@/components/habits/StreakInfographicCard').then(m => m.StreakInfographicCard), { ssr: false });
 const FlashcardDeck = dynamic(() => import('@/components/spacedRepetition/FlashcardDeck').then(m => m.FlashcardDeck), { ssr: false, loading: ViewLoader });
@@ -132,6 +166,13 @@ const BookDetailsDrawer = dynamic(() => import('@/components/modals/BookDetailsD
 const AskBookDrawer = dynamic(() => import('@/components/ai/AskBookDrawer').then(m => m.AskBookDrawer), { ssr: false });
 
 export default function Home() {
+  if (IS_WRITER_APP) {
+    return <StandaloneWriterApp />;
+  }
+  return <ObsidianReaderWorkspace />;
+}
+
+function ObsidianReaderWorkspace() {
   // Core Data
   const [books, setBooks] = useState<Book[]>([]);
   const [notes, setNotes] = useState<VaultNote[]>([]);
@@ -195,32 +236,362 @@ export default function Home() {
     book: null
   });
 
+  // Multi-part grouping & seamless playback states
+  const [groupSeriesInLibrary, setGroupSeriesInLibrary] = useState(true);
+  const [autoPlayNextAudio, setAutoPlayNextAudio] = useState(false);
+
   // Real binary book content & loaded reader states
   const [parsedEpub, setParsedEpub] = useState<ParsedEpub | null>(null);
   const [bookBlobUrl, setBookBlobUrl] = useState<string | null>(null);
   const [isLoadingBookContent, setIsLoadingBookContent] = useState(false);
+  const [cloudDownloadPercent, setCloudDownloadPercent] = useState<number | null>(null);
 
-  // Load real binary book buffer from IndexedDB on book selection
+  // Non-blocking Background Dock statuses (Uploads, Turso E2EE Sync, Cover Enrichment)
+  const [localUploadStatus, setLocalUploadStatus] = useState<LocalUploadStatus>({
+    isActive: false,
+    currentFileName: '',
+    completedCount: 0,
+    totalFilesCount: 0,
+    percent: 0,
+    stage: ''
+  });
+  const [tursoQueueStatus, setTursoQueueStatus] = useState<TursoCloudQueueStatus>({
+    isActive: false,
+    isPaused: false,
+    currentBookTitle: '',
+    currentPercent: 0,
+    completedBooks: 0,
+    totalBooks: 0,
+    lastError: null
+  });
+  const [enrichmentStatus, setEnrichmentStatus] = useState<EnrichmentStatus>({
+    isActive: false,
+    remainingCount: 0,
+    currentTitle: ''
+  });
+
+  // Stable refs for async queues & throttled persistence
+  const booksRef = useRef<Book[]>(books);
+  booksRef.current = books;
+  const selectedBookRef = useRef<Book | null>(selectedBook);
+  selectedBookRef.current = selectedBook;
+  const settingsRef = useRef<WorkspaceSettings>(settings);
+  settingsRef.current = settings;
+  const lastHabitLogMsRef = useRef<number>(0);
+
+  // Resumable Turso Encrypted Chunk Upload Queue Refs
+  const tursoQueueRef = useRef<string[]>([]);
+  const tursoCompletedCountRef = useRef<number>(0);
+  const tursoTotalCountRef = useRef<number>(0);
+  const tursoRunningRef = useRef<boolean>(false);
+  const tursoPausedRef = useRef<boolean>(false);
+  const tursoAbortRef = useRef<AbortController | null>(null);
+
+  const isTursoEncryptionReady = Boolean(
+    settings.tursoUrl?.trim() &&
+    settings.tursoAuthToken?.trim() &&
+    settings.encryptionPassphrase?.trim()
+  );
+
+  // Background Queue Runner: Encrypt & upload books in 512KB AES-256-GCM chunks to Turso
+  const runTursoUploadQueue = useCallback(async () => {
+    if (tursoRunningRef.current || tursoPausedRef.current) return;
+    const cfg = settingsRef.current;
+    if (!cfg.tursoUrl?.trim() || !cfg.tursoAuthToken?.trim() || !cfg.encryptionPassphrase?.trim()) {
+      return;
+    }
+
+    tursoRunningRef.current = true;
+    const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
+
+    try {
+      while (tursoQueueRef.current.length > 0 && !tursoPausedRef.current) {
+        const bookId = tursoQueueRef.current[0];
+        const targetBook = booksRef.current.find(b => b.id === bookId);
+        if (!targetBook) {
+          tursoQueueRef.current.shift();
+          continue;
+        }
+
+        const blob = await getBookBlob(bookId, targetBook.mimeType);
+        if (!blob) {
+          tursoQueueRef.current.shift();
+          continue;
+        }
+
+        const controller = new AbortController();
+        tursoAbortRef.current = controller;
+
+        setTursoQueueStatus({
+          isActive: true,
+          isPaused: false,
+          currentBookTitle: targetBook.title,
+          currentPercent: 0,
+          completedBooks: tursoCompletedCountRef.current,
+          totalBooks: Math.max(tursoTotalCountRef.current, tursoCompletedCountRef.current + tursoQueueRef.current.length),
+          lastError: null
+        });
+
+        setBooks(prev =>
+          prev.map(b => (b.id === bookId ? { ...b, cloudSyncStatus: 'syncing', cloudSyncProgress: 0 } : b))
+        );
+
+        const res = await uploadEncryptedBookToTurso(
+          client,
+          targetBook,
+          blob,
+          cfg.encryptionPassphrase,
+          {
+            signal: controller.signal,
+            onProgress: (pct) => {
+              setTursoQueueStatus(prev => ({
+                ...prev,
+                isActive: true,
+                currentPercent: pct
+              }));
+              setBooks(prev =>
+                prev.map(b => (b.id === bookId ? { ...b, cloudSyncStatus: 'syncing', cloudSyncProgress: pct } : b))
+              );
+            }
+          }
+        );
+
+        if (res.aborted) {
+          // Keep item at head of queue for instant idempotent resume!
+          break;
+        }
+
+        // Mark synced in state + IndexedDB
+        const syncedBook: Book = {
+          ...targetBook,
+          cloudSyncStatus: 'synced',
+          cloudSyncProgress: 100,
+          cloudChunksCount: res.totalChunks
+        };
+        await saveBook(syncedBook);
+        setBooks(prev => prev.map(b => (b.id === bookId ? { ...b, cloudSyncStatus: 'synced', cloudSyncProgress: 100, cloudChunksCount: res.totalChunks } : b)));
+        if (selectedBookRef.current?.id === bookId) {
+          setSelectedBook(prev => (prev ? { ...prev, cloudSyncStatus: 'synced', cloudSyncProgress: 100, cloudChunksCount: res.totalChunks } : prev));
+        }
+
+        tursoQueueRef.current.shift();
+        tursoCompletedCountRef.current += 1;
+      }
+
+      if (tursoQueueRef.current.length === 0) {
+        setTursoQueueStatus({
+          isActive: false,
+          isPaused: false,
+          currentBookTitle: '',
+          currentPercent: 100,
+          completedBooks: tursoCompletedCountRef.current,
+          totalBooks: tursoTotalCountRef.current,
+          lastError: null
+        });
+        tursoCompletedCountRef.current = 0;
+        tursoTotalCountRef.current = 0;
+      }
+    } catch (err: any) {
+      console.error('Encrypted Turso chunk upload error:', err);
+      tursoPausedRef.current = true;
+      setTursoQueueStatus(prev => ({
+        ...prev,
+        isActive: false,
+        isPaused: true,
+        lastError: err?.message || 'Connection interrupted. Click Play to resume.'
+      }));
+    } finally {
+      tursoRunningRef.current = false;
+      tursoAbortRef.current = null;
+    }
+  }, []);
+
+  const enqueueTursoEncryptedUpload = useCallback((targetBooks: Book[]) => {
+    const cfg = settingsRef.current;
+    if (!cfg.tursoUrl?.trim() || !cfg.tursoAuthToken?.trim() || !cfg.encryptionPassphrase?.trim()) {
+      return;
+    }
+    const existingSet = new Set(tursoQueueRef.current);
+    let added = 0;
+    for (const b of targetBooks) {
+      if (!b.id.startsWith('demo-') && !existingSet.has(b.id)) {
+        tursoQueueRef.current.push(b.id);
+        existingSet.add(b.id);
+        added++;
+      }
+    }
+    if (added > 0) {
+      tursoTotalCountRef.current += added;
+      tursoPausedRef.current = false;
+      runTursoUploadQueue();
+    }
+  }, [runTursoUploadQueue]);
+
+  const handlePauseTursoQueue = useCallback(() => {
+    tursoPausedRef.current = true;
+    tursoAbortRef.current?.abort();
+    setTursoQueueStatus(prev => ({ ...prev, isActive: false, isPaused: true }));
+  }, []);
+
+  const handleResumeTursoQueue = useCallback(() => {
+    tursoPausedRef.current = false;
+    setTursoQueueStatus(prev => ({ ...prev, isPaused: false, lastError: null }));
+    runTursoUploadQueue();
+  }, [runTursoUploadQueue]);
+
+  const handleCancelTursoQueue = useCallback(() => {
+    tursoPausedRef.current = false;
+    tursoAbortRef.current?.abort();
+    tursoQueueRef.current = [];
+    tursoCompletedCountRef.current = 0;
+    tursoTotalCountRef.current = 0;
+    setTursoQueueStatus({
+      isActive: false,
+      isPaused: false,
+      currentBookTitle: '',
+      currentPercent: 0,
+      completedBooks: 0,
+      totalBooks: 0,
+      lastError: null
+    });
+  }, []);
+
+  // Non-blocking background cover/metadata enrichment (deduplicated per series, 4s timeout)
+  const enqueueBackgroundEnrichment = useCallback(async (targetBooks: Book[]) => {
+    if (targetBooks.length === 0) return;
+
+    // Group by series key so a 20-part audiobook only enriches 1 representative query
+    const remaining = [...targetBooks];
+    let idx = 0;
+
+    while (idx < remaining.length) {
+      const current = remaining[idx];
+      idx++;
+      const needsCover = !current.coverUrl || current.coverUrl.startsWith('blob:');
+      const isGenericAuthor =
+        !current.author ||
+        ['Unknown Author', 'Audiobook', 'Document', 'Comic Artist'].includes(current.author);
+
+      if (!needsCover && !isGenericAuthor) continue;
+
+      setEnrichmentStatus({
+        isActive: true,
+        remainingCount: remaining.length - idx + 1,
+        currentTitle: current.seriesTitle || current.title
+      });
+
+      try {
+        const enriched = await autoEnrichBook(current);
+        const changed =
+          enriched.coverUrl !== current.coverUrl ||
+          enriched.author !== current.author ||
+          enriched.description !== current.description;
+
+        if (changed) {
+          const updatedAll = connectSeriesEpisodes(
+            booksRef.current.map(b => {
+              if (b.id === enriched.id) return { ...b, ...enriched };
+              // Share discovered cover & author across sibling parts of the same series immediately
+              if (
+                enriched.seriesTitle &&
+                b.seriesTitle &&
+                normalizeSeriesKey(b.seriesTitle) === normalizeSeriesKey(enriched.seriesTitle)
+              ) {
+                return {
+                  ...b,
+                  coverUrl: b.coverUrl && !b.coverUrl.startsWith('blob:') ? b.coverUrl : enriched.coverUrl,
+                  author:
+                    ['Unknown Author', 'Audiobook', 'Document', 'Comic Artist'].includes(b.author)
+                      ? enriched.author
+                      : b.author,
+                  description: b.description || enriched.description,
+                  publishYear: b.publishYear || enriched.publishYear
+                };
+              }
+              return b;
+            })
+          );
+          setBooks(updatedAll);
+          await saveBooksList(updatedAll);
+          if (selectedBookRef.current) {
+            const refreshedSel = updatedAll.find(b => b.id === selectedBookRef.current?.id);
+            if (refreshedSel) setSelectedBook(refreshedSel);
+          }
+        }
+      } catch (err) {
+        console.warn('Background enrichment warning:', err);
+      }
+    }
+
+    setEnrichmentStatus({ isActive: false, remainingCount: 0, currentTitle: '' });
+  }, []);
+
+  // Load real binary book Blob from IndexedDB (or decrypt on-demand from Turso if paired device!)
   useEffect(() => {
     let isMounted = true;
     let createdUrl: string | null = null;
+    const downloadAbort = new AbortController();
 
     async function loadBookPayload() {
       if (!selectedBook) {
         setParsedEpub(null);
         setBookBlobUrl(null);
+        setCloudDownloadPercent(null);
         return;
       }
 
       setIsLoadingBookContent(true);
+      setCloudDownloadPercent(null);
 
       try {
-        const buffer = await getBookContent(selectedBook.id);
+        const defaultMime =
+          selectedBook.mimeType ||
+          (selectedBook.format === 'pdf'
+            ? 'application/pdf'
+            : selectedBook.format === 'audio'
+            ? 'audio/mpeg'
+            : 'application/octet-stream');
+
+        let blob = await getBookBlob(selectedBook.id, defaultMime);
+
+        // On-demand encrypted Turso download if missing locally on this device
+        const cfg = settingsRef.current;
+        if (
+          !blob &&
+          !selectedBook.id.startsWith('demo-') &&
+          cfg.tursoUrl?.trim() &&
+          cfg.tursoAuthToken?.trim() &&
+          cfg.encryptionPassphrase?.trim()
+        ) {
+          try {
+            setCloudDownloadPercent(1);
+            const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
+            const downloaded = await downloadEncryptedBookFromTurso(
+              client,
+              selectedBook.id,
+              cfg.encryptionPassphrase,
+              (pct) => {
+                if (isMounted) setCloudDownloadPercent(pct);
+              },
+              downloadAbort.signal
+            );
+            if (downloaded && isMounted) {
+              await saveBookContent(selectedBook.id, downloaded);
+              blob = downloaded;
+            }
+          } catch (cloudErr) {
+            console.warn('On-demand Turso decryption skipped:', cloudErr);
+          } finally {
+            if (isMounted) setCloudDownloadPercent(null);
+          }
+        }
+
+        if (!isMounted) return;
 
         if (selectedBook.format === 'epub') {
-          if (buffer) {
+          if (blob) {
             const { parseEpub } = await import('@/lib/parsers/epubParser');
-            const parsed = await parseEpub(buffer);
+            const parsed = await parseEpub(blob);
             if (isMounted) setParsedEpub(parsed);
           } else if (selectedBook.id === 'demo-epub-1') {
             if (isMounted) setParsedEpub(getDemoEpubKafka());
@@ -229,8 +600,7 @@ export default function Home() {
           }
           if (isMounted) setBookBlobUrl(null);
         } else if (selectedBook.format === 'pdf') {
-          if (buffer) {
-            const blob = new Blob([buffer], { type: 'application/pdf' });
+          if (blob) {
             createdUrl = URL.createObjectURL(blob);
             if (isMounted) setBookBlobUrl(createdUrl);
           } else {
@@ -238,8 +608,7 @@ export default function Home() {
           }
           if (isMounted) setParsedEpub(null);
         } else if (selectedBook.format === 'audio') {
-          if (buffer) {
-            const blob = new Blob([buffer], { type: 'audio/mpeg' });
+          if (blob) {
             createdUrl = URL.createObjectURL(blob);
             if (isMounted) setBookBlobUrl(createdUrl);
           } else {
@@ -253,9 +622,12 @@ export default function Home() {
           }
         }
       } catch (err) {
-        console.error('Failed to load book content from IndexedDB:', err);
+        console.error('Failed to load book content:', err);
       } finally {
-        if (isMounted) setIsLoadingBookContent(false);
+        if (isMounted) {
+          setIsLoadingBookContent(false);
+          setCloudDownloadPercent(null);
+        }
       }
     }
 
@@ -263,18 +635,30 @@ export default function Home() {
 
     return () => {
       isMounted = false;
+      downloadAbort.abort();
       if (createdUrl) {
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [selectedBook?.id, selectedBook?.format]);
+  }, [selectedBook?.id, selectedBook?.format, selectedBook?.mimeType]);
 
   // Load Initial Data from IndexedDB + conditional Modern Web polyfills (Temporal, Popover, Invoker)
   useEffect(() => {
     async function init() {
       await ensureModernWebPolyfills();
 
-      const storedSettings = await getSettings();
+      let storedSettings = await getSettings();
+      if (!storedSettings.tursoUrl?.trim() || !storedSettings.tursoAuthToken?.trim()) {
+        const hasManaged = await checkManagedTursoAvailable();
+        if (hasManaged) {
+          storedSettings = {
+            ...storedSettings,
+            tursoUrl: MANAGED_TURSO_URL,
+            tursoAuthToken: MANAGED_TURSO_TOKEN
+          };
+        }
+      }
+      settingsRef.current = storedSettings;
       setSettings(storedSettings);
       document.documentElement.setAttribute('data-theme', storedSettings.theme);
       if (storedSettings.tursoUrl && storedSettings.tursoAuthToken && storedSettings.encryptionPassphrase) {
@@ -308,13 +692,56 @@ export default function Home() {
       if (storedNotes.length > 0) {
         setSelectedNote(storedNotes[0]);
       }
+      let requestedNoteId: string | null = null;
+      let handoffSettings: WorkspaceSettings | null = null;
+
       if (typeof window !== 'undefined') {
-        const urlParams = new URLSearchParams(window.location.search);
-        const codeParam = urlParams.get('sync') || urlParams.get('code');
-        if (codeParam) {
-          setSyncInitialCode(codeParam);
-          setIsDeviceSyncModalOpen(true);
+        // Collapse left sidebar by default on phones/small tablets so main content gets full viewport width
+        if (!window.matchMedia('(min-width: 768px)').matches) {
+          setIsLeftSidebarOpen(false);
         }
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+        requestedNoteId = urlParams.get('noteId');
+
+        // 1. Silent 1-tap handoff from linked Atelier Writer PWA (#handoff=OBSYNC1_...)
+        const handoffToken = hashParams.get('handoff');
+        if (handoffToken) {
+          const decoded = decodeDirectSyncCode(handoffToken);
+          if (decoded && decoded.tursoUrl && decoded.tursoAuthToken && decoded.encryptionPassphrase) {
+            handoffSettings = {
+              ...storedSettings,
+              tursoUrl: decoded.tursoUrl.trim(),
+              tursoAuthToken: decoded.tursoAuthToken.trim(),
+              encryptionPassphrase: decoded.encryptionPassphrase.trim()
+            };
+            settingsRef.current = handoffSettings;
+            setSettings(handoffSettings);
+            await dbSaveSettings(handoffSettings);
+            setIsTursoConnected(true);
+          }
+          window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
+        } else {
+          // 2. Explicit Device Sync QR / Magic Link (#sync=... or ?sync=...)
+          const codeParam =
+            hashParams.get('sync') ||
+            hashParams.get('code') ||
+            urlParams.get('sync') ||
+            urlParams.get('code');
+
+          if (codeParam) {
+            setSyncInitialCode(codeParam);
+            setIsDeviceSyncModalOpen(true);
+            // Immediately scrub the encrypted pairing payload from URL / browser history
+            urlParams.delete('sync');
+            urlParams.delete('code');
+            const cleanQuery = urlParams.toString();
+            const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}`;
+            window.history.replaceState({}, '', cleanUrl);
+          }
+        }
+
         const viewParam = urlParams.get('view');
         if (viewParam === 'writing-studio') {
           setPrimaryHub('writing');
@@ -322,39 +749,89 @@ export default function Home() {
         } else if (viewParam === 'habits') {
           setPrimaryHub('growth');
           setActiveView('habits');
+        } else if (viewParam === 'note-editor') {
+          setPrimaryHub('vault');
+          setActiveView('note-editor');
+          if (requestedNoteId) {
+            const match = storedNotes.find(n => n.id === requestedNoteId);
+            if (match) setSelectedNote(match);
+          }
         }
       }
 
       setIsLoaded(true);
 
-      // Background auto-enrichment for books missing permanent covers or having generic authors
-      (async () => {
-        let changed = false;
-        const enriched = await Promise.all(
-          linkedBooks.map(async (b) => {
-            const needsCover = !b.coverUrl || b.coverUrl.startsWith('blob:');
-            const isGenericAuthor = !b.author || b.author === 'Unknown Author' || b.author === 'Document' || b.author === 'Audiobook';
-            if (needsCover || isGenericAuthor) {
-              try {
-                const res = await autoEnrichBook(b);
-                if (res.coverUrl !== b.coverUrl || res.author !== b.author) {
-                  changed = true;
-                  await saveBook(res);
-                  return res;
-                }
-              } catch (e) {
-                console.warn('Background auto enrich failed for', b.title, e);
+      // Silently pull latest Atelier drafts, notes, and habits when arriving via #handoff= or already paired
+      const syncCfg = handoffSettings || storedSettings;
+      if (handoffSettings && syncCfg.tursoUrl && syncCfg.tursoAuthToken && syncCfg.encryptionPassphrase) {
+        try {
+          const client = getTursoClient(syncCfg.tursoUrl, syncCfg.tursoAuthToken);
+          await initTursoSchema(client);
+          const [pulledNotes, pulledHabits, pulledWriting] = await Promise.all([
+            fetchNotesFromTurso(client, syncCfg.encryptionPassphrase),
+            fetchHabitsFromTurso(client, syncCfg.encryptionPassphrase),
+            fetchWritingStateFromTurso(client, syncCfg.encryptionPassphrase)
+          ]);
+
+          if (pulledNotes.length > 0) {
+            const noteMap = new Map<string, VaultNote>(storedNotes.map(n => [n.id, n]));
+            for (const n of pulledNotes) {
+              const prev = noteMap.get(n.id);
+              if (!prev || (n.updatedAt || 0) >= (prev.updatedAt || 0)) {
+                noteMap.set(n.id, n);
+                await dbSaveNote(n);
               }
             }
-            return b;
-          })
-        );
-        if (changed) {
-          setBooks(connectSeriesEpisodes(enriched));
+            const mergedNotes = Array.from(noteMap.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            setNotes(mergedNotes);
+            if (requestedNoteId) {
+              const target = mergedNotes.find(n => n.id === requestedNoteId);
+              if (target) setSelectedNote(target);
+            }
+          }
+
+          if (pulledHabits.length > 0) {
+            const mergedHabits = { ...storedHabits };
+            for (const h of pulledHabits) mergedHabits[h.date] = h;
+            await saveHabitLogs(mergedHabits);
+            setHabitLogs(mergedHabits);
+          }
+
+          if (pulledWriting) {
+            await dbSaveWritingEntries(pulledWriting.entries);
+            await dbSaveWritingProfile(pulledWriting.profile);
+            setWritingEntries(pulledWriting.entries);
+            setWritingProfile(pulledWriting.profile);
+          }
+        } catch (err) {
+          console.warn('Silent cross-app handoff pull warning:', err);
         }
-      })();
+      }
+
+      // Persist linked series chain cleanly on boot
+      if (linkedBooks.length > 0) {
+        await saveBooksList(linkedBooks);
+        // Run sequential series-deduplicated background cover enrichment without blocking UI
+        enqueueBackgroundEnrichment(linkedBooks);
+      }
     }
     init();
+  }, [enqueueBackgroundEnrichment]);
+
+  // Listen for #sync= Magic Link hash changes when the PWA tab is already open
+  useEffect(() => {
+    const handleHashSync = () => {
+      if (typeof window === 'undefined' || !window.location.hash) return;
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const codeParam = hashParams.get('sync') || hashParams.get('code');
+      if (codeParam) {
+        setSyncInitialCode(codeParam);
+        setIsDeviceSyncModalOpen(true);
+        window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
+      }
+    };
+    window.addEventListener('hashchange', handleHashSync);
+    return () => window.removeEventListener('hashchange', handleHashSync);
   }, []);
 
   // Sync native Clear Slate <dialog> open/close state via showModal()
@@ -404,15 +881,13 @@ export default function Home() {
     }
   }, [activeView]);
 
-  // Background Web Worker Search Index Builder (breaks up long tasks with scheduler.yield() / yieldToMain)
+  // Background Web Worker Search Index Builder (debounced + yields every 50ms via scheduler.yield() for low INP)
   useEffect(() => {
     if (!isLoaded) return;
     let cancelled = false;
-
-    async function buildIndex() {
+    const timer = setTimeout(async () => {
       const indexItems: SearchIndexItem[] = [];
       let deadline = performance.now() + 50;
-
       const maybeYield = async () => {
         if (performance.now() >= deadline) {
           await yieldToMain();
@@ -426,7 +901,7 @@ export default function Home() {
           id: b.id,
           category: 'Books',
           title: b.title,
-          content: `${b.title} by ${b.author}. Format: ${b.format.toUpperCase()}. ${b.chapters?.map(c => c.title).join(' ') || ''}`
+          content: `${b.title} by ${b.author}. ${b.seriesTitle || ''} Format: ${b.format.toUpperCase()}. ${b.chapters?.map(c => c.title).join(' ') || ''}`
         });
         await maybeYield();
       }
@@ -483,11 +958,11 @@ export default function Home() {
       if (!cancelled) {
         workerBuildSearchIndex(indexItems);
       }
-    }
+    }, 500);
 
-    buildIndex();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [books, notes, highlights, transcripts, cards, isLoaded]);
 
@@ -593,29 +1068,31 @@ export default function Home() {
     }
   }, []);
 
-  // Re-attach content handlers for offline storage restoration
-  const handleReuploadPdf = async (file: File, buffer: ArrayBuffer) => {
+  // Re-attach content handlers for offline storage restoration (store Blob directly)
+  const handleReuploadPdf = async (file: File, _buffer: ArrayBuffer) => {
     if (!selectedBook) return;
-    await saveBookContent(selectedBook.id, buffer);
-    const blob = new Blob([buffer], { type: 'application/pdf' });
-    const url = URL.createObjectURL(blob);
+    await saveBookContent(selectedBook.id, file);
+    const url = URL.createObjectURL(file);
     setBookBlobUrl(url);
+    enqueueTursoEncryptedUpload([selectedBook]);
   };
 
-  const handleReuploadEpub = async (file: File, buffer: ArrayBuffer) => {
+  const handleReuploadEpub = async (file: File, _buffer: ArrayBuffer) => {
     if (!selectedBook) return;
-    await saveBookContent(selectedBook.id, buffer);
+    await saveBookContent(selectedBook.id, file);
     const { parseEpub } = await import('@/lib/parsers/epubParser');
-    const parsed = await parseEpub(buffer);
+    const parsed = await parseEpub(file);
     setParsedEpub(parsed);
+    enqueueTursoEncryptedUpload([selectedBook]);
   };
 
-  // Book Selection Handler (Guards against unfinished uploads)
-  const handleSelectBook = useCallback((book: Book) => {
+  // Book Selection Handler (Guards against unfinished uploads & supports auto-advance playback)
+  const handleSelectBook = useCallback((book: Book, autoPlayAudio = false) => {
     if (book.isProcessing) {
-      alert(`"${book.title}" is still uploading and processing (${book.uploadProgress || 0}%). Please wait until 100% complete before opening.`);
+      alert(`"${book.title}" is still saving (${book.uploadProgress || 0}%). Please wait until 100% complete before opening.`);
       return;
     }
+    setAutoPlayNextAudio(autoPlayAudio);
     setSelectedBook(book);
     if (book.format === 'audio') {
       setActiveView('audio-transcripts');
@@ -629,6 +1106,9 @@ export default function Home() {
       if (activeView === 'library' || activeView === 'audio-transcripts') {
         setActiveView('reader');
       }
+    }
+    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+      setIsLeftSidebarOpen(false);
     }
   }, [activeView]);
 
@@ -684,6 +1164,9 @@ export default function Home() {
     if (activeView === 'library' || activeView === 'graph') {
       setActiveView('note-editor');
     }
+    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+      setIsLeftSidebarOpen(false);
+    }
   }, [activeView]);
 
   // Create New Note
@@ -733,26 +1216,56 @@ export default function Home() {
   // Delete Book
   const handleDeleteBook = useCallback(async (bookId: string) => {
     await dbDeleteBook(bookId);
-    setBooks(prev => {
-      const remaining = prev.filter(b => b.id !== bookId);
-      return connectSeriesEpisodes(remaining);
-    });
-    if (selectedBook?.id === bookId) {
-      setSelectedBook(books.find(b => b.id !== bookId) || null);
+    const updated = connectSeriesEpisodes(booksRef.current.filter(b => b.id !== bookId));
+    setBooks(updated);
+    await saveBooksList(updated);
+    if (selectedBookRef.current?.id === bookId) {
+      setSelectedBook(updated[0] || null);
     }
-  }, [selectedBook?.id, books]);
+  }, []);
 
-  // Save Book Metadata & Re-link Series
+  // Save Book Metadata & Re-link Series (persisted to IndexedDB)
   const handleSaveBookMetadata = useCallback(async (updatedBook: Book) => {
-    await saveBook(updatedBook);
-    setBooks(prev => {
-      const merged = prev.map(b => b.id === updatedBook.id ? updatedBook : b);
-      return connectSeriesEpisodes(merged);
-    });
-    if (selectedBook?.id === updatedBook.id) {
-      setSelectedBook(updatedBook);
+    const merged = booksRef.current.map(b => b.id === updatedBook.id ? updatedBook : b);
+    const linked = connectSeriesEpisodes(merged);
+    setBooks(linked);
+    await saveBooksList(linked);
+    const refreshed = linked.find(b => b.id === updatedBook.id) || updatedBook;
+    if (selectedBookRef.current?.id === updatedBook.id) {
+      setSelectedBook(refreshed);
     }
-  }, [selectedBook?.id]);
+  }, []);
+
+  // Manual Series Linking & Part Reordering
+  const handleUpdateSeriesOrder = useCallback(async (seriesTitle: string, orderedIds: string[]) => {
+    const cleanSeries = seriesTitle.trim();
+    if (!cleanSeries || orderedIds.length === 0) return;
+
+    const orderMap = new Map<string, number>();
+    orderedIds.forEach((id, idx) => orderMap.set(id, idx + 1));
+
+    const updated = booksRef.current.map(b => {
+      const epNum = orderMap.get(b.id);
+      if (epNum !== undefined) {
+        return {
+          ...b,
+          seriesTitle: cleanSeries,
+          episodeNumber: epNum,
+          seasonNumber: b.seasonNumber || 1
+        };
+      }
+      return b;
+    });
+
+    const linked = connectSeriesEpisodes(updated);
+    setBooks(linked);
+    await saveBooksList(linked);
+
+    if (selectedBookRef.current) {
+      const refreshed = linked.find(b => b.id === selectedBookRef.current?.id);
+      if (refreshed) setSelectedBook(refreshed);
+    }
+  }, []);
 
   // Add Highlight
   const handleAddHighlight = useCallback(async (hl: Omit<BookHighlight, 'id' | 'createdAt'>) => {
@@ -766,7 +1279,7 @@ export default function Home() {
     setAllHighlights(prev => [...prev, newHighlight]);
   }, []);
 
-  // Atelier Writing Studio: Save rated draft to Vault + IDB + Local Disk + Unified Habit Log
+  // Atelier Writing Studio: Save rated draft to Vault + IDB + Local Disk + Unified Habit Log + Turso Auto-Sync
   const handleSaveWritingDraft = useCallback(async ({
     entry,
     updatedProfile,
@@ -785,7 +1298,8 @@ export default function Home() {
       await writeMarkdownFileToDir(dirHandle, vaultNote.path, vaultNote.content);
     }
 
-    setWritingEntries(prev => [entry, ...prev.filter(e => e.id !== entry.id)]);
+    const nextEntries = [entry, ...writingEntries.filter(e => e.id !== entry.id)];
+    setWritingEntries(nextEntries);
     setWritingProfile(updatedProfile);
     setNotes(prev => [vaultNote, ...prev.filter(n => n.id !== vaultNote.id)]);
     setSelectedNote(vaultNote);
@@ -799,7 +1313,28 @@ export default function Home() {
     );
     const updatedHabits = await getHabitLogs();
     setHabitLogs(updatedHabits);
-  }, [dirHandle]);
+
+    // Push newly saved Atelier draft + note + habits to shared Turso Cloud so standalone Writer App stays synced
+    const cfg = settingsRef.current;
+    if (cfg.tursoUrl && cfg.tursoAuthToken && cfg.encryptionPassphrase) {
+      try {
+        const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
+        await initTursoSchema(client);
+        await Promise.all([
+          syncNotesToTurso(client, [vaultNote], cfg.encryptionPassphrase),
+          syncHabitsToTurso(client, Object.values(updatedHabits), cfg.encryptionPassphrase),
+          syncWritingStateToTurso(
+            client,
+            { entries: nextEntries, profile: updatedProfile },
+            cfg.encryptionPassphrase
+          )
+        ]);
+        setIsTursoConnected(true);
+      } catch (err) {
+        console.warn('Background Turso push for Atelier draft skipped:', err);
+      }
+    }
+  }, [dirHandle, writingEntries]);
 
   const handleToggleStarEntry = useCallback(async (entryId: string) => {
     const updated = writingEntries.map(e =>
@@ -808,6 +1343,34 @@ export default function Home() {
     setWritingEntries(updated);
     await dbSaveWritingEntries(updated);
   }, [writingEntries]);
+
+  // Launch linked standalone Atelier Writer PWA on Vercel with silent #handoff= sync
+  const handleOpenWriterApp = useCallback(() => {
+    const cfg = settingsRef.current;
+    // Fire background metadata sync so the standalone Writer App immediately sees latest books & notes
+    if (cfg.tursoUrl && cfg.tursoAuthToken && cfg.encryptionPassphrase) {
+      const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
+      void initTursoSchema(client)
+        .then(() =>
+          Promise.all([
+            syncNotesToTurso(client, notes, cfg.encryptionPassphrase!),
+            syncBooksToTurso(client, booksRef.current, cfg.encryptionPassphrase!),
+            syncHabitsToTurso(client, Object.values(habitLogs), cfg.encryptionPassphrase!),
+            syncWritingStateToTurso(
+              client,
+              { entries: writingEntries, profile: writingProfile },
+              cfg.encryptionPassphrase!
+            )
+          ])
+        )
+        .catch(() => {});
+    }
+    const url = buildCrossAppUrl('writer', cfg, {
+      booksCount: booksRef.current.length,
+      notesCount: notes.length
+    });
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }, [notes, habitLogs, writingEntries, writingProfile]);
 
   // Save Spoken/Text Quote to Note
   const handleSaveQuoteToNote = useCallback(async (quote: string, locationRef: string | number) => {
@@ -843,24 +1406,41 @@ export default function Home() {
     setIsRightSidebarOpen(true);
   }, [selectedBook, selectedNote, handleSaveNote]);
 
-  // Update Book Progress & Habit minutes
-  const handleUpdateBookProgress = useCallback(async (progress: number, pageOrTime?: number) => {
-    if (!selectedBook) return;
-    const updated: Book = {
-      ...selectedBook,
-      progress,
-      lastReadAt: Date.now(),
-      currentPage: selectedBook.format === 'pdf' || selectedBook.format === 'cbz' ? pageOrTime : selectedBook.currentPage,
-      currentAudioTime: selectedBook.format === 'audio' ? pageOrTime : selectedBook.currentAudioTime
-    };
-    await saveBook(updated);
-    setBooks(prev => prev.map(b => b.id === updated.id ? updated : b));
+  // Update Book Progress & Habit minutes (Ref-stabilized + 60s habit throttle to eliminate freezing)
+  const handleUpdateBookProgress = useCallback(async (
+    progress: number,
+    pageOrTime?: number,
+    totalDuration?: number
+  ) => {
+    const current = selectedBookRef.current;
+    if (!current) return;
 
-    // Log progress towards habit meter
-    await logReadingSession(1, 1, selectedBook.title);
-    const logs = await getHabitLogs();
-    setHabitLogs(logs);
-  }, [selectedBook]);
+    const clampedProgress = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+    const updated: Book = {
+      ...current,
+      progress: clampedProgress,
+      lastReadAt: Date.now(),
+      currentPage: current.format === 'pdf' || current.format === 'cbz' ? pageOrTime : current.currentPage,
+      currentAudioTime: current.format === 'audio' ? pageOrTime : current.currentAudioTime,
+      totalAudioDuration:
+        current.format === 'audio' && totalDuration && totalDuration > 0
+          ? Math.round(totalDuration)
+          : current.totalAudioDuration
+    };
+
+    selectedBookRef.current = updated;
+    setBooks(prev => prev.map(b => (b.id === updated.id ? updated : b)));
+    await saveBook(updated);
+
+    // Log habit reading minute at most once every 60 seconds so audio playback never spams IndexedDB
+    const now = Date.now();
+    if (now - lastHabitLogMsRef.current >= 60_000) {
+      lastHabitLogMsRef.current = now;
+      await logReadingSession(1, current.format === 'audio' ? 0 : 1, current.title);
+      const logs = await getHabitLogs();
+      setHabitLogs(logs);
+    }
+  }, []);
 
   // Export Vault to ZIP (lazy-loads JSZip on demand)
   const handleExportVaultZip = useCallback(async () => {
@@ -898,17 +1478,9 @@ export default function Home() {
     setActiveView('note-editor');
   }, [habitStats, habitGoal, handleSaveNote]);
 
-  // Turso Encrypted Push Sync (lazy-loads @libsql/client/web on demand)
+  // Turso Encrypted Push Sync (Notes, Habits, Book Metadata + Queued AES-256-GCM Binary Chunks)
   const handleSyncTurso = useCallback(async (url: string, token: string, passphrase: string) => {
     try {
-      const {
-        getTursoClient,
-        initTursoSchema,
-        syncNotesToTurso,
-        syncBooksToTurso,
-        syncHabitsToTurso,
-        syncWritingStateToTurso
-      } = await import('@/lib/turso/tursoClient');
       const client = getTursoClient(url, token);
       await initTursoSchema(client);
       const noteCount = await syncNotesToTurso(client, notes, passphrase);
@@ -916,43 +1488,75 @@ export default function Home() {
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogs), passphrase);
       await syncWritingStateToTurso(client, { entries: writingEntries, profile: writingProfile }, passphrase);
 
+      // Detect which non-demo books still need encrypted binary chunks uploaded
+      const syncedIds = await getSyncedBookIdsFromTurso(client);
+      const booksNeedingBinarySync = books.filter(
+        b => !b.id.startsWith('demo-') && !syncedIds.has(b.id)
+      );
+
+      // Update local state for already-synced books
+      if (syncedIds.size > 0) {
+        const updatedBooks = books.map(b =>
+          syncedIds.has(b.id) ? { ...b, cloudSyncStatus: 'synced' as const, cloudSyncProgress: 100 } : b
+        );
+        setBooks(updatedBooks);
+        await saveBooksList(updatedBooks);
+      }
+
+      // Queue background AES-256-GCM chunked binary uploads (non-blocking, pausable & resumable)
+      if (booksNeedingBinarySync.length > 0) {
+        // Ensure settingsRef has the latest credentials before queueing
+        settingsRef.current = {
+          ...settingsRef.current,
+          tursoUrl: url,
+          tursoAuthToken: token,
+          encryptionPassphrase: passphrase
+        };
+        enqueueTursoEncryptedUpload(booksNeedingBinarySync);
+      }
+
       setIsTursoConnected(true);
       return {
         success: true,
-        message: `Successfully encrypted and pushed ${noteCount} notes, ${bookCount} books, ${habitCount} habit logs, and ${writingEntries.length} Atelier writing drafts to Turso!`
+        message:
+          booksNeedingBinarySync.length > 0
+            ? `Pushed ${noteCount} notes, ${bookCount} book records, ${habitCount} habit logs, and ${writingEntries.length} Atelier drafts. Encrypting & uploading ${booksNeedingBinarySync.length} book files in background chunks!`
+            : `All ${noteCount} notes, ${bookCount} encrypted books, ${habitCount} habit logs, and ${writingEntries.length} Atelier drafts are fully synced to Turso!`
       };
     } catch (err: any) {
       console.error('Turso sync error:', err);
       return { success: false, message: `Turso sync error: ${err.message || 'Check database URL and token'}` };
     }
-  }, [notes, books, habitLogs, writingEntries, writingProfile]);
+  }, [notes, books, habitLogs, writingEntries, writingProfile, enqueueTursoEncryptedUpload]);
 
-  // Turso Encrypted Pull Sync (lazy-loads @libsql/client/web on demand)
+  // Turso Encrypted Pull Sync (Re-links connected series & marks cloud-backed books for on-demand decryption)
   const handlePullTurso = useCallback(async (url: string, token: string, passphrase: string) => {
     try {
-      const {
-        getTursoClient,
-        initTursoSchema,
-        fetchNotesFromTurso,
-        fetchBooksFromTurso,
-        fetchHabitsFromTurso,
-        fetchWritingStateFromTurso
-      } = await import('@/lib/turso/tursoClient');
       const client = getTursoClient(url, token);
       await initTursoSchema(client);
       const pulledNotes = await fetchNotesFromTurso(client, passphrase);
       const pulledBooks = await fetchBooksFromTurso(client, passphrase);
       const pulledHabits = await fetchHabitsFromTurso(client, passphrase);
+      const syncedBookIds = await getSyncedBookIdsFromTurso(client);
       const pulledWriting = await fetchWritingStateFromTurso(client, passphrase);
 
+      const flaggedBooks = connectSeriesEpisodes(
+        pulledBooks.map(b => ({
+          ...b,
+          cloudSyncStatus: syncedBookIds.has(b.id) ? ('synced' as const) : b.cloudSyncStatus || 'local',
+          cloudSyncProgress: syncedBookIds.has(b.id) ? 100 : b.cloudSyncProgress
+        }))
+      );
+
       for (const n of pulledNotes) await dbSaveNote(n);
-      for (const b of pulledBooks) await saveBook(b);
+      await saveBooksList(flaggedBooks);
 
       setNotes(pulledNotes);
-      setBooks(pulledBooks);
+      setBooks(flaggedBooks);
 
       const habitMap: Record<string, HabitDayLog> = {};
       for (const h of pulledHabits) habitMap[h.date] = h;
+      await saveHabitLogs(habitMap);
       setHabitLogs(habitMap);
 
       if (pulledWriting) {
@@ -965,13 +1569,131 @@ export default function Home() {
       setIsTursoConnected(true);
       return {
         success: true,
-        message: `Decrypted ${pulledNotes.length} notes, ${pulledBooks.length} books, ${pulledHabits.length} habit logs, and ${pulledWriting?.entries.length || 0} Atelier drafts from Turso.`
+        message: `Decrypted ${pulledNotes.length} notes, ${flaggedBooks.length} books (${syncedBookIds.size} encrypted in cloud), ${pulledHabits.length} habit logs, and ${pulledWriting?.entries.length || 0} Atelier drafts from Turso.`
       };
     } catch (err: any) {
       console.error('Turso pull error:', err);
       return { success: false, message: `Turso pull error: ${err.message || 'Incorrect passphrase or database credentials'}` };
     }
   }, []);
+
+  // Offline Zero-Server Encrypted .vaultsync File Export (AirDrop / Email / Files transfer)
+  const handleExportVaultSyncFile = useCallback(async (passphrase: string) => {
+    const bundle = {
+      version: 1,
+      exportedAt: Date.now(),
+      notes,
+      books,
+      habitLogs,
+      cards,
+      writingEntries,
+      writingProfile
+    };
+    const encrypted = await workerEncryptData(bundle, passphrase);
+    const envelope = {
+      format: 'obsidian-vaultsync',
+      version: 1,
+      exportedAt: bundle.exportedAt,
+      payload: encrypted
+    };
+    const blob = new Blob([JSON.stringify(envelope)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `obsidian-vault-${getLocalTodayIso()}.vaultsync`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, [notes, books, habitLogs, cards, writingEntries, writingProfile]);
+
+  // Offline Zero-Server Encrypted .vaultsync File Import
+  const handleImportVaultSyncFile = useCallback(
+    async (file: File, passphrase: string): Promise<{ success: boolean; message: string }> => {
+      try {
+        const rawText = await file.text();
+        const parsed = JSON.parse(rawText);
+        const encryptedPayload = parsed?.payload ?? parsed;
+        if (!encryptedPayload?.ciphertext || !encryptedPayload?.iv || !encryptedPayload?.salt) {
+          return { success: false, message: 'Invalid .vaultsync file format.' };
+        }
+
+        const decrypted = await workerDecryptData<{
+          notes?: VaultNote[];
+          books?: Book[];
+          habitLogs?: Record<string, HabitDayLog>;
+          cards?: Flashcard[];
+          writingEntries?: WritingEntry[];
+          writingProfile?: WritingProfile;
+        }>(encryptedPayload, passphrase);
+
+        // 1. Merge Notes
+        const mergedNotesMap = new Map<string, VaultNote>(notes.map(n => [n.id, n]));
+        for (const n of decrypted.notes || []) {
+          mergedNotesMap.set(n.id, n);
+          await dbSaveNote(n);
+        }
+        const mergedNotes = Array.from(mergedNotesMap.values());
+        setNotes(mergedNotes);
+
+        // 2. Merge Books & reconnect series episodes
+        const mergedBooksMap = new Map<string, Book>(booksRef.current.map(b => [b.id, b]));
+        for (const b of decrypted.books || []) {
+          mergedBooksMap.set(b.id, b);
+        }
+        const linkedBooks = connectSeriesEpisodes(Array.from(mergedBooksMap.values()));
+        await saveBooksList(linkedBooks);
+        setBooks(linkedBooks);
+
+        // 3. Merge Habit Logs
+        const mergedHabits: Record<string, HabitDayLog> = {
+          ...habitLogs,
+          ...(decrypted.habitLogs || {})
+        };
+        await saveHabitLogs(mergedHabits);
+        setHabitLogs(mergedHabits);
+
+        // 4. Merge Flashcards
+        const mergedCardsMap = new Map<string, Flashcard>(cards.map(c => [c.id, c]));
+        for (const c of decrypted.cards || []) {
+          mergedCardsMap.set(c.id, c);
+        }
+        const mergedCards = Array.from(mergedCardsMap.values());
+        await dbSaveFlashcards(mergedCards);
+        setCards(mergedCards);
+
+        // 5. Merge Atelier Writing Studio entries & profile
+        const mergedWritingMap = new Map<string, WritingEntry>(writingEntries.map(e => [e.id, e]));
+        for (const e of decrypted.writingEntries || []) {
+          mergedWritingMap.set(e.id, e);
+        }
+        const mergedWriting = Array.from(mergedWritingMap.values());
+        await dbSaveWritingEntries(mergedWriting);
+        setWritingEntries(mergedWriting);
+
+        if (decrypted.writingProfile && decrypted.writingProfile.totalXp >= writingProfile.totalXp) {
+          await dbSaveWritingProfile(decrypted.writingProfile);
+          setWritingProfile(decrypted.writingProfile);
+        }
+
+        if (linkedBooks.length > 0 && !selectedBookRef.current) {
+          setSelectedBook(linkedBooks[0]);
+        }
+
+        return {
+          success: true,
+          message: `Imported ${decrypted.notes?.length || 0} notes, ${decrypted.books?.length || 0} books, ${Object.keys(decrypted.habitLogs || {}).length} habit days, ${decrypted.cards?.length || 0} flashcards, and ${decrypted.writingEntries?.length || 0} Atelier drafts.`
+        };
+      } catch (err: any) {
+        console.error('VaultSync import error:', err);
+        return {
+          success: false,
+          message: 'Could not decrypt .vaultsync file. Check your passphrase and try again.'
+        };
+      }
+    },
+    [notes, habitLogs, cards, writingEntries, writingProfile]
+  );
 
   // Spaced Repetition (SM-2) Handlers
   const handleReviewCard = useCallback(async (cardId: string, grade: FlashcardGrade) => {
@@ -1105,7 +1827,7 @@ export default function Home() {
 
   if (!isLoaded) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#16161a] text-purple-400 font-mono text-sm">
+      <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#16161a] text-purple-400 font-mono text-sm">
         <div className="flex flex-col items-center gap-3">
           <div className="w-8 h-8 rounded-full border-2 border-purple-500 border-t-transparent animate-spin" />
           <span>Loading Obsidian Vault...</span>
@@ -1115,10 +1837,10 @@ export default function Home() {
   }
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[var(--bg-primary)] overflow-hidden">
+    <div className="h-[100dvh] w-[100dvw] flex flex-col bg-[var(--bg-primary)] overflow-hidden">
       {/* Primary Workspace Row */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Obsidian Left Ribbon Bar */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Obsidian Left Ribbon Bar (desktop only; replaced by MobileBottomNav on phones) */}
         {!isImmersiveReading && (
           <RibbonBar
             primaryHub={primaryHub}
@@ -1144,60 +1866,77 @@ export default function Home() {
           />
         )}
 
-        {/* Left Collapsible Sidebar */}
+        {/* Left Collapsible Sidebar (Slide-over drawer on mobile, static rail on md+) */}
         {!isImmersiveReading && isLeftSidebarOpen && (
-          <LeftSidebar
-            books={books}
-            notes={notes}
-            selectedBookId={selectedBook?.id || null}
-            selectedNoteId={selectedNote?.id || null}
-            onSelectBook={handleSelectBook}
-            onSelectNote={handleSelectNote}
-            onCreateNote={handleCreateNote}
-            onDeleteNote={handleDeleteNote}
-            onDeleteBook={handleDeleteBook}
-            onConnectLocalFolder={handleConnectLocalFolder}
-            hasFsaConnected={!!dirHandle}
-            activeTab={sidebarTab}
-            setActiveTab={setSidebarTab}
-            onOpenImportModal={() => setIsImportModalOpen(true)}
-          />
+          <div
+            className="fixed inset-0 z-40 flex bg-black/60 backdrop-blur-xs md:static md:inset-auto md:z-auto md:bg-transparent md:backdrop-blur-none"
+            onClick={() => setIsLeftSidebarOpen(false)}
+          >
+            <div className="h-full flex" onClick={(e) => e.stopPropagation()}>
+              <LeftSidebar
+                books={books}
+                notes={notes}
+                selectedBookId={selectedBook?.id || null}
+                selectedNoteId={selectedNote?.id || null}
+                onSelectBook={handleSelectBook}
+                onSelectNote={handleSelectNote}
+                onCreateNote={handleCreateNote}
+                onDeleteNote={handleDeleteNote}
+                onDeleteBook={handleDeleteBook}
+                onConnectLocalFolder={handleConnectLocalFolder}
+                hasFsaConnected={!!dirHandle}
+                activeTab={sidebarTab}
+                setActiveTab={setSidebarTab}
+                onOpenImportModal={() => {
+                  if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+                    setIsLeftSidebarOpen(false);
+                  }
+                  setIsImportModalOpen(true);
+                }}
+                onCloseMobile={() => setIsLeftSidebarOpen(false)}
+              />
+            </div>
+          </div>
         )}
 
         {/* Central Panes */}
-        <main className="flex-1 flex flex-col h-full bg-[var(--surface-pane)] overflow-hidden relative">
+        <main className="flex-1 min-w-0 flex flex-col h-full bg-[var(--surface-pane)] overflow-hidden relative">
           {/* Top Bar for Hub Sub-Views & Sidebar Toggles */}
           {!isImmersiveReading && (
-            <div className="h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] flex items-center justify-between px-3 text-xs select-none z-10 shrink-0">
-            <div className="flex items-center gap-2">
+            <div className="min-h-11 md:min-h-9 py-1 safe-top bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-1.5 px-2 sm:px-3 text-xs select-none z-10 shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <button
+                type="button"
                 onClick={() => setIsLeftSidebarOpen(!isLeftSidebarOpen)}
-                className="p-1 rounded text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]"
+                className="touch-target md:min-w-0 md:min-h-0 p-1.5 md:p-1 rounded text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] shrink-0 flex items-center justify-center"
                 title={isLeftSidebarOpen ? "Collapse Left Sidebar" : "Expand Left Sidebar"}
+                aria-label={isLeftSidebarOpen ? "Collapse Left Sidebar" : "Expand Left Sidebar"}
               >
-                {isLeftSidebarOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
+                {isLeftSidebarOpen ? <PanelLeftClose className="w-4 h-4 md:w-3.5 md:h-3.5" /> : <PanelLeftOpen className="w-4 h-4 md:w-3.5 md:h-3.5" />}
               </button>
 
-              <div className="w-px h-3.5 bg-[var(--border-subtle)]" />
+              <div className="w-px h-3.5 bg-[var(--border-subtle)] shrink-0" />
 
-              {/* Segmented Pill Switcher for Active Hub */}
-              <div className="flex items-center bg-[var(--bg-primary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
+              {/* Segmented Pill Switcher for Active Hub (horizontally scrollable on small phones) */}
+              <div className="flex items-center bg-[var(--bg-primary)] p-0.5 rounded-lg border border-[var(--border-subtle)] overflow-x-auto no-scrollbar max-w-full min-w-0">
                 {/* 1. READER HUB SUB-VIEWS */}
                 {primaryHub === 'reader' && (
                   <>
                     <button
+                      type="button"
                       onClick={() => setActiveView('library')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'library'
                           ? 'bg-[var(--accent)] text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-white'
                       }`}
                     >
-                      <BookOpen className="w-3 h-3" />
+                      <BookOpen className="w-3 h-3 shrink-0" />
                       <span>Library</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => {
                         if (selectedBook) {
                           if (selectedBook.format === 'audio') setActiveView('audio-transcripts');
@@ -1206,51 +1945,57 @@ export default function Home() {
                           setActiveView('library');
                         }
                       }}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'reader'
                           ? 'bg-[var(--accent)] text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-white'
                       }`}
                     >
-                      <span>{selectedBook ? selectedBook.title : 'Reader'}</span>
+                      <span className="max-w-[96px] sm:max-w-[160px] truncate">{selectedBook ? selectedBook.title : 'Reader'}</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => setActiveView('split-reader-note')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'split-reader-note'
                           ? 'bg-[var(--accent)] text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-white'
                       }`}
                     >
-                      <Columns className="w-3 h-3" />
-                      <span>Split View</span>
+                      <Columns className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Split</span>
+                      <span className="hidden sm:inline">Split View</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => setActiveView('audio-transcripts')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'audio-transcripts'
                           ? 'bg-amber-600 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-amber-400'
                       }`}
                     >
-                      <Headphones className="w-3 h-3" />
-                      <span>Audiobook & Transcripts</span>
+                      <Headphones className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Audio</span>
+                      <span className="hidden sm:inline">Audiobook &amp; Transcripts</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => {
                         if (selectedBook) {
                           setDrawerBook(selectedBook);
                           setIsDetailsDrawerOpen(true);
                         }
                       }}
-                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 text-amber-300 hover:text-amber-200 bg-amber-950/40 hover:bg-amber-900/40 border border-amber-800/40 shadow-sm"
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 text-amber-300 hover:text-amber-200 bg-amber-950/40 hover:bg-amber-900/40 border border-amber-800/40 shadow-sm"
                       title="View Synopsis, Executive Takeaways & Flashcards"
                     >
-                      <Sparkles className="w-3 h-3 text-amber-400" />
-                      <span>Takeaways & Details</span>
+                      <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
+                      <span className="sm:hidden">Details</span>
+                      <span className="hidden sm:inline">Takeaways &amp; Details</span>
                     </button>
                   </>
                 )}
@@ -1259,27 +2004,29 @@ export default function Home() {
                 {primaryHub === 'vault' && (
                   <>
                     <button
+                      type="button"
                       onClick={() => setActiveView('note-editor')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'note-editor'
                           ? 'bg-purple-600 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-white'
                       }`}
                     >
-                      <FileText className="w-3 h-3" />
-                      <span>{selectedNote ? selectedNote.title : 'Markdown Notes'}</span>
+                      <FileText className="w-3 h-3 shrink-0" />
+                      <span className="max-w-[110px] sm:max-w-[180px] truncate">{selectedNote ? selectedNote.title : 'Markdown Notes'}</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => setActiveView('graph')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'graph'
                           ? 'bg-purple-600 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-white'
                       }`}
                     >
-                      <Share2 className="w-3 h-3" />
-                      <span>Knowledge Graph</span>
+                      <Share2 className="w-3 h-3 shrink-0" />
+                      <span>Graph</span>
                     </button>
                   </>
                 )}
@@ -1290,28 +2037,41 @@ export default function Home() {
                     <button
                       type="button"
                       onClick={() => setActiveView('writing-studio')}
-                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 bg-gradient-to-r from-amber-600 to-rose-600 text-white shadow-sm"
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-gradient-to-r from-amber-600 to-rose-600 text-white shadow-sm"
                     >
-                      <Feather className="w-3 h-3" />
-                      <span>Atelier Studio • Lv.{writingProfile.level} {writingProfile.rankTitle}</span>
+                      <Feather className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Atelier • Lv.{writingProfile.level}</span>
+                      <span className="hidden sm:inline">Atelier Studio • Lv.{writingProfile.level} {writingProfile.rankTitle}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setActiveView('graph')}
-                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 text-[var(--text-muted)] hover:text-purple-300"
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 text-[var(--text-muted)] hover:text-purple-300"
                     >
-                      <Share2 className="w-3 h-3" />
-                      <span>Knowledge Graph</span>
+                      <Share2 className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Graph</span>
+                      <span className="hidden sm:inline">Knowledge Graph</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => setActiveView('habits')}
-                      className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 text-[var(--text-muted)] hover:text-amber-300"
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 text-[var(--text-muted)] hover:text-amber-300"
                     >
-                      <Flame className="w-3 h-3" />
-                      <span>Unified Heatmap</span>
+                      <Flame className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Heatmap</span>
+                      <span className="hidden sm:inline">Unified Heatmap</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleOpenWriterApp}
+                      className="px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-700/50"
+                      title="Open dedicated Atelier Writer PWA on Vercel (auto-synced via shared Turso Cloud)"
+                    >
+                      <span>Writer App</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
                     </button>
                   </>
                 )}
@@ -1320,103 +2080,119 @@ export default function Home() {
                 {primaryHub === 'growth' && (
                   <>
                     <button
+                      type="button"
                       onClick={() => setActiveView('habits')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'habits'
                           ? 'bg-amber-600 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-amber-400'
                       }`}
                     >
-                      <Flame className="w-3 h-3" />
-                      <span>Habit Meter & Streaks</span>
+                      <Flame className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Habits</span>
+                      <span className="hidden sm:inline">Habit Meter &amp; Streaks</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => setActiveView('flashcards')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'flashcards'
                           ? 'bg-indigo-600 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-indigo-400'
                       }`}
                     >
-                      <Brain className="w-3 h-3" />
-                      <span>SM-2 Flashcards</span>
+                      <Brain className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Cards</span>
+                      <span className="hidden sm:inline">SM-2 Flashcards</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => setActiveView('inspirations')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                      className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                         activeView === 'inspirations'
                           ? 'bg-amber-500 text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-amber-300'
                       }`}
                     >
-                      <Lightbulb className="w-3 h-3" />
-                      <span>Headway Wisdom</span>
+                      <Lightbulb className="w-3 h-3 shrink-0" />
+                      <span className="sm:hidden">Wisdom</span>
+                      <span className="hidden sm:inline">Headway Wisdom</span>
                     </button>
                   </>
                 )}
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <button
+                type="button"
                 onClick={() => setIsImportModalOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[var(--accent)] hover:opacity-90 text-white shadow-sm transition-all"
+                className="flex items-center justify-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1 rounded-md text-[11px] font-semibold bg-[var(--accent)] hover:opacity-90 text-white shadow-sm transition-all"
                 title="Upload Content: EPUB, PDF, Audiobook, Comics, or Markdown notes"
+                aria-label="Upload Content"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Upload Content</span>
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline lg:hidden">Upload</span>
+                <span className="hidden lg:inline">Upload Content</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setIsDeviceSyncModalOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-cyan-950/40 hover:bg-cyan-900/50 border border-cyan-800/40 text-cyan-300 transition-all shadow-sm"
-                title="Cross-Device Vault Sync: Pair with Code & Access Books on Other Devices"
+                className="flex items-center justify-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1 rounded-md text-[11px] font-medium bg-cyan-950/40 hover:bg-cyan-900/50 border border-cyan-800/40 text-cyan-300 transition-all shadow-sm"
+                title="Cross-Device Vault Sync: Pair with QR, Magic Link, or Code"
+                aria-label="Device Sync"
               >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Device Sync</span>
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden lg:inline">Device Sync</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => toggleImmersiveReading(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/40 border border-emerald-800/40 transition-all shadow-sm"
+                className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/40 border border-emerald-800/40 transition-all shadow-sm"
                 title="Enter Read-Only Zen Mode (Distraction-Free, No Split Screen)"
               >
-                <Maximize2 className="w-3 h-3" />
-                <span className="hidden md:inline font-sans">Zen Read-Only</span>
+                <Maximize2 className="w-3 h-3 shrink-0" />
+                <span className="hidden lg:inline font-sans">Zen Read-Only</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setIsSpotlightOpen(true)}
-                className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] text-[var(--text-muted)] hover:text-purple-300 hover:bg-[var(--bg-tertiary)] border border-transparent hover:border-[var(--border-subtle)] transition-all"
+                className="hidden md:flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] text-[var(--text-muted)] hover:text-purple-300 hover:bg-[var(--bg-tertiary)] border border-transparent hover:border-[var(--border-subtle)] transition-all"
                 title="Global Spotlight Search (Ctrl+Shift+F)"
               >
-                <Search className="w-3 h-3" />
-                <span className="hidden sm:inline font-mono text-[10px]">Spotlight</span>
+                <Search className="w-3 h-3 shrink-0" />
+                <span className="hidden xl:inline font-mono text-[10px]">Spotlight</span>
               </button>
 
               {(books.length > 0 || notes.length > 0) && (
                 <button
+                  type="button"
                   onClick={() => setIsClearSlateModalOpen(true)}
-                  className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--text-faint)] hover:text-rose-400 hover:bg-rose-950/30 transition-all"
+                  className="hidden md:flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[var(--text-faint)] hover:text-rose-400 hover:bg-rose-950/30 transition-all"
                   title="Clear Slate: Reset to empty vault so you can add your content"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span className="hidden lg:inline">Clear Slate</span>
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden xl:inline">Clear Slate</span>
                 </button>
               )}
 
               <button
+                type="button"
                 onClick={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
-                className={`p-1 rounded transition-colors ${
+                className={`touch-target md:min-w-0 md:min-h-0 p-1.5 md:p-1 rounded transition-colors shrink-0 flex items-center justify-center ${
                   isRightSidebarOpen 
                     ? 'text-purple-400 bg-purple-950/30' 
                     : 'text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
                 }`}
                 title={isRightSidebarOpen ? "Collapse Context Sidebar" : "Expand Backlinks & Highlights"}
+                aria-label={isRightSidebarOpen ? "Collapse Context Sidebar" : "Expand Backlinks & Highlights"}
               >
-                {isRightSidebarOpen ? <PanelRightClose className="w-3.5 h-3.5" /> : <PanelRightOpen className="w-3.5 h-3.5" />}
+                {isRightSidebarOpen ? <PanelRightClose className="w-4 h-4 md:w-3.5 md:h-3.5" /> : <PanelRightOpen className="w-4 h-4 md:w-3.5 md:h-3.5" />}
               </button>
             </div>
           </div>
@@ -1424,10 +2200,10 @@ export default function Home() {
 
           {/* Floating Zen Read-Only Controls (Active during immersive reading) */}
           {isImmersiveReading && (
-            <div className="fixed top-4 right-6 z-50 flex items-center gap-2 bg-[var(--bg-secondary)]/90 backdrop-blur-md border border-[var(--border-subtle)] px-3 py-1.5 rounded-full shadow-2xl opacity-40 hover:opacity-100 transition-all duration-300 group">
+            <div className="fixed top-4 right-4 sm:right-6 safe-top z-50 flex items-center gap-2 bg-[var(--bg-secondary)]/90 backdrop-blur-md border border-[var(--border-subtle)] px-3 py-1.5 rounded-full shadow-2xl opacity-75 hover:opacity-100 transition-all duration-300 group">
               <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] group-hover:text-[var(--text-normal)]">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="font-semibold text-[11px] uppercase tracking-wider text-emerald-400">Zen Read-Only</span>
+                <span className="font-semibold text-[11px] uppercase tracking-wider text-emerald-400">Zen</span>
                 {selectedBook && (
                   <span className="hidden sm:inline text-xs text-[var(--text-faint)] border-l border-[var(--border-subtle)] pl-2 max-w-[200px] truncate">
                     {selectedBook.title}
@@ -1436,6 +2212,7 @@ export default function Home() {
               </div>
               <div className="w-px h-3.5 bg-[var(--border-subtle)] mx-0.5" />
               <button
+                type="button"
                 onClick={() => toggleImmersiveReading(false)}
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors shadow-sm"
                 title="Exit Read-Only Mode (Esc)"
@@ -1447,10 +2224,10 @@ export default function Home() {
           )}
 
           {/* VIEW RENDERER */}
-          <div className="flex-1 overflow-hidden relative">
+          <div className="flex-1 min-h-0 overflow-hidden relative">
             {/* 1. LIBRARY VIEW */}
             {activeView === 'library' && (
-              <div className="h-full overflow-y-auto p-8">
+              <div className="h-full overflow-y-auto p-4 sm:p-6 md:p-8">
                 {books.length === 0 && notes.length === 0 ? (
                   <div className="max-w-2xl mx-auto py-12 text-center space-y-6">
                     <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-900 mx-auto flex items-center justify-center shadow-xl shadow-purple-950/50">
@@ -1507,7 +2284,7 @@ export default function Home() {
                       </button>
                     </div>
 
-                    <div className="pt-2 flex flex-wrap items-center justify-center gap-4">
+                    <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
                       <button
                         type="button"
                         onClick={() => {
@@ -1522,6 +2299,16 @@ export default function Home() {
 
                       <button
                         type="button"
+                        onClick={handleOpenWriterApp}
+                        className="px-3.5 py-2 rounded-xl bg-amber-950/50 hover:bg-amber-900/50 border border-amber-700/50 text-amber-300 text-xs font-semibold flex items-center gap-1.5 transition-all"
+                        title="Open standalone Atelier Writer PWA on Vercel (synced via shared Turso Cloud)"
+                      >
+                        <span>Writer App</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={handleLoadDemoData}
                         className="text-xs text-[var(--text-faint)] hover:text-purple-300 underline transition-colors"
                       >
@@ -1530,17 +2317,18 @@ export default function Home() {
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-6 max-w-6xl mx-auto">
-                    <div className="flex items-center justify-between pb-4 border-b border-[var(--border-subtle)]">
+                  <div className="space-y-5 sm:space-y-6 max-w-6xl mx-auto">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
                       <div>
-                        <h1 className="text-xl font-bold text-[var(--text-normal)]">Your Reading Vault</h1>
+                        <h1 className="text-lg sm:text-xl font-bold text-[var(--text-normal)]">Your Reading Vault</h1>
                         <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                          {books.length} Books & Media • {notes.length} Obsidian Notes • 🔥 {habitStats.currentStreak} Day Streak
+                          {books.length} Books &amp; Media • {notes.length} Obsidian Notes • 🔥 {habitStats.currentStreak} Day Streak
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <button
+                          type="button"
                           onClick={() => setIsImportModalOpen(true)}
                           className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all"
                         >
@@ -1549,6 +2337,7 @@ export default function Home() {
                         </button>
 
                         <button
+                          type="button"
                           onClick={() => setIsClearSlateModalOpen(true)}
                           className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-faint)] hover:text-rose-400 hover:border-rose-800/40 text-xs font-medium flex items-center gap-1.5 transition-all"
                           title="Clear slate so you can start completely fresh"
@@ -1570,6 +2359,17 @@ export default function Home() {
                         </button>
 
                         <button
+                          type="button"
+                          onClick={handleOpenWriterApp}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-950/50 border border-amber-700/50 text-amber-300 hover:bg-amber-900/50 text-xs font-semibold flex items-center gap-1 transition-all"
+                          title="Launch dedicated Atelier Writer PWA on Vercel (auto-synced)"
+                        >
+                          <span>Writer App</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => setActiveView('habits')}
                           className="px-3 py-1.5 rounded-lg bg-amber-950/40 border border-amber-800/40 text-amber-300 text-xs font-medium flex items-center gap-1.5 hover:bg-amber-900/40"
                         >
@@ -1579,140 +2379,296 @@ export default function Home() {
                       </div>
                     </div>
 
-                    {/* Format & Series Filter Bar */}
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-                      {[
-                        { id: 'all', label: 'All Items', count: books.length },
-                        { id: 'series', label: '⚡ Series & Episodes', count: books.filter(b => !!b.seriesTitle).length },
-                        { id: 'epub', label: 'EPUB', count: books.filter(b => b.format === 'epub').length },
-                        { id: 'pdf', label: 'PDF', count: books.filter(b => b.format === 'pdf').length },
-                        { id: 'audio', label: 'Audio', count: books.filter(b => b.format === 'audio').length },
-                        { id: 'cbz', label: 'Comics (CBZ)', count: books.filter(b => b.format === 'cbz').length }
-                      ].map(tab => (
-                        <button
-                          key={tab.id}
-                          onClick={() => setLibraryFilter(tab.id as any)}
-                          className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 ${
-                            libraryFilter === tab.id
-                              ? 'bg-[var(--accent)] text-white shadow-sm'
-                              : 'bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
-                          }`}
-                        >
-                          <span>{tab.label}</span>
-                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${libraryFilter === tab.id ? 'bg-white/20' : 'bg-[var(--bg-tertiary)]'}`}>
-                            {tab.count}
-                          </span>
-                        </button>
-                      ))}
+                    {/* Format & Series Filter Bar + Series Grouping Toggle */}
+                    <div className="flex items-center justify-between gap-2 flex-wrap pb-1 text-xs">
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
+                        {[
+                          { id: 'all', label: 'All Items', count: books.length },
+                          { id: 'series', label: '⚡ Series & Parts', count: books.filter(b => !!b.seriesTitle).length },
+                          { id: 'epub', label: 'EPUB', count: books.filter(b => b.format === 'epub').length },
+                          { id: 'pdf', label: 'PDF', count: books.filter(b => b.format === 'pdf').length },
+                          { id: 'audio', label: 'Audio', count: books.filter(b => b.format === 'audio').length },
+                          { id: 'cbz', label: 'Comics (CBZ)', count: books.filter(b => b.format === 'cbz').length }
+                        ].map(tab => (
+                          <button
+                            key={tab.id}
+                            onClick={() => setLibraryFilter(tab.id as any)}
+                            className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 ${
+                              libraryFilter === tab.id
+                                ? 'bg-[var(--accent)] text-white shadow-sm'
+                                : 'bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
+                            }`}
+                          >
+                            <span>{tab.label}</span>
+                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${libraryFilter === tab.id ? 'bg-white/20' : 'bg-[var(--bg-tertiary)]'}`}>
+                              {tab.count}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setGroupSeriesInLibrary(prev => !prev)}
+                        className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 border ${
+                          groupSeriesInLibrary
+                            ? 'bg-amber-950/50 border-amber-700/50 text-amber-300'
+                            : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
+                        }`}
+                        title="Toggle collapsing multi-part audiobooks & series into a single card"
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>{groupSeriesInLibrary ? 'Grouped Series' : 'Show All Parts'}</span>
+                      </button>
                     </div>
 
-                    {/* Book Grid */}
+                    {/* Book Grid (Supports Grouped Multi-Part Cards + Individual Parts Toggle) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-                      {books
-                        .filter(book => {
+                      {(() => {
+                        const filtered = books.filter(book => {
                           if (libraryFilter === 'all') return true;
                           if (libraryFilter === 'series') return !!book.seriesTitle;
                           return book.format === libraryFilter;
-                        })
-                        .map((book, index) => (
-                          <div
-                            key={book.id}
-                            onClick={() => !book.isProcessing && handleSelectBook(book)}
-                            className={`p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] transition-all flex flex-col justify-between group relative ${
-                              index >= 8 ? 'mwg-deferred-book-card' : ''
-                            } ${
-                              book.isProcessing 
-                                ? 'cursor-not-allowed opacity-80 border-purple-500/50' 
-                                : 'hover:border-[var(--accent)] hover:shadow-xl cursor-pointer'
-                            }`}
-                          >
-                            {book.isProcessing && (
-                              <div className="absolute inset-0 bg-black/80 backdrop-blur-[2px] rounded-xl flex flex-col items-center justify-center p-4 z-20 text-center animate-in fade-in">
-                                <div className="w-8 h-8 rounded-full border-2 border-purple-500 border-t-transparent animate-spin mb-2" />
-                                <span className="font-semibold text-xs text-white">Uploading & Processing</span>
-                                <span className="font-mono text-sm text-purple-300 font-bold mt-0.5">{book.uploadProgress || 0}%</span>
-                                <div className="w-full max-w-[130px] mt-2">
-                                  <progress
-                                    value={book.uploadProgress || 0}
-                                    max={100}
-                                    className="w-full h-1.5 rounded-full overflow-hidden bg-zinc-800 text-purple-500 accent-purple-500"
-                                  />
-                                </div>
-                                <span className="text-[10px] text-amber-300 mt-1 font-mono">Locked until 100%</span>
-                              </div>
-                            )}
-                            <div>
-                              <div className="flex items-center justify-between mb-2.5">
-                                <div className="flex items-center gap-1.5">
-                                  <BookFormatBadge format={book.format} />
-                                  {book.publishYear && (
-                                    <span className="text-[10px] font-mono text-[var(--text-faint)]">
-                                      {book.publishYear}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1">
-                                  <span className="text-[11px] font-mono text-[var(--accent)]">
-                                    {Math.round((book.progress || 0) * 100)}%
-                                  </span>
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setDrawerBook(book);
-                                      setIsDetailsDrawerOpen(true);
-                                    }}
-                                    className="p-1 rounded text-amber-400/90 hover:text-amber-300 hover:bg-amber-950/40 transition-colors ml-1"
-                                    title="View Synopsis & Executive Takeaways"
-                                  >
-                                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                                  </button>
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setMetadataTargetBook(book);
-                                      setIsMetadataModalOpen(true);
-                                    }}
-                                    className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 transition-colors"
-                                    title="Edit Metadata & Cover Artwork"
-                                  >
-                                    <Palette className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
+                        });
 
-                              {/* Cover Artwork (Modern Web Guidance: lazy loading + fetchpriority + fallback) */}
-                              <BookCoverImage book={book} index={index} />
+                        interface DisplayEntry {
+                          key: string;
+                          primaryBook: Book;
+                          parts: Book[];
+                          isGrouped: boolean;
+                          displayTitle: string;
+                          unifiedProgress: number;
+                          totalDurationSec: number;
+                          isProcessingAny: boolean;
+                          minUploadProgress: number;
+                          cloudState: 'synced' | 'syncing' | 'local';
+                        }
 
-                              {/* Multi-Episode / Series Badge */}
-                              {book.seriesTitle && (
-                                <div className="mb-1.5 flex items-center justify-between">
-                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/70 text-amber-300 border border-amber-800/50 truncate max-w-[85%]">
-                                    ⚡ {book.seriesTitle} {book.episodeNumber ? `• Ep ${book.episodeNumber}${book.totalEpisodes ? `/${book.totalEpisodes}` : ''}` : ''}
-                                  </span>
-                                  {book.nextEpisodeId && (
-                                    <span className="text-[11px] text-amber-400 font-mono font-bold" title="Has next episode">→</span>
-                                  )}
+                        const entries: DisplayEntry[] = [];
+
+                        if (!groupSeriesInLibrary) {
+                          for (const b of filtered) {
+                            entries.push({
+                              key: b.id,
+                              primaryBook: b,
+                              parts: [b],
+                              isGrouped: false,
+                              displayTitle: b.title,
+                              unifiedProgress: b.progress || 0,
+                              totalDurationSec: b.totalAudioDuration || 0,
+                              isProcessingAny: Boolean(b.isProcessing),
+                              minUploadProgress: b.uploadProgress || 0,
+                              cloudState:
+                                b.cloudSyncStatus === 'synced'
+                                  ? 'synced'
+                                  : b.cloudSyncStatus === 'syncing'
+                                  ? 'syncing'
+                                  : 'local'
+                            });
+                          }
+                        } else {
+                          const groupMap = new Map<string, Book[]>();
+                          const seenKeys = new Set<string>();
+
+                          for (const b of filtered) {
+                            const gKey = b.seriesTitle
+                              ? `${b.format}:${normalizeSeriesKey(b.seriesTitle)}`
+                              : `single:${b.id}`;
+                            const arr = groupMap.get(gKey) || [];
+                            arr.push(b);
+                            groupMap.set(gKey, arr);
+                          }
+
+                          for (const b of filtered) {
+                            const gKey = b.seriesTitle
+                              ? `${b.format}:${normalizeSeriesKey(b.seriesTitle)}`
+                              : `single:${b.id}`;
+                            if (seenKeys.has(gKey)) continue;
+                            seenKeys.add(gKey);
+
+                            const parts = (groupMap.get(gKey) || [b]).toSorted((a, c) => {
+                              const sA = a.seasonNumber || 1;
+                              const sC = c.seasonNumber || 1;
+                              if (sA !== sC) return sA - sC;
+                              const eA = a.episodeNumber ?? Number.MAX_SAFE_INTEGER;
+                              const eC = c.episodeNumber ?? Number.MAX_SAFE_INTEGER;
+                              if (eA !== eC) return eA - eC;
+                              return compareNatural(a.originalFileName || a.title, c.originalFileName || c.title);
+                            });
+
+                            const isGrouped = parts.length > 1;
+                            // Pick the most recently active unfinished part, or part #1
+                            const activePart =
+                              parts.find(p => (p.progress || 0) > 0.01 && (p.progress || 0) < 0.97) ||
+                              parts.find(p => (p.progress || 0) < 0.97) ||
+                              parts[0];
+
+                            let totalDur = 0;
+                            let elapsedDur = 0;
+                            let avgProg = 0;
+                            if (activePart.format === 'audio') {
+                              for (const p of parts) {
+                                const d = p.totalAudioDuration || 300;
+                                totalDur += d;
+                                elapsedDur += Math.min(d, p.currentAudioTime || (p.progress || 0) * d);
+                              }
+                              avgProg = totalDur > 0 ? elapsedDur / totalDur : 0;
+                            } else {
+                              avgProg = parts.reduce((acc, p) => acc + (p.progress || 0), 0) / parts.length;
+                            }
+
+                            const isProcessingAny = parts.some(p => p.isProcessing);
+                            const minUploadProgress = isProcessingAny
+                              ? Math.round(parts.reduce((acc, p) => acc + (p.isProcessing ? (p.uploadProgress || 0) : 100), 0) / parts.length)
+                              : 100;
+
+                            const allSynced = parts.every(p => p.cloudSyncStatus === 'synced');
+                            const anySyncing = parts.some(p => p.cloudSyncStatus === 'syncing');
+
+                            entries.push({
+                              key: isGrouped ? `grp-${gKey}` : activePart.id,
+                              primaryBook: activePart,
+                              parts,
+                              isGrouped,
+                              displayTitle: isGrouped ? (activePart.seriesTitle || activePart.title) : activePart.title,
+                              unifiedProgress: avgProg,
+                              totalDurationSec: totalDur,
+                              isProcessingAny,
+                              minUploadProgress,
+                              cloudState: allSynced ? 'synced' : anySyncing ? 'syncing' : 'local'
+                            });
+                          }
+                        }
+
+                        return entries.map((entry, index) => {
+                          const book = entry.primaryBook;
+                          const pct = Math.round(entry.unifiedProgress * 100);
+                          return (
+                            <div
+                              key={entry.key}
+                              onClick={() => !entry.isProcessingAny && handleSelectBook(book)}
+                              className={`p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] transition-all flex flex-col justify-between group relative ${
+                                entry.isProcessingAny
+                                  ? 'cursor-not-allowed opacity-80 border-purple-500/50'
+                                  : 'hover:border-[var(--accent)] hover:shadow-xl cursor-pointer'
+                              }`}
+                            >
+                              {entry.isProcessingAny && (
+                                <div className="absolute inset-0 bg-black/80 backdrop-blur-[2px] rounded-xl flex flex-col items-center justify-center p-4 z-20 text-center animate-in fade-in">
+                                  <div className="w-8 h-8 rounded-full border-2 border-purple-500 border-t-transparent animate-spin mb-2" />
+                                  <span className="font-semibold text-xs text-white">Saving Locally</span>
+                                  <span className="font-mono text-sm text-purple-300 font-bold mt-0.5">{entry.minUploadProgress}%</span>
+                                  <div className="w-full max-w-[130px] mt-2">
+                                    <progress
+                                      value={entry.minUploadProgress}
+                                      max={100}
+                                      className="w-full h-1.5 rounded-full overflow-hidden bg-zinc-800 text-purple-500 accent-purple-500"
+                                    />
+                                  </div>
+                                  <span className="text-[10px] text-amber-300 mt-1 font-mono">Locked until 100%</span>
                                 </div>
                               )}
+                              <div>
+                                <div className="flex items-center justify-between mb-2.5 gap-1">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <BookFormatBadge format={book.format} />
+                                    {entry.cloudState === 'synced' && (
+                                      <span
+                                        className="text-emerald-400"
+                                        title="Encrypted (AES-256-GCM) & backed up in Turso Cloud"
+                                      >
+                                        <ShieldCheck className="w-3.5 h-3.5" />
+                                      </span>
+                                    )}
+                                    {entry.cloudState === 'syncing' && (
+                                      <span
+                                        className="text-cyan-400 animate-pulse"
+                                        title={`Encrypting to Turso (${book.cloudSyncProgress || 0}%)`}
+                                      >
+                                        <CloudUpload className="w-3.5 h-3.5" />
+                                      </span>
+                                    )}
+                                    {book.publishYear && (
+                                      <span className="text-[10px] font-mono text-[var(--text-faint)]">
+                                        {book.publishYear}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <span className="text-[11px] font-mono text-[var(--accent)]">
+                                      {pct}%
+                                    </span>
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setDrawerBook(book);
+                                        setIsDetailsDrawerOpen(true);
+                                      }}
+                                      className="p-1 rounded text-amber-400/90 hover:text-amber-300 hover:bg-amber-950/40 transition-colors ml-1"
+                                      title="View Synopsis & Executive Takeaways"
+                                    >
+                                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                                    </button>
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setMetadataTargetBook(book);
+                                        setIsMetadataModalOpen(true);
+                                      }}
+                                      className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 transition-colors"
+                                      title="Edit Metadata, Cover & Series Parts"
+                                    >
+                                      <Palette className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
 
-                              <h3 className="font-semibold text-sm text-[var(--text-normal)] line-clamp-1 group-hover:text-[var(--accent)] transition-colors">
-                                {book.title}
-                              </h3>
-                              <p className="text-xs text-[var(--text-faint)] mt-0.5 line-clamp-1">
-                                {book.author}
-                              </p>
-                            </div>
+                                {/* Cover Artwork */}
+                                <BookCoverImage book={book} index={index} />
 
-                            <div className="mt-4 pt-3 border-t border-[var(--border-subtle)]">
-                              <div className="w-full bg-[var(--bg-primary)] h-1 rounded-full overflow-hidden">
-                                <div 
-                                  className="bg-[var(--accent)] h-full"
-                                  style={{ width: `${Math.round((book.progress || 0) * 100)}%` }}
-                                />
+                                {/* Multi-Part Grouped Badge or Individual Series Badge */}
+                                {entry.isGrouped ? (
+                                  <div className="mb-1.5 flex items-center justify-between gap-1">
+                                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/80 text-amber-300 border border-amber-700/50 truncate">
+                                      🎧 {entry.parts.length} Connected Parts
+                                    </span>
+                                    {entry.totalDurationSec > 0 && (
+                                      <span className="text-[10px] font-mono text-[var(--text-faint)] shrink-0">
+                                        {formatTime(entry.totalDurationSec)}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : book.seriesTitle ? (
+                                  <div className="mb-1.5 flex items-center justify-between">
+                                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/70 text-amber-300 border border-amber-800/50 truncate max-w-[85%]">
+                                      ⚡ {book.seriesTitle} {book.episodeNumber ? `• Part ${book.episodeNumber}${book.totalEpisodes ? `/${book.totalEpisodes}` : ''}` : ''}
+                                    </span>
+                                    {book.nextEpisodeId && (
+                                      <span className="text-[11px] text-amber-400 font-mono font-bold" title="Has next part">→</span>
+                                    )}
+                                  </div>
+                                ) : null}
+
+                                <h3 className="font-semibold text-sm text-[var(--text-normal)] line-clamp-1 group-hover:text-[var(--accent)] transition-colors">
+                                  {entry.displayTitle}
+                                </h3>
+                                <p className="text-xs text-[var(--text-faint)] mt-0.5 line-clamp-1">
+                                  {book.author}
+                                </p>
+                              </div>
+
+                              <div className="mt-4 pt-3 border-t border-[var(--border-subtle)]">
+                                <div className="w-full bg-[var(--bg-primary)] h-1 rounded-full overflow-hidden">
+                                  <div
+                                    className="bg-[var(--accent)] h-full transition-all"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        });
+                      })()}
                     </div>
                   </div>
                 )}
@@ -1724,65 +2680,70 @@ export default function Home() {
               <div className="h-full flex flex-col overflow-hidden">
                 {/* Connected Series Episodes Bar if part of a multi-episode collection */}
                 {selectedBook.seriesTitle && (
-                  <div className="h-8 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-4 flex items-center justify-between text-xs select-none shrink-0 z-10">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/40 font-semibold shrink-0">
+                  <div className="min-h-9 py-1 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-2.5 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
+                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                      <span className="text-[10px] font-mono px-1.5 sm:px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/40 font-semibold shrink-0">
                         SERIES
                       </span>
                       <span className="font-semibold text-[var(--text-normal)] truncate">
                         {selectedBook.seriesTitle}
                       </span>
                       {selectedBook.episodeNumber && (
-                        <span className="text-[var(--text-faint)] shrink-0">
-                          • Episode {selectedBook.episodeNumber}{selectedBook.totalEpisodes ? ` of ${selectedBook.totalEpisodes}` : ''}
+                        <span className="text-[var(--text-faint)] shrink-0 text-[11px]">
+                          <span className="sm:hidden">• {selectedBook.episodeNumber}{selectedBook.totalEpisodes ? `/${selectedBook.totalEpisodes}` : ''}</span>
+                          <span className="hidden sm:inline">• Episode {selectedBook.episodeNumber}{selectedBook.totalEpisodes ? ` of ${selectedBook.totalEpisodes}` : ''}</span>
                         </span>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                       {selectedBook.prevEpisodeId && (
                         <button
+                          type="button"
                           onClick={() => {
                             const prevEp = books.find(b => b.id === selectedBook.prevEpisodeId);
                             if (prevEp) handleSelectBook(prevEp);
                           }}
-                          className="flex items-center gap-1 px-2.5 py-0.5 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--accent)] hover:text-white text-[var(--text-muted)] text-[11px] transition-colors"
+                          className="flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--accent)] hover:text-white text-[var(--text-muted)] text-[11px] transition-colors"
                           title="Switch to previous episode"
                         >
-                          <span>← Prev Ep</span>
+                          <span>← Prev</span>
                         </button>
                       )}
 
                       {selectedBook.nextEpisodeId && (
                         <button
+                          type="button"
                           onClick={() => {
                             const nextEp = books.find(b => b.id === selectedBook.nextEpisodeId);
                             if (nextEp) handleSelectBook(nextEp);
                           }}
-                          className="flex items-center gap-1 px-2.5 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium text-[11px] transition-colors shadow-sm"
+                          className="flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium text-[11px] transition-colors shadow-sm"
                           title="Switch to next episode"
                         >
-                          <span>Next Ep →</span>
+                          <span>Next →</span>
                         </button>
                       )}
 
                       <button
+                        type="button"
                         onClick={() => {
                           setMetadataTargetBook(selectedBook);
                           setIsMetadataModalOpen(true);
                         }}
-                        className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 text-[11px] transition-colors ml-1"
+                        className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 text-[11px] transition-colors ml-0.5"
                         title="Enrich Metadata & Cover Artwork"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                       </button>
 
                       <button
+                        type="button"
                         onClick={() => {
                           setAskBookSelectedText('');
                           setIsAskBookOpen(true);
                         }}
-                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/70 border border-purple-700/50 text-purple-300 hover:text-white hover:bg-purple-900/60 text-[11px] font-medium transition-colors ml-1"
+                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/70 border border-purple-700/50 text-purple-300 hover:text-white hover:bg-purple-900/60 text-[11px] font-medium transition-colors"
                         title="Ask this Book (AI Assistant)"
                       >
                         <Sparkles className="w-3.5 h-3.5 text-purple-400" />
@@ -1792,7 +2753,7 @@ export default function Home() {
                   </div>
                 )}
 
-                <div className="flex-1 overflow-hidden">
+                <div className="flex-1 min-h-0 overflow-hidden">
                   <ActiveReader
                     book={selectedBook}
                     allBooks={books}
@@ -1819,15 +2780,22 @@ export default function Home() {
                       setAskBookSelectedText(txt || '');
                       setIsAskBookOpen(true);
                     }}
+                    autoPlayAudio={autoPlayNextAudio}
+                    isLoadingBookContent={isLoadingBookContent}
+                    cloudDownloadPercent={cloudDownloadPercent}
+                    onManageSeries={(b) => {
+                      setMetadataTargetBook(b);
+                      setIsMetadataModalOpen(true);
+                    }}
                   />
                 </div>
               </div>
             )}
 
-            {/* 3. SPLIT WORKSPACE VIEW */}
+            {/* 3. SPLIT WORKSPACE VIEW (Stacked vertically on mobile, side-by-side on md+) */}
             {activeView === 'split-reader-note' && (
-              <div className="h-full flex overflow-hidden">
-                <div className="w-1/2 h-full border-r border-[var(--border-subtle)]">
+              <div className="h-full flex flex-col md:flex-row overflow-hidden">
+                <div className="w-full h-1/2 md:w-1/2 md:h-full border-b md:border-b-0 md:border-r border-[var(--border-subtle)] overflow-hidden">
                   {selectedBook ? (
                     <ActiveReader
                       book={selectedBook}
@@ -1853,15 +2821,22 @@ export default function Home() {
                         setAskBookSelectedText(txt || '');
                         setIsAskBookOpen(true);
                       }}
+                      autoPlayAudio={autoPlayNextAudio}
+                      isLoadingBookContent={isLoadingBookContent}
+                      cloudDownloadPercent={cloudDownloadPercent}
+                      onManageSeries={(b) => {
+                        setMetadataTargetBook(b);
+                        setIsMetadataModalOpen(true);
+                      }}
                     />
                   ) : (
-                    <div className="h-full flex items-center justify-center text-xs text-[var(--text-faint)]">
+                    <div className="h-full flex items-center justify-center p-4 text-center text-xs text-[var(--text-faint)]">
                       Select a book from the Library to read side-by-side.
                     </div>
                   )}
                 </div>
 
-                <div className="w-1/2 h-full">
+                <div className="w-full h-1/2 md:w-1/2 md:h-full overflow-hidden">
                   {selectedNote ? (
                     <MarkdownEditor
                       note={selectedNote}
@@ -1958,6 +2933,13 @@ export default function Home() {
                     onOpenAskAi={(txt) => {
                       setAskBookSelectedText(txt || '');
                       setIsAskBookOpen(true);
+                    }}
+                    autoPlayAudio={autoPlayNextAudio}
+                    isLoadingBookContent={isLoadingBookContent}
+                    cloudDownloadPercent={cloudDownloadPercent}
+                    onManageSeries={(b) => {
+                      setMetadataTargetBook(b);
+                      setIsMetadataModalOpen(true);
                     }}
                   />
                 ) : (
@@ -2057,37 +3039,58 @@ export default function Home() {
           </div>
         </main>
 
-        {/* Right Context Sidebar */}
+        {/* Right Context Sidebar (Slide-over drawer on mobile, static rail on md+) */}
         {!isImmersiveReading && isRightSidebarOpen && (
-          <RightSidebar
-            currentNote={selectedNote}
-            currentBook={selectedBook}
-            allNotes={notes}
-            highlights={highlights}
-            onSelectNoteByTitle={(title) => {
-              const note = notes.find(n => n.title.toLowerCase() === title.toLowerCase());
-              if (note) setSelectedNote(note);
-            }}
-            onSelectBookById={(id) => {
-              const book = books.find(b => b.id === id);
-              if (book) handleSelectBook(book);
-            }}
-            audioState={audioPlayback.book ? {
-              isPlaying: audioPlayback.isPlaying,
-              currentTime: audioPlayback.currentTime,
-              duration: audioPlayback.duration,
-              bookTitle: audioPlayback.book.title,
-              onTogglePlay: () => setAudioPlayback(prev => ({ ...prev, isPlaying: !prev.isPlaying })),
-              onOpenAudioView: () => {
-                if (audioPlayback.book) handleSelectBook(audioPlayback.book);
-                setActiveView('audio-transcripts');
-              }
-            } : undefined}
-          />
+          <div
+            className="fixed inset-0 z-40 flex justify-end bg-black/60 backdrop-blur-xs md:static md:inset-auto md:z-auto md:bg-transparent md:backdrop-blur-none"
+            onClick={() => setIsRightSidebarOpen(false)}
+          >
+            <div className="h-full flex" onClick={(e) => e.stopPropagation()}>
+              <RightSidebar
+                currentNote={selectedNote}
+                currentBook={selectedBook}
+                allNotes={notes}
+                highlights={highlights}
+                onSelectNoteByTitle={(title) => {
+                  const note = notes.find(n => n.title.toLowerCase() === title.toLowerCase());
+                  if (note) {
+                    setSelectedNote(note);
+                    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+                      setIsRightSidebarOpen(false);
+                    }
+                  }
+                }}
+                onSelectBookById={(id) => {
+                  const book = books.find(b => b.id === id);
+                  if (book) {
+                    handleSelectBook(book);
+                    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+                      setIsRightSidebarOpen(false);
+                    }
+                  }
+                }}
+                audioState={audioPlayback.book ? {
+                  isPlaying: audioPlayback.isPlaying,
+                  currentTime: audioPlayback.currentTime,
+                  duration: audioPlayback.duration,
+                  bookTitle: audioPlayback.book.title,
+                  onTogglePlay: () => setAudioPlayback(prev => ({ ...prev, isPlaying: !prev.isPlaying })),
+                  onOpenAudioView: () => {
+                    if (audioPlayback.book) handleSelectBook(audioPlayback.book);
+                    setActiveView('audio-transcripts');
+                    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+                      setIsRightSidebarOpen(false);
+                    }
+                  }
+                } : undefined}
+                onCloseMobile={() => setIsRightSidebarOpen(false)}
+              />
+            </div>
+          </div>
         )}
       </div>
 
-      {/* Obsidian Bottom Status Bar (with live Temporal clock + Atelier Level) */}
+      {/* Obsidian Bottom Status Bar (Desktop md+ only) */}
       {!isImmersiveReading && (
         <StatusBar
           currentBook={selectedBook}
@@ -2112,7 +3115,32 @@ export default function Home() {
         />
       )}
 
-      {/* MODALS (Conditionally mounted so dynamic chunks never download on initial load) */}
+      {/* Mobile Primary Bottom Navigation Bar (< md screens) */}
+      {!isImmersiveReading && (
+        <MobileBottomNav
+          primaryHub={primaryHub}
+          setPrimaryHub={setPrimaryHub}
+          activeView={activeView}
+          setActiveView={setActiveView}
+          writingLevel={writingProfile.level}
+          hasTursoConnected={isTursoConnected}
+          onOpenImportModal={() => setIsImportModalOpen(true)}
+          onOpenDeviceSync={() => setIsDeviceSyncModalOpen(true)}
+          onOpenAskBook={() => {
+            if (!selectedBook && books.length > 0) {
+              setSelectedBook(books[0]);
+            }
+            setIsAskBookOpen(true);
+          }}
+          onOpenSpotlightSearch={() => setIsSpotlightOpen(true)}
+          onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
+          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+          onStartTour={() => setIsTourOpen(true)}
+          onOpenWriterApp={handleOpenWriterApp}
+        />
+      )}
+
+      {/* MODALS (Conditionally mounted so dynamic chunks only download on demand) */}
       {isCommandPaletteOpen && (
         <CommandPalette
           isOpen={isCommandPaletteOpen}
@@ -2138,18 +3166,41 @@ export default function Home() {
         <ImportModal
           isOpen={isImportModalOpen}
           onClose={() => setIsImportModalOpen(false)}
-          onImportBook={async (book, buffer) => {
+          onImportBookProgress={async (book) => {
+            // Single lightweight metadata upsert (binary Blob was already saved ONCE inside ImportModal)
             await saveBook(book);
-            if (buffer) {
-              await saveBookContent(book.id, buffer);
-            }
             setBooks(prev => {
-              const updated = connectSeriesEpisodes([book, ...prev.filter(b => b.id !== book.id)]);
-              return updated;
+              const exists = prev.some(b => b.id === book.id);
+              const next = exists
+                ? prev.map(b => (b.id === book.id ? book : b))
+                : [book, ...prev];
+              return connectSeriesEpisodes(next);
             });
-            if (!book.isProcessing) {
-              handleSelectBook(book);
+          }}
+          onBatchComplete={async (importedBooks) => {
+            // 1. Atomically connect all newly uploaded parts into linked series & persist to IndexedDB
+            const existingMap = new Map(booksRef.current.map(b => [b.id, b]));
+            for (const ib of importedBooks) {
+              existingMap.set(ib.id, ib);
             }
+            const linkedAll = connectSeriesEpisodes(Array.from(existingMap.values()));
+            setBooks(linkedAll);
+            await saveBooksList(linkedAll);
+
+            // 2. If single file uploaded, open it smoothly; for multi-file batches keep Library open so user sees connected group
+            const linkedImported = importedBooks
+              .map(ib => linkedAll.find(b => b.id === ib.id) || ib);
+            if (linkedImported.length === 1) {
+              handleSelectBook(linkedImported[0]);
+            } else if (linkedImported.length > 1) {
+              setSelectedBook(linkedImported[0]);
+            }
+
+            // 3. Fire non-blocking background cover enrichment (4s timeout, deduplicated per series)
+            enqueueBackgroundEnrichment(linkedImported);
+
+            // 4. Automatically queue zero-knowledge AES-256-GCM chunked encryption to Turso when configured
+            enqueueTursoEncryptedUpload(linkedImported);
           }}
           onImportNote={async (note) => {
             await dbSaveNote(note);
@@ -2161,6 +3212,8 @@ export default function Home() {
             setTranscripts(prev => ({ ...prev, [transcript.bookId]: transcript }));
           }}
           onConnectLocalFolder={handleConnectLocalFolder}
+          onUploadStatusChange={setLocalUploadStatus}
+          isTursoEncryptionActive={isTursoEncryptionReady}
         />
       )}
 
@@ -2170,8 +3223,12 @@ export default function Home() {
           onClose={() => setIsSettingsModalOpen(false)}
           settings={settings}
           onUpdateSettings={async (newSettings) => {
+            settingsRef.current = newSettings;
             setSettings(newSettings);
             await dbSaveSettings(newSettings);
+            if (newSettings.tursoUrl && newSettings.tursoAuthToken && newSettings.encryptionPassphrase) {
+              setIsTursoConnected(true);
+            }
           }}
           onClearAllData={handleClearAll}
           onExportVaultZip={handleExportVaultZip}
@@ -2184,21 +3241,40 @@ export default function Home() {
         />
       )}
 
-      {/* Cross-Device Vault Sync Modal (Pair with Code) */}
+      {/* Cross-Device Vault Sync Modal (QR, #sync Magic Link, Zero-Knowledge Relay Code, Offline .vaultsync) */}
       {isDeviceSyncModalOpen && (
         <DeviceSyncModal
           isOpen={isDeviceSyncModalOpen}
-          onClose={() => setIsDeviceSyncModalOpen(false)}
+          onClose={() => {
+            setIsDeviceSyncModalOpen(false);
+            setSyncInitialCode('');
+          }}
           settings={settings}
           onUpdateSettings={async (newSettings) => {
+            settingsRef.current = newSettings;
             setSettings(newSettings);
             await dbSaveSettings(newSettings);
-          }}
-          onSyncComplete={async () => {
-            if (settings.tursoUrl && settings.tursoAuthToken && settings.encryptionPassphrase) {
-              await handlePullTurso(settings.tursoUrl, settings.tursoAuthToken, settings.encryptionPassphrase);
+            if (newSettings.tursoUrl && newSettings.tursoAuthToken && newSettings.encryptionPassphrase) {
+              setIsTursoConnected(true);
             }
-            const updatedBooks = await getBooks();
+          }}
+          onPushBeforeSync={handleSyncTurso}
+          onExportVaultFile={handleExportVaultSyncFile}
+          onImportVaultFile={handleImportVaultSyncFile}
+          onSyncComplete={async () => {
+            const latest = await getSettings();
+            settingsRef.current = latest;
+            if (latest.tursoUrl && latest.tursoAuthToken && latest.encryptionPassphrase) {
+              const pullRes = await handlePullTurso(
+                latest.tursoUrl,
+                latest.tursoAuthToken,
+                latest.encryptionPassphrase
+              );
+              if (!pullRes.success) {
+                throw new Error(pullRes.message);
+              }
+            }
+            const updatedBooks = connectSeriesEpisodes(await getBooks());
             const updatedNotes = await getNotes();
             const updatedHabits = await getHabitLogs();
             setBooks(updatedBooks);
@@ -2337,6 +3413,12 @@ export default function Home() {
             setMetadataTargetBook(null);
             handleSelectBook(ep);
           }}
+          onUpdateSeriesOrder={handleUpdateSeriesOrder}
+          onEncryptSyncBook={(b) => {
+            enqueueTursoEncryptedUpload([b]);
+            setIsMetadataModalOpen(false);
+          }}
+          isTursoConfigured={isTursoEncryptionReady}
         />
       )}
 
@@ -2461,6 +3543,32 @@ export default function Home() {
           }}
         />
       )}
+
+      {/* Non-Blocking Background Uploads, Cover Enrichment & Encrypted Turso Cloud Sync Dock */}
+      <BackgroundTaskDock
+        isModalOpen={
+          isImportModalOpen ||
+          isSettingsModalOpen ||
+          isDeviceSyncModalOpen ||
+          isMetadataModalOpen ||
+          isCommandPaletteOpen ||
+          isSpotlightOpen ||
+          isClearSlateModalOpen
+        }
+        uploadStatus={localUploadStatus}
+        tursoStatus={tursoQueueStatus}
+        downloadStatus={{
+          isActive: cloudDownloadPercent !== null,
+          bookTitle: selectedBook?.title || 'Book',
+          percent: cloudDownloadPercent ?? 0
+        }}
+        enrichmentStatus={enrichmentStatus}
+        onExpandImportModal={() => setIsImportModalOpen(true)}
+        onPauseTurso={handlePauseTursoQueue}
+        onResumeTurso={handleResumeTursoQueue}
+        onCancelTurso={handleCancelTursoQueue}
+        onDismissError={handleCancelTursoQueue}
+      />
     </div>
   );
 }

@@ -1,0 +1,41 @@
+{
+  "id": "/",
+  "name": "Atelier Writer Studio — Obsidian Companion",
+  "short_name": "AtelierWriter",
+  "description": "Gamified local-first writing studio with daily vault-linked quests, Oracle prompts, 3-pillar stylometric rater, RPG mastery levels, and zero-knowledge Turso sync linked to Obsidian Reader.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#16161a",
+  "theme_color": "#d97706",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icons/writer-icon.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/writer-icon.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Writing Studio & Daily Quests",
+      "short_name": "Studio",
+      "description": "Write with live CSS highlight linting, Oracle prompts, and RPG XP",
+      "url": "/?tab=studio",
+      "icons": [{ "src": "/icons/writer-icon.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Unified Reading & Writing Habits",
+      "short_name": "Habits",
+      "description": "View your combined reading and writing streak heatmap",
+      "url": "/?tab=habits",
+      "icons": [{ "src": "/icons/writer-icon.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+    }
+  ]
+}

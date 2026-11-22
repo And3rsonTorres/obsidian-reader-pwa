@@ -1,5 +1,5 @@
 import { Book, BookFormat } from '@/types/book';
-import { extractSeriesInfo } from './seriesDetector';
+import { extractSeriesInfo, normalizeSeriesKey } from './seriesDetector';
 
 export interface CandidateMetadata {
   title: string;
@@ -16,31 +16,45 @@ export interface CandidateMetadata {
   source: 'openlibrary' | 'itunes' | 'embedded' | 'heuristic';
 }
 
+const FETCH_TIMEOUT_MS = 4000;
+const metadataCache = new Map<string, CandidateMetadata[]>();
+
+async function fetchJsonWithTimeout(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<any | null> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Extracts clean main title and subtitle for high-precision search.
- * e.g., "PRACTICING THE POWER OF NOW - ESSENTIAL TEACHINGS... .pdf"
- * -> mainTitle: "PRACTICING THE POWER OF NOW"
- * -> fullQuery: "Practicing the Power of Now Essential Teachings"
+ * Extracts clean main title and subtitle for high-precision cover/metadata search.
+ * Only used for querying external APIs — never overwrites part/episode info on the Book itself.
  */
 export function extractSearchQueries(raw: string): { mainTitle: string; fullQuery: string } {
   if (!raw) return { mainTitle: '', fullQuery: '' };
 
   const strippedExt = raw
-    .replace(/\.(epub|pdf|mp3|m4b|m4a|aac|cbz|cbr|fb2|txt|md)$/i, '')
+    .replace(/\.(epub|pdf|mp3|m4b|m4a|aac|ogg|oga|opus|wav|flac|cbz|cbr|fb2|txt|md)$/i, '')
     .trim();
 
-  // Extract text before first delimiter (-, :, ;, —, |)
-  const mainPart = strippedExt.split(/[-:;—|]/)[0] || '';
+  // Strip leading track numbers like "01 - "
+  const withoutLeadingNum = strippedExt.replace(/^\d{1,3}\s*[-–—.:)\]]+\s*/, '');
+
+  const mainPart = withoutLeadingNum.split(/[-–—:;—|]/)[0] || withoutLeadingNum;
   const mainTitle = mainPart
     .replace(/\s*\[.*?\]|\s*\(.*?\)/g, '')
     .replace(/[._+]/g, ' ')
-    .replace(/(?:v\d+|vol\d+|part\s*\d+|ep\s*\d+).*/i, '')
+    .replace(/\b(?:v\d+|vol\.?\s*\d+|part\s*\d+|pt\.?\s*\d+|parte\s*\d+|ch\.?\s*\d+|chapter\s*\d+|cap\.?\s*\d+|cap[ií]tulo\s*\d+|ep\.?\s*\d+|episode\s*\d+|disc\s*\d+|cd\s*\d+|track\s*\d+).*/i, '')
+    .replace(/\s+\d{1,3}$/, '')
     .trim();
 
-  const fullQuery = strippedExt
+  const fullQuery = withoutLeadingNum
     .replace(/[._\-+]/g, ' ')
     .replace(/\s*\[.*?\]|\s*\(.*?\)/g, '')
-    .replace(/(?:v\d+|vol\d+|part\s*\d+|ep\s*\d+).*/i, '')
+    .replace(/\b(?:v\d+|vol\.?\s*\d+|part\s*\d+|pt\.?\s*\d+|parte\s*\d+|ch\.?\s*\d+|chapter\s*\d+|ep\.?\s*\d+).*/i, '')
     .trim();
 
   return {
@@ -54,7 +68,8 @@ export function cleanSearchQuery(raw: string): string {
 }
 
 /**
- * Searches iTunes and Open Library for matching book covers and rich metadata.
+ * Searches iTunes and Open Library IN PARALLEL with a strict 4s timeout.
+ * Results are cached per (query, format) so multi-part audiobooks only make 1 network lookup.
  */
 export async function searchMetadataAndCovers(
   rawQuery: string,
@@ -63,87 +78,82 @@ export async function searchMetadataAndCovers(
   const { mainTitle, fullQuery } = extractSearchQueries(rawQuery);
   if (!mainTitle && !fullQuery) return [];
 
+  const cacheKey = `${format || 'any'}:${normalizeSeriesKey(mainTitle)}`;
+  const cached = metadataCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
   const candidates: CandidateMetadata[] = [];
   const seriesInfo = extractSeriesInfo(rawQuery);
   const seenCovers = new Set<string>();
 
-  // 1. Primary Search: iTunes API (Fast, rich 600x600 covers, highly accurate)
-  try {
-    const itunesEntity = format === 'audio' ? 'audiobook' : 'ebook';
-    const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(mainTitle)}&entity=${itunesEntity}&limit=5`;
-    const res = await fetch(itunesUrl);
-    if (res.ok) {
-      const data = await res.json();
-      const results = data.results || [];
-      for (const item of results) {
-        const rawArt = item.artworkUrl100 || item.artworkUrl60;
-        const coverUrl = rawArt ? rawArt.replace(/100x100bb\.jpg$/, '600x600bb.jpg') : undefined;
+  const itunesEntity = format === 'audio' ? 'audiobook' : 'ebook';
+  const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(mainTitle)}&entity=${itunesEntity}&limit=5`;
+  const olQueryUrl = `https://openlibrary.org/search.json?title=${encodeURIComponent(mainTitle)}&limit=5`;
 
-        if (coverUrl) seenCovers.add(coverUrl);
+  // Run both searches in parallel with strict 4s timeout
+  const [itunesData, olData] = await Promise.all([
+    fetchJsonWithTimeout(itunesUrl),
+    fetchJsonWithTimeout(olQueryUrl)
+  ]);
 
-        const rawDesc = item.description || '';
-        const cleanDesc = rawDesc.replace(/<[^>]*>?/gm, '').trim();
+  if (itunesData?.results) {
+    for (const item of itunesData.results) {
+      const rawArt = item.artworkUrl100 || item.artworkUrl60;
+      const coverUrl = rawArt ? rawArt.replace(/100x100bb\.jpg$/, '600x600bb.jpg') : undefined;
+      if (coverUrl) seenCovers.add(coverUrl);
 
-        candidates.push({
-          title: item.trackName || item.collectionName || mainTitle,
-          author: item.artistName || 'Author',
-          coverUrl,
-          description: cleanDesc ? cleanDesc.slice(0, 350) + (cleanDesc.length > 350 ? '...' : '') : undefined,
-          publishedYear: item.releaseDate ? new Date(item.releaseDate).getFullYear() : undefined,
-          tags: [format || 'book', item.primaryGenreName?.toLowerCase() || 'literature'].filter(Boolean),
-          seriesTitle: seriesInfo.isSeries ? seriesInfo.seriesTitle : undefined,
-          episodeNumber: seriesInfo.episodeNumber,
-          seasonNumber: seriesInfo.seasonNumber,
-          source: 'itunes'
-        });
-      }
+      const rawDesc = item.description || '';
+      const cleanDesc = rawDesc.replace(/<[^>]*>?/gm, '').trim();
+
+      candidates.push({
+        title: item.trackName || item.collectionName || mainTitle,
+        author: item.artistName || 'Author',
+        coverUrl,
+        description: cleanDesc ? cleanDesc.slice(0, 350) + (cleanDesc.length > 350 ? '...' : '') : undefined,
+        publishedYear: item.releaseDate ? new Date(item.releaseDate).getFullYear() : undefined,
+        tags: [format || 'book', item.primaryGenreName?.toLowerCase() || 'literature'].filter(Boolean),
+        seriesTitle: seriesInfo.isSeries ? seriesInfo.seriesTitle : undefined,
+        episodeNumber: seriesInfo.episodeNumber,
+        seasonNumber: seriesInfo.seasonNumber,
+        source: 'itunes'
+      });
     }
-  } catch (err) {
-    console.warn('iTunes primary search warning:', err);
   }
 
-  // 2. Open Library Books API (title search & q fallback)
-  try {
-    const olQueryUrl = `https://openlibrary.org/search.json?title=${encodeURIComponent(mainTitle)}&limit=5`;
-    const res = await fetch(olQueryUrl);
-    if (res.ok) {
-      const data = await res.json();
-      const docs = data.docs || [];
-      for (const doc of docs) {
-        let coverUrl: string | undefined = undefined;
-        if (doc.cover_i) {
-          coverUrl = `https://covers.openlibrary.org/b/id/${doc.cover_i}-L.jpg`;
-        } else if (doc.isbn && doc.isbn.length > 0) {
-          coverUrl = `https://covers.openlibrary.org/b/isbn/${doc.isbn[0]}-L.jpg`;
-        }
-
-        if (coverUrl && seenCovers.has(coverUrl)) continue;
-        if (coverUrl) seenCovers.add(coverUrl);
-
-        const tags = Array.isArray(doc.subject) 
-          ? doc.subject.slice(0, 4).map((s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')) 
-          : [];
-
-        candidates.push({
-          title: doc.title || mainTitle,
-          author: doc.author_name ? doc.author_name.join(', ') : 'Unknown Author',
-          coverUrl,
-          publishedYear: doc.first_publish_year,
-          publisher: doc.publisher ? doc.publisher[0] : undefined,
-          isbn: doc.isbn ? doc.isbn[0] : undefined,
-          tags,
-          seriesTitle: seriesInfo.isSeries ? seriesInfo.seriesTitle : undefined,
-          episodeNumber: seriesInfo.episodeNumber,
-          seasonNumber: seriesInfo.seasonNumber,
-          source: 'openlibrary'
-        });
+  if (olData?.docs) {
+    for (const doc of olData.docs) {
+      let coverUrl: string | undefined;
+      if (doc.cover_i) {
+        coverUrl = `https://covers.openlibrary.org/b/id/${doc.cover_i}-L.jpg`;
+      } else if (doc.isbn && doc.isbn.length > 0) {
+        coverUrl = `https://covers.openlibrary.org/b/isbn/${doc.isbn[0]}-L.jpg`;
       }
+
+      if (coverUrl && seenCovers.has(coverUrl)) continue;
+      if (coverUrl) seenCovers.add(coverUrl);
+
+      const tags = Array.isArray(doc.subject)
+        ? doc.subject.slice(0, 4).map((s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, ''))
+        : [];
+
+      candidates.push({
+        title: doc.title || mainTitle,
+        author: doc.author_name ? doc.author_name.join(', ') : 'Unknown Author',
+        coverUrl,
+        publishedYear: doc.first_publish_year,
+        publisher: doc.publisher ? doc.publisher[0] : undefined,
+        isbn: doc.isbn ? doc.isbn[0] : undefined,
+        tags,
+        seriesTitle: seriesInfo.isSeries ? seriesInfo.seriesTitle : undefined,
+        episodeNumber: seriesInfo.episodeNumber,
+        seasonNumber: seriesInfo.seasonNumber,
+        source: 'openlibrary'
+      });
     }
-  } catch (err) {
-    console.warn('Open Library search warning:', err);
   }
 
-  // 3. Fallback Heuristic Card if no external API match
   if (candidates.length === 0) {
     candidates.push({
       title: seriesInfo.cleanTitle || mainTitle,
@@ -155,14 +165,16 @@ export async function searchMetadataAndCovers(
     });
   }
 
+  metadataCache.set(cacheKey, candidates);
   return candidates;
 }
 
 /**
  * Automatically enriches a book with series detection and online metadata/cover.
+ * Uses seriesTitle as the search term when available so multi-part audiobooks share 1 lookup.
  */
 export async function autoEnrichBook(book: Book): Promise<Book> {
-  const seriesInfo = extractSeriesInfo(book.title);
+  const seriesInfo = extractSeriesInfo(book.originalFileName || book.title);
   const updated: Book = {
     ...book,
     seriesTitle: book.seriesTitle || (seriesInfo.isSeries ? seriesInfo.seriesTitle : undefined),
@@ -170,21 +182,22 @@ export async function autoEnrichBook(book: Book): Promise<Book> {
     seasonNumber: book.seasonNumber ?? (seriesInfo.isSeries ? seriesInfo.seasonNumber : undefined)
   };
 
-  const hasPermanentCover = updated.coverUrl && !updated.coverUrl.startsWith('blob:');
-  const isGenericAuthor = !updated.author || 
-    updated.author === 'Unknown Author' || 
-    updated.author === 'Audiobook' || 
-    updated.author === 'Document' || 
+  const hasPermanentCover = Boolean(updated.coverUrl && !updated.coverUrl.startsWith('blob:'));
+  const isGenericAuthor = !updated.author ||
+    updated.author === 'Unknown Author' ||
+    updated.author === 'Audiobook' ||
+    updated.author === 'Document' ||
     updated.author === 'Comic Artist';
 
-  // If already has permanent cover and real author, return early
   if (hasPermanentCover && !isGenericAuthor) {
     return updated;
   }
 
-  // Query metadata for cover & info
+  // Prefer searching by seriesTitle (e.g., "Atomic Habits") rather than "Chapter 03"
+  const searchTarget = updated.seriesTitle || updated.title;
+
   try {
-    const candidates = await searchMetadataAndCovers(book.title, book.format);
+    const candidates = await searchMetadataAndCovers(searchTarget, book.format);
     const bestMatch = candidates.find(c => Boolean(c.coverUrl)) || candidates[0];
 
     if (bestMatch) {

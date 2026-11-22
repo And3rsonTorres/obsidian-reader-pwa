@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, 
   Palette, 
@@ -21,6 +21,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { WorkspaceSettings } from '@/types/workspace';
+import { MANAGED_TURSO_URL, MANAGED_TURSO_TOKEN, isManagedTursoUrl } from '@/lib/turso/tursoClient';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -49,9 +50,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [tursoToken, setTursoToken] = useState(settings.tursoAuthToken || '');
   const [passphrase, setPassphrase] = useState(settings.encryptionPassphrase || '');
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey || '');
+  const [showCustomTurso, setShowCustomTurso] = useState(false);
   const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error' | 'loading' | null; message: string }>({ type: null, message: '' });
 
+  useEffect(() => {
+    setTursoUrl(settings.tursoUrl || '');
+    setTursoToken(settings.tursoAuthToken || '');
+    setPassphrase(settings.encryptionPassphrase || '');
+    setGeminiApiKey(settings.geminiApiKey || '');
+  }, [settings.tursoUrl, settings.tursoAuthToken, settings.encryptionPassphrase, settings.geminiApiKey, isOpen]);
+
   if (!isOpen) return null;
+
+  const usingManagedTurso = isManagedTursoUrl(tursoUrl) && !showCustomTurso;
 
   const themes: { id: WorkspaceSettings['theme']; label: string; bg: string; accent: string }[] = [
     { id: 'obsidian-dark', label: 'Obsidian Dark', bg: '#16161a', accent: '#7c3aed' },
@@ -78,7 +89,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleTriggerSync = async () => {
     if (!tursoUrl || !tursoToken || !passphrase) {
-      setSyncStatus({ type: 'error', message: 'Please provide Turso URL, Auth Token, and Encryption Passphrase' });
+      setSyncStatus({ type: 'error', message: 'Please provide your Encryption Passphrase (and Turso credentials if using custom DB)' });
       return;
     }
     handleSaveTursoConfig();
@@ -91,7 +102,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleTriggerPull = async () => {
     if (!tursoUrl || !tursoToken || !passphrase) {
-      setSyncStatus({ type: 'error', message: 'Please provide Turso URL, Auth Token, and Encryption Passphrase' });
+      setSyncStatus({ type: 'error', message: 'Please provide your Encryption Passphrase (and Turso credentials if using custom DB)' });
       return;
     }
     handleSaveTursoConfig();
@@ -111,28 +122,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         role="dialog"
         aria-modal="true"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95"
+        className="w-full max-w-xl max-h-[92dvh] bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] shrink-0">
           <div className="flex items-center gap-2">
             <Palette className="w-4 h-4 text-purple-400" />
-            <h2 className="text-base font-bold text-[var(--text-normal)]">Preferences & Database Settings</h2>
+            <h2 className="text-base font-bold text-[var(--text-normal)]">Preferences &amp; Database Settings</h2>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]"
+            aria-label="Close settings"
+            className="touch-target p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] flex items-center justify-center"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-6 text-xs max-h-[75vh] overflow-y-auto">
+        <div className="p-4 sm:p-6 space-y-6 text-xs flex-1 overflow-y-auto safe-bottom">
           {/* THEMES */}
           <div className="space-y-3">
             <div className="font-semibold text-xs text-[var(--text-faint)] uppercase tracking-wider">
-              Color Scheme & Theme
+              Color Scheme &amp; Theme
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               {themes.map(t => {
@@ -166,7 +178,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Database className="w-4 h-4 text-cyan-400" />
-                <span className="font-bold text-sm text-[var(--text-normal)]">Turso Edge Database & Encryption</span>
+                <span className="font-bold text-sm text-[var(--text-normal)]">Turso Edge Database &amp; Encryption</span>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950/60 text-cyan-300 border border-cyan-800/40">
                 AES-GCM-256 E2EE
@@ -177,32 +189,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               All books, literature notes, highlights, and habit logs are encrypted client-side using authenticated <strong>AES-256-GCM</strong> with PBKDF2 before syncing to Turso. The remote database stores only zero-knowledge ciphertext.
             </p>
 
-            <div className="space-y-2 p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)]">
-              <div>
-                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
-                  Turso Database URL
-                </label>
-                <input
-                  type="text"
-                  value={tursoUrl}
-                  onChange={(e) => setTursoUrl(e.target.value)}
-                  placeholder="libsql://your-database-name.turso.io"
-                  className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
-                />
-              </div>
+            <div className="space-y-2.5 p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)]">
+              {usingManagedTurso ? (
+                <div className="p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-800/40 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 text-emerald-300 text-[11px]">
+                    <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>
+                      <strong>Built-in Turso Edge Cloud</strong> connected (credentials secured server-side)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCustomTurso(true);
+                      setTursoUrl('');
+                      setTursoToken('');
+                    }}
+                    className="text-[10px] text-cyan-400 hover:underline font-mono"
+                  >
+                    Use custom DB
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase">
+                        Turso Database URL
+                      </label>
+                      {showCustomTurso && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCustomTurso(false);
+                            setTursoUrl(MANAGED_TURSO_URL);
+                            setTursoToken(MANAGED_TURSO_TOKEN);
+                          }}
+                          className="text-[10px] text-emerald-400 hover:underline font-mono"
+                        >
+                          Use built-in Turso Cloud
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={tursoUrl}
+                      onChange={(e) => setTursoUrl(e.target.value)}
+                      placeholder="libsql://your-database-name.turso.io"
+                      className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-base sm:text-xs focus:outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
 
-              <div>
-                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
-                  Turso Auth Token
-                </label>
-                <input
-                  type="password"
-                  value={tursoToken}
-                  onChange={(e) => setTursoToken(e.target.value)}
-                  placeholder="eyJhbGciOi..."
-                  className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
-                />
-              </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                      Turso Auth Token
+                    </label>
+                    <input
+                      type="password"
+                      value={tursoToken}
+                      onChange={(e) => setTursoToken(e.target.value)}
+                      placeholder="eyJhbGciOi..."
+                      className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-base sm:text-xs focus:outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                </>
+              )}
 
               <div>
                 <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1 flex items-center gap-1">
@@ -214,7 +265,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   value={passphrase}
                   onChange={(e) => setPassphrase(e.target.value)}
                   placeholder="Your secret passphrase (never leaves browser)"
-                  className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
+                  className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-base sm:text-xs focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
 

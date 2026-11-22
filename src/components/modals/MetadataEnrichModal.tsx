@@ -10,7 +10,11 @@ import {
   RefreshCw, 
   Upload, 
   Layers, 
-  ArrowRight
+  ArrowRight,
+  ArrowUp,
+  ArrowDown,
+  Plus,
+  ShieldCheck
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { 
@@ -25,6 +29,9 @@ interface MetadataEnrichModalProps {
   allBooks: Book[];
   onSaveBook: (updatedBook: Book) => Promise<void>;
   onSelectBook: (book: Book) => void;
+  onUpdateSeriesOrder?: (seriesTitle: string, orderedIds: string[]) => Promise<void>;
+  onEncryptSyncBook?: (book: Book) => void;
+  isTursoConfigured?: boolean;
 }
 
 export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
@@ -33,7 +40,10 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
   book,
   allBooks,
   onSaveBook,
-  onSelectBook
+  onSelectBook,
+  onUpdateSeriesOrder,
+  onEncryptSyncBook,
+  isTursoConfigured = false
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [candidates, setCandidates] = useState<CandidateMetadata[]>([]);
@@ -154,30 +164,34 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
         role="dialog"
         aria-modal="true"
         onClick={e => e.stopPropagation()}
-        className="w-full max-w-2xl bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-in fade-in zoom-in-95 text-xs text-[var(--text-normal)]"
+        className="w-full max-w-2xl bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] animate-in fade-in zoom-in-95 text-xs text-[var(--text-normal)]"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-purple-950/70 border border-purple-700/50 flex items-center justify-center text-purple-300">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-purple-950/70 border border-purple-700/50 flex items-center justify-center text-purple-300 shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="font-bold text-sm text-[var(--text-normal)]">
-                Thumbnail & Metadata Enrichment
+            <div className="min-w-0">
+              <h3 className="font-bold text-sm text-[var(--text-normal)] truncate">
+                Thumbnail &amp; Metadata Enrichment
               </h3>
-              <p className="text-[11px] text-[var(--text-muted)]">
+              <p className="text-[11px] text-[var(--text-muted)] truncate">
                 Auto-search book covers, fetch synopsis, and connect multi-episode series
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg text-[var(--text-faint)] hover:text-white hover:bg-[var(--bg-tertiary)]">
+          <button
+            onClick={onClose}
+            aria-label="Close modal"
+            className="touch-target p-1.5 rounded-lg text-[var(--text-faint)] hover:text-white hover:bg-[var(--bg-tertiary)] shrink-0 flex items-center justify-center"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Content Body */}
-        <div className="p-6 space-y-6 overflow-y-auto">
+        <div className="p-4 sm:p-6 space-y-6 overflow-y-auto flex-1 safe-bottom">
           {/* 1. Cover & Quick Search Row */}
           <div className="flex flex-col sm:flex-row gap-5">
             {/* Current Cover Preview */}
@@ -386,54 +400,168 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
               </div>
             </div>
 
-            {/* Connected Episodes Shelf List */}
-            {connectedEpisodes.length > 0 && (
-              <div className="p-3 rounded-xl bg-cyan-950/20 border border-cyan-800/40 space-y-2">
-                <span className="text-[10px] font-semibold text-cyan-300 uppercase tracking-wider">
-                  Linked Episodes in Series ({connectedEpisodes.length + 1} Total):
-                </span>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {/* Current Item Chip */}
-                  <span className="px-2.5 py-1 rounded-lg bg-cyan-600 text-white text-[11px] font-medium flex items-center gap-1 shadow-xs">
-                    <span>Ep {episodeNumber || 1}: {title}</span>
-                    <span className="text-[9px] opacity-80">(This)</span>
-                  </span>
+            {/* Connected Episodes & Manual Part Reorder / Linker */}
+            {(() => {
+              const effectiveSeries = seriesTitle.trim();
+              const fullSeriesChain = effectiveSeries
+                ? [
+                    { ...book, title: title || book.title, episodeNumber: episodeNumber ?? 1, seriesTitle: effectiveSeries },
+                    ...connectedEpisodes
+                  ].sort((a, b) => (a.episodeNumber || 0) - (b.episodeNumber || 0))
+                : [];
+              const unlinkedCandidates = allBooks.filter(
+                b =>
+                  b.id !== book.id &&
+                  b.format === book.format &&
+                  (!effectiveSeries || b.seriesTitle?.toLowerCase().trim() !== effectiveSeries.toLowerCase())
+              );
 
-                  {/* Connected items */}
-                  {connectedEpisodes.map(ep => (
-                    <button
-                      key={ep.id}
-                      onClick={() => {
-                        onClose();
-                        onSelectBook(ep);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-cyan-800/30 text-cyan-200 text-[11px] font-medium flex items-center gap-1 transition-all"
-                    >
-                      <span>Ep {ep.episodeNumber || 1}: {ep.title}</span>
-                      <ArrowRight className="w-3 h-3 text-cyan-400" />
-                    </button>
-                  ))}
+              const handleMovePart = async (index: number, delta: -1 | 1) => {
+                if (!onUpdateSeriesOrder || !effectiveSeries) return;
+                const nextIdx = index + delta;
+                if (nextIdx < 0 || nextIdx >= fullSeriesChain.length) return;
+                const ids = fullSeriesChain.map(item => item.id);
+                const [moved] = ids.splice(index, 1);
+                ids.splice(nextIdx, 0, moved);
+                await onUpdateSeriesOrder(effectiveSeries, ids);
+                // Keep local episodeNumber field synchronized
+                const newPos = ids.indexOf(book.id);
+                if (newPos >= 0) setEpisodeNumber(newPos + 1);
+              };
+
+              const handleAttachOtherBook = async (otherId: string) => {
+                if (!otherId || !onUpdateSeriesOrder) return;
+                const targetSeries = effectiveSeries || title.trim() || book.title;
+                if (!effectiveSeries) setSeriesTitle(targetSeries);
+                const existingIds = fullSeriesChain.length > 0 ? fullSeriesChain.map(i => i.id) : [book.id];
+                await onUpdateSeriesOrder(targetSeries, [...existingIds, otherId]);
+              };
+
+              return (
+                <div className="space-y-2.5">
+                  {fullSeriesChain.length > 1 && (
+                    <div className="p-3 rounded-xl bg-cyan-950/20 border border-cyan-800/40 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-semibold text-cyan-300 uppercase tracking-wider">
+                          Linked Parts in Series ({fullSeriesChain.length} Total)
+                        </span>
+                        <span className="text-[10px] text-cyan-400/70">Use ↑↓ to reorder</span>
+                      </div>
+                      <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                        {fullSeriesChain.map((ep, idx) => {
+                          const isCurrent = ep.id === book.id;
+                          return (
+                            <div
+                              key={ep.id}
+                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 ${
+                                isCurrent
+                                  ? 'bg-cyan-900/50 border-cyan-500/60 text-white font-semibold'
+                                  : 'bg-[var(--bg-secondary)] border-cyan-800/30 text-cyan-200'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!isCurrent) {
+                                    onClose();
+                                    onSelectBook(ep);
+                                  }
+                                }}
+                                className="flex items-center gap-1.5 min-w-0 text-left flex-1"
+                              >
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-black/30 text-cyan-300 shrink-0">
+                                  Part {idx + 1}
+                                </span>
+                                <span className="truncate">{ep.title}</span>
+                                {isCurrent && <span className="text-[9px] text-cyan-300 shrink-0">(This)</span>}
+                                {!isCurrent && <ArrowRight className="w-3 h-3 text-cyan-400 shrink-0 ml-auto" />}
+                              </button>
+                              {onUpdateSeriesOrder && (
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0}
+                                    onClick={() => handleMovePart(idx, -1)}
+                                    className="p-0.5 rounded hover:bg-white/10 disabled:opacity-25"
+                                    title="Move earlier"
+                                  >
+                                    <ArrowUp className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === fullSeriesChain.length - 1}
+                                    onClick={() => handleMovePart(idx, 1)}
+                                    className="p-0.5 rounded hover:bg-white/10 disabled:opacity-25"
+                                    title="Move later"
+                                  >
+                                    <ArrowDown className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Manual Linker Dropdown to Connect Another Book/Part */}
+                  {onUpdateSeriesOrder && unlinkedCandidates.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <Plus className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <select
+                        defaultValue=""
+                        onChange={e => {
+                          if (e.target.value) {
+                            handleAttachOtherBook(e.target.value);
+                            e.target.value = '';
+                          }
+                        }}
+                        className="flex-1 bg-[var(--bg-primary)] border border-[var(--border-subtle)] focus:border-cyan-400 rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-normal)] outline-none"
+                      >
+                        <option value="">+ Connect another {book.format.toUpperCase()} part into this series...</option>
+                        {unlinkedCandidates.map(cand => (
+                          <option key={cand.id} value={cand.id}>
+                            {cand.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </div>
 
         {/* Footer Actions */}
-        <div className="px-6 py-3.5 bg-[var(--bg-secondary)] border-t border-[var(--border-subtle)] flex items-center justify-between">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-muted)] hover:text-white hover:bg-[var(--bg-tertiary)] transition-colors"
-          >
-            Cancel
-          </button>
+        <div className="px-6 py-3.5 bg-[var(--bg-secondary)] border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-muted)] hover:text-white hover:bg-[var(--bg-tertiary)] transition-colors"
+            >
+              Cancel
+            </button>
+            {isTursoConfigured && onEncryptSyncBook && (
+              <button
+                type="button"
+                onClick={() => onEncryptSyncBook(book)}
+                className="px-3 py-2 rounded-xl bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-700/50 text-emerald-300 font-medium text-xs flex items-center gap-1.5 transition-colors"
+                title="Encrypt binary chunks (AES-256-GCM) and sync to Turso"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{book.cloudSyncStatus === 'synced' ? 'Re-Sync Encrypted' : 'Encrypt to Turso'}</span>
+              </button>
+            )}
+          </div>
 
           <button
             onClick={handleSave}
             className="px-5 py-2 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold text-xs flex items-center gap-1.5 shadow-md transition-all"
           >
             <Check className="w-4 h-4" />
-            <span>Save Metadata & Thumbnail</span>
+            <span>Save Metadata &amp; Thumbnail</span>
           </button>
         </div>
       </div>

@@ -25,6 +25,10 @@ export async function getHabitLogs(): Promise<Record<string, HabitDayLog>> {
   return logs || {};
 }
 
+export async function saveHabitLogs(logs: Record<string, HabitDayLog>): Promise<void> {
+  await set(HABIT_KEY, logs);
+}
+
 export async function getHabitGoal(): Promise<HabitGoal> {
   const goal = await get<HabitGoal>(GOAL_KEY);
   return { ...defaultGoal, ...(goal || {}) };

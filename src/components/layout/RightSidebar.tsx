@@ -12,7 +12,8 @@ import {
   Copy, 
   Check, 
   FileText,
-  ChevronRight
+  ChevronRight,
+  X
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -25,6 +26,7 @@ interface RightSidebarProps {
   highlights: BookHighlight[];
   onSelectNoteByTitle: (title: string) => void;
   onSelectBookById: (id: string) => void;
+  onCloseMobile?: () => void;
   audioState?: {
     isPlaying: boolean;
     currentTime: number;
@@ -42,6 +44,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   highlights,
   onSelectNoteByTitle,
   onSelectBookById,
+  onCloseMobile,
   audioState
 }) => {
   const [copiedHighlightId, setCopiedHighlightId] = useState<string | null>(null);
@@ -61,11 +64,21 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   return (
     <div 
       id="obsidian-right-sidebar"
-      className="w-64 bg-[var(--bg-secondary)] border-l border-[var(--border-subtle)] flex flex-col h-full select-none text-xs shrink-0"
+      className="w-[min(20rem,84dvw)] md:w-64 bg-[var(--bg-secondary)] border-l border-[var(--border-subtle)] flex flex-col h-full select-none text-xs shrink-0 shadow-2xl md:shadow-none"
     >
       {/* Top Header */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)] font-semibold text-[11px] text-[var(--text-faint)] uppercase tracking-wider">
-        <span>Linked Context & Audio</span>
+      <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)] font-semibold text-[11px] text-[var(--text-faint)] uppercase tracking-wider safe-top">
+        <span>Linked Context &amp; Audio</span>
+        {onCloseMobile && (
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Close context panel"
+            className="md:hidden touch-target p-1 rounded text-[var(--text-muted)] hover:text-white flex items-center justify-center"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-4">

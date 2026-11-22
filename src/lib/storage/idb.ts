@@ -39,6 +39,30 @@ export const defaultSettings: WorkspaceSettings = {
   }
 };
 
+// Main-thread yield helper (Modern Web Guidance: break-up-long-tasks)
+export async function yieldToMain(): Promise<void> {
+  if (typeof window !== 'undefined' && 'scheduler' in window && typeof (window as any).scheduler?.yield === 'function') {
+    await (window as any).scheduler.yield();
+  } else {
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
+}
+
+// Serialize BOOKS_LIST writes to prevent read-modify-write race conditions during batch uploads
+let booksWriteQueue: Promise<void> = Promise.resolve();
+
+function enqueueBooksWrite(task: () => Promise<void>): Promise<void> {
+  const next = booksWriteQueue.then(task, task);
+  booksWriteQueue = next.catch(() => {});
+  return next;
+}
+
+// Strip transient in-memory Blob/ArrayBuffer references before persisting metadata list
+function sanitizeBookMetadata(book: Book): Book {
+  const { fileBlob: _fb, fileBuffer: _fbuf, ...meta } = book;
+  return meta;
+}
+
 // Books
 export async function getBooks(): Promise<Book[]> {
   const books = await get<Book[]>(KEYS.BOOKS_LIST);
@@ -46,28 +70,83 @@ export async function getBooks(): Promise<Book[]> {
 }
 
 export async function saveBook(book: Book): Promise<void> {
-  const books = await getBooks();
-  const existingIdx = books.findIndex(b => b.id === book.id);
-  if (existingIdx >= 0) {
-    books[existingIdx] = book;
-  } else {
-    books.unshift(book);
-  }
-  await set(KEYS.BOOKS_LIST, books);
+  const clean = sanitizeBookMetadata(book);
+  return enqueueBooksWrite(async () => {
+    const books = await getBooks();
+    const existingIdx = books.findIndex(b => b.id === clean.id);
+    if (existingIdx >= 0) {
+      books[existingIdx] = clean;
+    } else {
+      books.unshift(clean);
+    }
+    await set(KEYS.BOOKS_LIST, books);
+  });
 }
 
-export async function saveBookContent(bookId: string, buffer: ArrayBuffer): Promise<void> {
-  await set(`${KEYS.BOOK_PREFIX}${bookId}`, buffer);
+export async function saveBooksList(books: Book[]): Promise<void> {
+  const sanitized = books.map(sanitizeBookMetadata);
+  return enqueueBooksWrite(async () => {
+    await set(KEYS.BOOKS_LIST, sanitized);
+  });
+}
+
+export async function saveBooksBatch(incoming: Book[]): Promise<Book[]> {
+  let result: Book[] = [];
+  await enqueueBooksWrite(async () => {
+    const existing = await getBooks();
+    const map = new Map<string, Book>(existing.map(b => [b.id, b]));
+    // Preserve incoming order at top for newly added books while updating existing entries
+    const newOnes: Book[] = [];
+    for (const raw of incoming) {
+      const clean = sanitizeBookMetadata(raw);
+      if (map.has(clean.id)) {
+        map.set(clean.id, clean);
+      } else {
+        newOnes.push(clean);
+      }
+    }
+    result = [...newOnes, ...Array.from(map.values())];
+    await set(KEYS.BOOKS_LIST, result);
+  });
+  return result;
+}
+
+export async function saveBookContent(bookId: string, content: Blob | ArrayBuffer): Promise<void> {
+  await set(`${KEYS.BOOK_PREFIX}${bookId}`, content);
+}
+
+export async function getBookBlob(bookId: string, fallbackMimeType?: string): Promise<Blob | undefined> {
+  const stored = await get<Blob | ArrayBuffer>(`${KEYS.BOOK_PREFIX}${bookId}`);
+  if (!stored) return undefined;
+  if (stored instanceof Blob) {
+    if (!stored.type && fallbackMimeType) {
+      return stored.slice(0, stored.size, fallbackMimeType);
+    }
+    return stored;
+  }
+  return new Blob([stored], { type: fallbackMimeType || 'application/octet-stream' });
 }
 
 export async function getBookContent(bookId: string): Promise<ArrayBuffer | undefined> {
-  return await get<ArrayBuffer>(`${KEYS.BOOK_PREFIX}${bookId}`);
+  const stored = await get<Blob | ArrayBuffer>(`${KEYS.BOOK_PREFIX}${bookId}`);
+  if (!stored) return undefined;
+  if (stored instanceof Blob) {
+    return await stored.arrayBuffer();
+  }
+  return stored;
+}
+
+export async function hasBookContent(bookId: string): Promise<boolean> {
+  const allKeys = await keys();
+  return allKeys.includes(`${KEYS.BOOK_PREFIX}${bookId}`);
 }
 
 export async function deleteBook(bookId: string): Promise<void> {
-  const books = await getBooks();
-  const filtered = books.filter(b => b.id !== bookId);
-  await set(KEYS.BOOKS_LIST, filtered);
+  await enqueueBooksWrite(async () => {
+    const books = await getBooks();
+    const filtered = books.filter(b => b.id !== bookId);
+    await set(KEYS.BOOKS_LIST, filtered);
+  });
   await del(`${KEYS.BOOK_PREFIX}${bookId}`);
   await del(`${KEYS.HIGHLIGHTS_PREFIX}${bookId}`);
   await del(`${KEYS.TRANSCRIPT_PREFIX}${bookId}`);
@@ -137,7 +216,14 @@ export async function deleteNote(noteId: string): Promise<void> {
 // Settings
 export async function getSettings(): Promise<WorkspaceSettings> {
   const settings = await get<WorkspaceSettings>(KEYS.SETTINGS);
-  return { ...defaultSettings, ...(settings || {}) };
+  const merged = { ...defaultSettings, ...(settings || {}) };
+  if (!merged.tursoUrl?.trim() && defaultSettings.tursoUrl) {
+    merged.tursoUrl = defaultSettings.tursoUrl;
+  }
+  if (!merged.tursoAuthToken?.trim() && defaultSettings.tursoAuthToken) {
+    merged.tursoAuthToken = defaultSettings.tursoAuthToken;
+  }
+  return merged;
 }
 
 export async function saveSettings(settings: WorkspaceSettings): Promise<void> {

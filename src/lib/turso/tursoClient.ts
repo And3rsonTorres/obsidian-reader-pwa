@@ -1,28 +1,116 @@
 import { createClient, Client } from '@libsql/client/web';
 import { VaultNote } from '@/types/vault';
-import { Book, BookHighlight } from '@/types/book';
+import { Book } from '@/types/book';
 import { HabitDayLog } from '@/types/habit';
 import { SyncCodePayload } from '@/types/sync';
 import { WritingEntry, WritingProfile } from '@/types/writing';
 import { EncryptedPayload } from '@/lib/crypto/vaultCrypto';
-import { workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
+import {
+  workerEncryptData,
+  workerDecryptData,
+  workerEncryptChunk,
+  workerDecryptChunk
+} from '@/lib/workers/workerBridge';
+
+export const BOOK_CHUNK_SIZE = 512 * 1024; // 512KB per encrypted chunk for safe Turso HTTP payloads & low RAM
+export const MANAGED_TURSO_URL = 'managed://obsidian-cloud';
+export const MANAGED_TURSO_TOKEN = 'server-managed';
+
+export interface ManagedTursoClient {
+  readonly __managed: true;
+}
+
+export type VaultClient = Client | ManagedTursoClient;
+
+export function isManagedClient(client: VaultClient): client is ManagedTursoClient {
+  return Boolean((client as ManagedTursoClient)?.__managed);
+}
+
+export function isManagedTursoUrl(url?: string): boolean {
+  return (url || '').trim() === MANAGED_TURSO_URL;
+}
+
+export async function checkManagedTursoAvailable(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/vault-sync', { method: 'GET', cache: 'no-store' });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data?.configured);
+  } catch {
+    return false;
+  }
+}
+
+async function callManagedVault<T = any>(
+  action: string,
+  payload: Record<string, any> = {},
+  signal?: AbortSignal
+): Promise<T> {
+  const res = await fetch('/api/vault-sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...payload }),
+    signal
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Cloud vault sync error (${res.status})`);
+  }
+  return data as T;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + CHUNK)));
+  }
+  return typeof btoa === 'function' ? btoa(binary) : Buffer.from(bytes).toString('base64');
+}
+
+function toUint8Array(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  if (typeof value === 'string') {
+    const binary = typeof atob === 'function' ? atob(value) : Buffer.from(value, 'base64').toString('binary');
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+  throw new Error('Unsupported binary blob representation from Turso');
+}
 
 let cachedClient: Client | null = null;
 let cachedConfig: { url: string; authToken: string } | null = null;
 
-export function getTursoClient(url: string, authToken: string): Client {
-  if (cachedClient && cachedConfig?.url === url && cachedConfig?.authToken === authToken) {
+export function getTursoClient(url: string, authToken: string): VaultClient {
+  const cleanUrl = (url || '').trim();
+  const cleanToken = (authToken || '').trim();
+
+  if (cleanUrl === MANAGED_TURSO_URL) {
+    return { __managed: true };
+  }
+
+  if (cachedClient && cachedConfig?.url === cleanUrl && cachedConfig?.authToken === cleanToken) {
     return cachedClient;
   }
   cachedClient = createClient({
-    url: url.trim(),
-    authToken: authToken.trim()
+    url: cleanUrl,
+    authToken: cleanToken
   });
-  cachedConfig = { url, authToken };
+  cachedConfig = { url: cleanUrl, authToken: cleanToken };
   return cachedClient;
 }
 
-export async function initTursoSchema(client: Client): Promise<void> {
+export async function initTursoSchema(client: VaultClient): Promise<void> {
+  if (isManagedClient(client)) {
+    await callManagedVault('init_schema');
+    return;
+  }
+
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS encrypted_vault_notes (
       id TEXT PRIMARY KEY,
@@ -80,15 +168,46 @@ export async function initTursoSchema(client: Client): Promise<void> {
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS encrypted_book_chunks (
+      book_id TEXT NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      total_chunks INTEGER NOT NULL,
+      mime_type TEXT NOT NULL,
+      total_size INTEGER NOT NULL,
+      ciphertext BLOB NOT NULL,
+      iv BLOB NOT NULL,
+      salt BLOB NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (book_id, chunk_index)
+    );
   `);
 }
 
 // Notes Sync
 export async function syncNotesToTurso(
-  client: Client,
+  client: VaultClient,
   notes: VaultNote[],
   passphrase: string
 ): Promise<number> {
+  if (isManagedClient(client)) {
+    if (notes.length === 0) return 0;
+    const items = [];
+    for (const note of notes) {
+      const encrypted = await workerEncryptData(note, passphrase);
+      items.push({
+        id: note.id,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        salt: encrypted.salt,
+        version: encrypted.version,
+        updatedAt: note.updatedAt || Date.now()
+      });
+    }
+    const res = await callManagedVault<{ count: number }>('upsert_notes', { items });
+    return res.count ?? items.length;
+  }
+
   let count = 0;
   for (const note of notes) {
     const encrypted = await workerEncryptData(note, passphrase);
@@ -118,13 +237,15 @@ export async function syncNotesToTurso(
 }
 
 export async function fetchNotesFromTurso(
-  client: Client,
+  client: VaultClient,
   passphrase: string
 ): Promise<VaultNote[]> {
-  const result = await client.execute('SELECT * FROM encrypted_vault_notes ORDER BY updated_at DESC');
-  const decryptedNotes: VaultNote[] = [];
+  const rows = isManagedClient(client)
+    ? (await callManagedVault<{ rows: any[] }>('list_notes')).rows
+    : (await client.execute('SELECT * FROM encrypted_vault_notes ORDER BY updated_at DESC')).rows;
 
-  for (const row of result.rows) {
+  const decryptedNotes: VaultNote[] = [];
+  for (const row of rows) {
     const payload: EncryptedPayload = {
       ciphertext: row.ciphertext as string,
       iv: row.iv as string,
@@ -143,14 +264,33 @@ export async function fetchNotesFromTurso(
 
 // Books Sync
 export async function syncBooksToTurso(
-  client: Client,
+  client: VaultClient,
   books: Book[],
   passphrase: string
 ): Promise<number> {
+  if (isManagedClient(client)) {
+    if (books.length === 0) return 0;
+    const items = [];
+    for (const book of books) {
+      const { fileBlob: _fb, fileBuffer: _fbuf, ...metadata } = book;
+      const encrypted = await workerEncryptData(metadata, passphrase);
+      items.push({
+        id: book.id,
+        format: book.format,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        salt: encrypted.salt,
+        version: encrypted.version,
+        updatedAt: book.lastReadAt || Date.now()
+      });
+    }
+    const res = await callManagedVault<{ count: number }>('upsert_books', { items });
+    return res.count ?? items.length;
+  }
+
   let count = 0;
   for (const book of books) {
-    // Strip raw buffers before serializing to avoid huge network payloads in metadata table
-    const { fileBlob, fileBuffer, ...metadata } = book;
+    const { fileBlob: _fb, fileBuffer: _fbuf, ...metadata } = book;
     const encrypted = await workerEncryptData(metadata, passphrase);
     await client.execute({
       sql: `
@@ -180,13 +320,15 @@ export async function syncBooksToTurso(
 }
 
 export async function fetchBooksFromTurso(
-  client: Client,
+  client: VaultClient,
   passphrase: string
 ): Promise<Book[]> {
-  const result = await client.execute('SELECT * FROM encrypted_books ORDER BY updated_at DESC');
-  const decryptedBooks: Book[] = [];
+  const rows = isManagedClient(client)
+    ? (await callManagedVault<{ rows: any[] }>('list_books')).rows
+    : (await client.execute('SELECT * FROM encrypted_books ORDER BY updated_at DESC')).rows;
 
-  for (const row of result.rows) {
+  const decryptedBooks: Book[] = [];
+  for (const row of rows) {
     const payload: EncryptedPayload = {
       ciphertext: row.ciphertext as string,
       iv: row.iv as string,
@@ -203,12 +345,304 @@ export async function fetchBooksFromTurso(
   return decryptedBooks;
 }
 
+export interface EncryptedUploadOptions {
+  onProgress?: (percent: number, uploadedChunks: number, totalChunks: number) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Streams a book Blob in 512KB AES-256-GCM encrypted chunks (with AAD) to Turso.
+ * Idempotent & resumable: inspects already-uploaded chunk_index rows and resumes cleanly.
+ */
+export async function uploadEncryptedBookToTurso(
+  client: VaultClient,
+  book: Book,
+  blob: Blob,
+  passphrase: string,
+  options: EncryptedUploadOptions = {}
+): Promise<{ totalChunks: number; skippedChunks: number; aborted: boolean }> {
+  await initTursoSchema(client);
+
+  const totalSize = blob.size;
+  const totalChunks = Math.max(1, Math.ceil(totalSize / BOOK_CHUNK_SIZE));
+  const mimeType = book.mimeType || blob.type || 'application/octet-stream';
+
+  const existingRows = isManagedClient(client)
+    ? (await callManagedVault<{ rows: any[] }>('get_book_chunks_meta', { bookId: book.id }, options.signal)).rows
+    : (
+        await client.execute({
+          sql: 'SELECT chunk_index, total_chunks, total_size, salt FROM encrypted_book_chunks WHERE book_id = ?',
+          args: [book.id]
+        })
+      ).rows;
+
+  const uploadedIndices = new Set<number>();
+  let salt: Uint8Array | null = null;
+  let needsReset = false;
+
+  for (const row of existingRows) {
+    const rowTotalChunks = Number(row.total_chunks);
+    const rowTotalSize = Number(row.total_size);
+    if (rowTotalChunks !== totalChunks || rowTotalSize !== totalSize) {
+      needsReset = true;
+      break;
+    }
+    uploadedIndices.add(Number(row.chunk_index));
+    if (!salt && row.salt) {
+      salt = toUint8Array(row.salt);
+    }
+  }
+
+  if (needsReset) {
+    if (isManagedClient(client)) {
+      await callManagedVault('delete_book_chunks', { bookId: book.id }, options.signal);
+    } else {
+      await client.execute({
+        sql: 'DELETE FROM encrypted_book_chunks WHERE book_id = ?',
+        args: [book.id]
+      });
+    }
+    uploadedIndices.clear();
+    salt = null;
+  }
+
+  if (!salt) {
+    salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  }
+
+  let completed = uploadedIndices.size;
+  const skippedChunks = completed;
+  options.onProgress?.(Math.min(100, Math.round((completed / totalChunks) * 100)), completed, totalChunks);
+
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+    if (options.signal?.aborted) {
+      return { totalChunks, skippedChunks, aborted: true };
+    }
+    if (uploadedIndices.has(chunkIndex)) {
+      continue;
+    }
+
+    const start = chunkIndex * BOOK_CHUNK_SIZE;
+    const end = Math.min(totalSize, start + BOOK_CHUNK_SIZE);
+    const chunkBuffer = await blob.slice(start, end).arrayBuffer();
+    const aad = `${book.id}:${chunkIndex}:${totalChunks}`;
+
+    const encrypted = await workerEncryptChunk(chunkBuffer, passphrase, salt, aad);
+
+    if (options.signal?.aborted) {
+      return { totalChunks, skippedChunks, aborted: true };
+    }
+
+    if (isManagedClient(client)) {
+      await callManagedVault(
+        'upsert_book_chunk',
+        {
+          bookId: book.id,
+          chunkIndex,
+          totalChunks,
+          mimeType,
+          totalSize,
+          ciphertext: uint8ToBase64(encrypted.ciphertext),
+          iv: uint8ToBase64(encrypted.iv),
+          salt: uint8ToBase64(encrypted.salt)
+        },
+        options.signal
+      );
+    } else {
+      await client.execute({
+        sql: `
+          INSERT INTO encrypted_book_chunks
+            (book_id, chunk_index, total_chunks, mime_type, total_size, ciphertext, iv, salt, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(book_id, chunk_index) DO UPDATE SET
+            total_chunks = excluded.total_chunks,
+            mime_type = excluded.mime_type,
+            total_size = excluded.total_size,
+            ciphertext = excluded.ciphertext,
+            iv = excluded.iv,
+            salt = excluded.salt,
+            updated_at = excluded.updated_at
+        `,
+        args: [
+          book.id,
+          chunkIndex,
+          totalChunks,
+          mimeType,
+          totalSize,
+          encrypted.ciphertext,
+          encrypted.iv,
+          encrypted.salt,
+          Date.now()
+        ]
+      });
+    }
+
+    completed++;
+    options.onProgress?.(Math.min(100, Math.round((completed / totalChunks) * 100)), completed, totalChunks);
+  }
+
+  const updatedBookMeta: Book = {
+    ...book,
+    mimeType,
+    cloudSyncStatus: 'synced',
+    cloudSyncProgress: 100,
+    cloudChunksCount: totalChunks
+  };
+  await syncBooksToTurso(client, [updatedBookMeta], passphrase);
+
+  return { totalChunks, skippedChunks, aborted: false };
+}
+
+/**
+ * Streams and decrypts an encrypted book's chunks from Turso on demand.
+ * Verifies AES-256-GCM AAD on every chunk before assembling the final Blob.
+ */
+export async function downloadEncryptedBookFromTurso(
+  client: VaultClient,
+  bookId: string,
+  passphrase: string,
+  onProgress?: (percent: number, downloadedChunks: number, totalChunks: number) => void,
+  signal?: AbortSignal
+): Promise<Blob | null> {
+  await initTursoSchema(client);
+
+  let count = 0;
+  let totalChunks = 0;
+  let mimeType = 'application/octet-stream';
+
+  if (isManagedClient(client)) {
+    const meta = await callManagedVault<{ cnt: number; total: number; mime: string }>(
+      'get_book_chunk_summary',
+      { bookId },
+      signal
+    );
+    count = Number(meta.cnt || 0);
+    totalChunks = Number(meta.total || 0);
+    mimeType = meta.mime || 'application/octet-stream';
+  } else {
+    const metaRes = await client.execute({
+      sql: 'SELECT COUNT(*) AS cnt, MAX(total_chunks) AS total, MAX(mime_type) AS mime FROM encrypted_book_chunks WHERE book_id = ?',
+      args: [bookId]
+    });
+    const row = metaRes.rows[0];
+    count = Number(row?.cnt || 0);
+    totalChunks = Number(row?.total || 0);
+    mimeType = (row?.mime as string) || 'application/octet-stream';
+  }
+
+  if (count === 0 || totalChunks === 0 || count < totalChunks) {
+    return null;
+  }
+
+  const decryptedParts: ArrayBuffer[] = [];
+
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+    if (signal?.aborted) return null;
+
+    let ciphertext: Uint8Array;
+    let iv: Uint8Array;
+    let salt: Uint8Array;
+
+    if (isManagedClient(client)) {
+      const cData = await callManagedVault<{ found: boolean; ciphertext: string; iv: string; salt: string }>(
+        'get_book_chunk',
+        { bookId, chunkIndex },
+        signal
+      );
+      if (!cData.found) {
+        throw new Error(`Missing encrypted chunk ${chunkIndex}/${totalChunks} for book ${bookId}`);
+      }
+      ciphertext = toUint8Array(cData.ciphertext);
+      iv = toUint8Array(cData.iv);
+      salt = toUint8Array(cData.salt);
+    } else {
+      const chunkRes = await client.execute({
+        sql: 'SELECT ciphertext, iv, salt FROM encrypted_book_chunks WHERE book_id = ? AND chunk_index = ?',
+        args: [bookId, chunkIndex]
+      });
+      if (chunkRes.rows.length === 0) {
+        throw new Error(`Missing encrypted chunk ${chunkIndex}/${totalChunks} for book ${bookId}`);
+      }
+      const cRow = chunkRes.rows[0];
+      ciphertext = toUint8Array(cRow.ciphertext);
+      iv = toUint8Array(cRow.iv);
+      salt = toUint8Array(cRow.salt);
+    }
+
+    const aad = `${bookId}:${chunkIndex}:${totalChunks}`;
+    const plainBuffer = await workerDecryptChunk(ciphertext, iv, salt, passphrase, aad);
+    decryptedParts.push(plainBuffer);
+
+    onProgress?.(Math.min(100, Math.round(((chunkIndex + 1) / totalChunks) * 100)), chunkIndex + 1, totalChunks);
+  }
+
+  return new Blob(decryptedParts, { type: mimeType });
+}
+
+/**
+ * Returns the set of book IDs that have complete encrypted binaries stored in Turso.
+ */
+export async function getSyncedBookIdsFromTurso(client: VaultClient): Promise<Set<string>> {
+  try {
+    await initTursoSchema(client);
+    if (isManagedClient(client)) {
+      const res = await callManagedVault<{ ids: string[] }>('list_synced_book_ids');
+      return new Set<string>(res.ids || []);
+    }
+    const res = await client.execute(
+      'SELECT book_id, COUNT(*) AS cnt, MAX(total_chunks) AS total FROM encrypted_book_chunks GROUP BY book_id'
+    );
+    const synced = new Set<string>();
+    for (const row of res.rows) {
+      if (Number(row.cnt) >= Number(row.total) && Number(row.total) > 0) {
+        synced.add(String(row.book_id));
+      }
+    }
+    return synced;
+  } catch {
+    return new Set<string>();
+  }
+}
+
+export async function deleteBookChunksFromTurso(client: VaultClient, bookId: string): Promise<void> {
+  try {
+    if (isManagedClient(client)) {
+      await callManagedVault('delete_book_chunks', { bookId });
+      return;
+    }
+    await client.execute({
+      sql: 'DELETE FROM encrypted_book_chunks WHERE book_id = ?',
+      args: [bookId]
+    });
+  } catch (err) {
+    console.warn('Failed to delete encrypted book chunks from Turso:', err);
+  }
+}
+
 // Habits Sync
 export async function syncHabitsToTurso(
-  client: Client,
+  client: VaultClient,
   habits: HabitDayLog[],
   passphrase: string
 ): Promise<number> {
+  if (isManagedClient(client)) {
+    if (habits.length === 0) return 0;
+    const items = [];
+    for (const log of habits) {
+      const encrypted = await workerEncryptData(log, passphrase);
+      items.push({
+        id: log.id,
+        date: log.date,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        salt: encrypted.salt,
+        version: encrypted.version
+      });
+    }
+    const res = await callManagedVault<{ count: number }>('upsert_habits', { items });
+    return res.count ?? items.length;
+  }
+
   let count = 0;
   for (const log of habits) {
     const encrypted = await workerEncryptData(log, passphrase);
@@ -240,13 +674,15 @@ export async function syncHabitsToTurso(
 }
 
 export async function fetchHabitsFromTurso(
-  client: Client,
+  client: VaultClient,
   passphrase: string
 ): Promise<HabitDayLog[]> {
-  const result = await client.execute('SELECT * FROM encrypted_habit_logs ORDER BY date DESC');
-  const decryptedHabits: HabitDayLog[] = [];
+  const rows = isManagedClient(client)
+    ? (await callManagedVault<{ rows: any[] }>('list_habits')).rows
+    : (await client.execute('SELECT * FROM encrypted_habit_logs ORDER BY date DESC')).rows;
 
-  for (const row of result.rows) {
+  const decryptedHabits: HabitDayLog[] = [];
+  for (const row of rows) {
     const payload: EncryptedPayload = {
       ciphertext: row.ciphertext as string,
       iv: row.iv as string,
@@ -270,11 +706,21 @@ export interface EncryptedWritingStateBundle {
 }
 
 export async function syncWritingStateToTurso(
-  client: Client,
+  client: VaultClient,
   state: EncryptedWritingStateBundle,
   passphrase: string
 ): Promise<boolean> {
   const encrypted = await workerEncryptData(state, passphrase);
+  if (isManagedClient(client)) {
+    await callManagedVault('upsert_writing_state', {
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      salt: encrypted.salt,
+      version: encrypted.version
+    });
+    return true;
+  }
+
   await client.execute({
     sql: `
       INSERT INTO encrypted_writing_state (id, ciphertext, iv, salt, version, updated_at)
@@ -299,15 +745,23 @@ export async function syncWritingStateToTurso(
 }
 
 export async function fetchWritingStateFromTurso(
-  client: Client,
+  client: VaultClient,
   passphrase: string
 ): Promise<EncryptedWritingStateBundle | null> {
-  const result = await client.execute({
-    sql: 'SELECT * FROM encrypted_writing_state WHERE id = ?',
-    args: ['atelier_primary_state']
-  });
-  if (result.rows.length === 0) return null;
-  const row = result.rows[0];
+  let row: any = null;
+  if (isManagedClient(client)) {
+    const res = await callManagedVault<{ found: boolean; row?: any }>('get_writing_state');
+    if (!res.found || !res.row) return null;
+    row = res.row;
+  } else {
+    const result = await client.execute({
+      sql: 'SELECT * FROM encrypted_writing_state WHERE id = ?',
+      args: ['atelier_primary_state']
+    });
+    if (result.rows.length === 0) return null;
+    row = result.rows[0];
+  }
+
   const payload: EncryptedPayload = {
     ciphertext: row.ciphertext as string,
     iv: row.iv as string,
@@ -324,15 +778,26 @@ export async function fetchWritingStateFromTurso(
 
 // Device Sync Session Pairing
 export async function createDeviceSyncSession(
-  client: Client,
+  client: VaultClient,
   code: string,
   payload: SyncCodePayload,
   pin: string
 ): Promise<boolean> {
   await initTursoSchema(client);
   const encrypted = await workerEncryptData(payload, pin);
+
+  if (isManagedClient(client)) {
+    await callManagedVault('upsert_sync_session', {
+      code: code.toUpperCase().trim(),
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      salt: encrypted.salt
+    });
+    return true;
+  }
+
   const now = Date.now();
-  const expiresAt = now + 15 * 60 * 1000; // 15 minutes TTL
+  const expiresAt = now + 15 * 60 * 1000;
 
   await client.execute({
     sql: `
@@ -358,22 +823,28 @@ export async function createDeviceSyncSession(
 }
 
 export async function redeemDeviceSyncSession(
-  client: Client,
+  client: VaultClient,
   code: string,
   pin: string
 ): Promise<SyncCodePayload | null> {
   await initTursoSchema(client);
-  const now = Date.now();
-  const result = await client.execute({
-    sql: 'SELECT * FROM device_sync_sessions WHERE code = ? AND expires_at > ?',
-    args: [code.toUpperCase().trim(), now]
-  });
+  let row: any = null;
 
-  if (result.rows.length === 0) {
-    return null;
+  if (isManagedClient(client)) {
+    const res = await callManagedVault<{ found: boolean; row?: any }>('get_sync_session', {
+      code: code.toUpperCase().trim()
+    });
+    if (!res.found || !res.row) return null;
+    row = res.row;
+  } else {
+    const result = await client.execute({
+      sql: 'SELECT * FROM device_sync_sessions WHERE code = ? AND expires_at > ?',
+      args: [code.toUpperCase().trim(), Date.now()]
+    });
+    if (result.rows.length === 0) return null;
+    row = result.rows[0];
   }
 
-  const row = result.rows[0];
   const payload: EncryptedPayload = {
     ciphertext: row.encrypted_payload as string,
     iv: row.iv as string,
@@ -382,52 +853,116 @@ export async function redeemDeviceSyncSession(
   };
 
   try {
-    const decrypted = await workerDecryptData<SyncCodePayload>(payload, pin);
-    return decrypted;
+    return await workerDecryptData<SyncCodePayload>(payload, pin);
   } catch (err) {
     console.error('Failed to decrypt device sync session with provided code/pin', err);
     throw new Error('Incorrect sync code or pairing PIN');
   }
 }
 
-// Direct URL/QR Code Serialization (fallback or direct device-to-device)
+// Zero-knowledge Next.js Relay API (lets fresh devices redeem 6-char codes with zero pre-config)
+export async function registerRelaySyncSession(
+  code: string,
+  payload: SyncCodePayload,
+  pin: string
+): Promise<boolean> {
+  const encrypted = await workerEncryptData(payload, pin);
+  const res = await fetch('/api/device-sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      code: code.toUpperCase().trim(),
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      salt: encrypted.salt,
+      version: encrypted.version
+    })
+  });
+  return res.ok;
+}
+
+export async function redeemRelaySyncSession(
+  code: string,
+  pin: string
+): Promise<SyncCodePayload | null> {
+  const res = await fetch(`/api/device-sync?code=${encodeURIComponent(code.toUpperCase().trim())}`);
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!data?.found || !data?.session) return null;
+
+  const encrypted: EncryptedPayload = {
+    ciphertext: data.session.ciphertext,
+    iv: data.session.iv,
+    salt: data.session.salt,
+    version: Number(data.session.version) || 1
+  };
+  return await workerDecryptData<SyncCodePayload>(encrypted, pin);
+}
+
+// Extract raw sync token if user pasted a full Magic Link URL (e.g. https://.../#sync=... or ?sync=...)
+export function extractSyncTokenFromInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      const parsed = new URL(trimmed);
+      if (parsed.hash) {
+        const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+        const hSync = hashParams.get('sync') || hashParams.get('code');
+        if (hSync) return hSync.trim();
+      }
+      const qSync = parsed.searchParams.get('sync') || parsed.searchParams.get('code');
+      if (qSync) return qSync.trim();
+    }
+  } catch {
+    // Not a URL, treat as raw code or direct sync key
+  }
+  return trimmed.replace(/^#?(?:sync|code)=/i, '').trim();
+}
+
+// Direct URL/QR Code Serialization (compact UTF-8 Base64URL, immune to serverless cold starts)
 export function encodeDirectSyncCode(payload: SyncCodePayload): string {
   try {
-    const jsonStr = JSON.stringify(payload);
-    // Base64 URL-safe encode
-    if (typeof window !== 'undefined') {
-      return window.btoa(encodeURIComponent(jsonStr))
-        .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/, '');
-    }
-    return Buffer.from(encodeURIComponent(jsonStr)).toString('base64url');
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
+    const base64 = uint8ToBase64(jsonBytes);
+    return `OBSYNC1_${base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
   } catch (e) {
     console.error('Failed to encode direct sync code', e);
     return '';
   }
 }
 
-export function decodeDirectSyncCode(codeStr: string): SyncCodePayload | null {
+export function decodeDirectSyncCode(rawInput: string): SyncCodePayload | null {
   try {
-    let base64 = codeStr.replace(/-/g, '+').replace(/_/g, '/');
+    const extracted = extractSyncTokenFromInput(rawInput);
+    if (!extracted) return null;
+
+    const isV1Prefixed = extracted.startsWith('OBSYNC1_');
+    const token = isV1Prefixed ? extracted.slice('OBSYNC1_'.length) : extracted;
+    if (token.length < 16) return null;
+
+    let base64 = token.replace(/-/g, '+').replace(/_/g, '/');
     while (base64.length % 4) {
       base64 += '=';
     }
+
     let jsonStr = '';
-    if (typeof window !== 'undefined') {
-      jsonStr = decodeURIComponent(window.atob(base64));
+    if (isV1Prefixed) {
+      const binary = typeof atob === 'function' ? atob(base64) : Buffer.from(base64, 'base64').toString('binary');
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      jsonStr = new TextDecoder().decode(bytes);
     } else {
-      jsonStr = decodeURIComponent(Buffer.from(base64, 'base64').toString('utf-8'));
+      const decoded = typeof atob === 'function' ? atob(base64) : Buffer.from(base64, 'base64').toString('utf-8');
+      jsonStr = decoded.startsWith('%7B') ? decodeURIComponent(decoded) : decoded;
     }
+
     const parsed = JSON.parse(jsonStr) as SyncCodePayload;
-    if (parsed && parsed.version) {
+    if (parsed && parsed.version && (parsed.tursoUrl || parsed.tursoAuthToken || parsed.encryptionPassphrase)) {
       return parsed;
     }
     return null;
-  } catch (e) {
-    console.error('Failed to decode direct sync code', e);
+  } catch {
     return null;
   }
 }
-
