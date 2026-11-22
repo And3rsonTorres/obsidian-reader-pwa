@@ -1036,7 +1036,10 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
                 <div className="flex items-center gap-2">
                   <Compass className="w-4 h-4 text-amber-400" />
                   <h2 id="daily-quests-heading" className="text-sm font-bold text-[var(--text-normal)]">
-                    Today’s Writing Quests ({temporalCtx.weekdayName}, {formatPlainDateDisplay(temporalCtx.todayIso, { month: 'short', day: 'numeric' })})
+                    Today’s Writing Quests ({temporalCtx.weekdayName}
+                    {temporalCtx.todayIso
+                      ? `, ${formatPlainDateDisplay(temporalCtx.todayIso, { month: 'short', day: 'numeric' })}`
+                      : ''})
                   </h2>
                 </div>
                 <span className="text-xs text-[var(--text-faint)]">

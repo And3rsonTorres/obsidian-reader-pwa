@@ -797,18 +797,23 @@ export function generateWeeklyAssessmentIcs(entries: WritingEntry[]): string {
   dtStampUtc = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
 
   if (T?.Now?.zonedDateTimeISO) {
-    const nowZdt = T.Now.zonedDateTimeISO(tz);
-    const todayPd = nowZdt.toPlainDate();
-    const daysUntilSunday = todayPd.dayOfWeek === 7 ? 7 : 7 - todayPd.dayOfWeek;
-    const nextSunZdt = todayPd
-      .add({ days: daysUntilSunday })
-      .toZonedDateTime({ timeZone: tz, plainTime: T.PlainTime.from('09:00') }, { disambiguation: 'compatible' });
-    const endSunZdt = nextSunZdt.add({ minutes: 15 });
-    const fmtZdt = (z: { year: number; month: number; day: number; hour: number; minute: number }) =>
-      `${z.year}${pad(z.month)}${pad(z.day)}T${pad(z.hour)}${pad(z.minute)}00`;
-    startLocalStr = fmtZdt(nextSunZdt);
-    endLocalStr = fmtZdt(endSunZdt);
-  } else {
+    try {
+      const nowZdt = T.Now.zonedDateTimeISO(tz);
+      const todayPd = nowZdt.toPlainDate();
+      const daysUntilSunday = todayPd.dayOfWeek === 7 ? 7 : 7 - todayPd.dayOfWeek;
+      const nextSunZdt = todayPd
+        .add({ days: daysUntilSunday })
+        .toZonedDateTime({ timeZone: tz, plainTime: T.PlainTime.from('09:00') });
+      const endSunZdt = nextSunZdt.add({ minutes: 15 });
+      const fmtZdt = (z: { year: number; month: number; day: number; hour: number; minute: number }) =>
+        `${z.year}${pad(z.month)}${pad(z.day)}T${pad(z.hour)}${pad(z.minute)}00`;
+      startLocalStr = fmtZdt(nextSunZdt);
+      endLocalStr = fmtZdt(endSunZdt);
+    } catch {
+      startLocalStr = '';
+    }
+  }
+  if (!startLocalStr) {
     const nextSunday = new Date(now);
     const daysUntilSunday = (7 - nextSunday.getDay()) % 7 || 7;
     nextSunday.setDate(nextSunday.getDate() + daysUntilSunday);

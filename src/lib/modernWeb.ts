@@ -166,14 +166,23 @@ export function getLocalTodayIso(timeZone?: string): string {
   return `${y}-${m}-${d}`;
 }
 
+const ISO_PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 /**
  * Adds or subtracts calendar days from a YYYY-MM-DD PlainDate string without UTC drift.
  */
 export function shiftPlainDate(isoDate: string, deltaDays: number): string {
+  if (!isoDate || !ISO_PLAIN_DATE_RE.test(isoDate)) {
+    return '';
+  }
   const T = getTemporal();
   if (T?.PlainDate) {
-    const pd = T.PlainDate.from(isoDate);
-    return (deltaDays >= 0 ? pd.add({ days: deltaDays }) : pd.subtract({ days: Math.abs(deltaDays) })).toString();
+    try {
+      const pd = T.PlainDate.from(isoDate);
+      return (deltaDays >= 0 ? pd.add({ days: deltaDays }) : pd.subtract({ days: Math.abs(deltaDays) })).toString();
+    } catch {
+      // Fall through to safe local calendar arithmetic
+    }
   }
   const [y, m, d] = isoDate.split('-').map(Number);
   const dt = new Date(y, (m || 1) - 1, (d || 1) + deltaDays);
@@ -184,11 +193,18 @@ export function shiftPlainDate(isoDate: string, deltaDays: number): string {
  * Computes exact signed calendar days between two YYYY-MM-DD PlainDate strings.
  */
 export function daysBetweenPlainDates(startIso: string, endIso: string): number {
+  if (!startIso || !endIso || !ISO_PLAIN_DATE_RE.test(startIso) || !ISO_PLAIN_DATE_RE.test(endIso)) {
+    return 0;
+  }
   const T = getTemporal();
   if (T?.PlainDate) {
-    const a = T.PlainDate.from(startIso);
-    const b = T.PlainDate.from(endIso);
-    return a.until(b, { largestUnit: 'day' }).days;
+    try {
+      const a = T.PlainDate.from(startIso);
+      const b = T.PlainDate.from(endIso);
+      return a.until(b, { largestUnit: 'day' }).days;
+    } catch {
+      // Fall through to safe UTC midnight arithmetic
+    }
   }
   const [y1, m1, d1] = startIso.split('-').map(Number);
   const [y2, m2, d2] = endIso.split('-').map(Number);
@@ -205,16 +221,16 @@ export function formatLocalizedDuration(totalSeconds: number, style: 'short' | '
   const safeSec = Math.max(0, Math.round(totalSeconds));
   const T = getTemporal();
   if (T?.Duration) {
-    const dur = T.Duration.from({ seconds: safeSec }).round({
-      largestUnit: safeSec >= 3600 ? 'hour' : 'minute',
-      smallestUnit: safeSec >= 60 ? 'minute' : 'second',
-    });
-    if (typeof dur.toLocaleString === 'function') {
-      try {
+    try {
+      const dur = T.Duration.from({ seconds: safeSec }).round({
+        largestUnit: safeSec >= 3600 ? 'hour' : 'minute',
+        smallestUnit: safeSec >= 60 ? 'minute' : 'second',
+      });
+      if (typeof dur.toLocaleString === 'function') {
         return dur.toLocaleString(undefined, { style });
-      } catch {
-        // fall through
       }
+    } catch {
+      // fall through
     }
   }
   const IntlAny = Intl as unknown as {
@@ -245,11 +261,16 @@ export function formatLocalizedDuration(totalSeconds: number, style: 'short' | '
  * Formats an epoch timestamp or ZonedDateTime in the user's locale without manual padding.
  */
 export function formatLocalTimeFromEpoch(epochMs: number, timeZone?: string): string {
+  if (!Number.isFinite(epochMs)) return '--:--';
   const tz = timeZone || getUserTimeZone();
   const T = getTemporal();
   if (T?.Instant) {
-    const zdt = T.Instant.fromEpochMilliseconds(epochMs).toZonedDateTimeISO(tz);
-    return zdt.toLocaleString(undefined, { hour: 'numeric', minute: '2-digit' });
+    try {
+      const zdt = T.Instant.fromEpochMilliseconds(Math.trunc(epochMs)).toZonedDateTimeISO(tz);
+      return zdt.toLocaleString(undefined, { hour: 'numeric', minute: '2-digit' });
+    } catch {
+      // Fall through to Date formatting
+    }
   }
   return new Date(epochMs).toLocaleTimeString(undefined, {
     hour: 'numeric',
@@ -265,9 +286,16 @@ export function formatPlainDateDisplay(
   isoDate: string,
   options: Intl.DateTimeFormatOptions = { weekday: 'short', month: 'short', day: 'numeric' }
 ): string {
+  if (!isoDate || !ISO_PLAIN_DATE_RE.test(isoDate)) {
+    return '';
+  }
   const T = getTemporal();
   if (T?.PlainDate) {
-    return T.PlainDate.from(isoDate).toLocaleString(undefined, options);
+    try {
+      return T.PlainDate.from(isoDate).toLocaleString(undefined, options);
+    } catch {
+      // Fall through to safe local Date formatting
+    }
   }
   const [y, m, d] = isoDate.split('-').map(Number);
   return new Date(y, (m || 1) - 1, d || 1).toLocaleDateString(undefined, options);
@@ -285,88 +313,92 @@ export function getTemporalContext(lastWeeklyAssessmentDate?: string): TemporalC
   const T = getTemporal();
 
   if (T?.Now?.zonedDateTimeISO) {
-    const nowZdt = T.Now.zonedDateTimeISO(timeZone);
-    const todayPd = nowZdt.toPlainDate();
-    const todayIso = todayPd.toString();
-    const hour: number = nowZdt.hour;
-    const minute: number = nowZdt.minute;
-    const weekdayIndex: number = todayPd.dayOfWeek; // 1 = Mon ... 7 = Sun
+    try {
+      const nowZdt = T.Now.zonedDateTimeISO(timeZone);
+      const todayPd = nowZdt.toPlainDate();
+      const todayIso = todayPd.toString();
+      const hour: number = nowZdt.hour;
+      const minute: number = nowZdt.minute;
+      const weekdayIndex: number = todayPd.dayOfWeek; // 1 = Mon ... 7 = Sun
 
-    const phase: TimeOfDayPhase =
-      hour >= 5 && hour < 12
-        ? 'morning'
-        : hour >= 12 && hour < 17
-        ? 'afternoon'
-        : hour >= 17 && hour < 22
-        ? 'evening'
-        : 'late-night';
+      const phase: TimeOfDayPhase =
+        hour >= 5 && hour < 12
+          ? 'morning'
+          : hour >= 12 && hour < 17
+          ? 'afternoon'
+          : hour >= 17 && hour < 22
+          ? 'evening'
+          : 'late-night';
 
-    const greeting =
-      phase === 'morning'
-        ? 'Morning Writing Desk'
-        : phase === 'afternoon'
-        ? 'Afternoon Focus Session'
-        : phase === 'evening'
-        ? 'Evening Reflection Studio'
-        : 'Late-Night Quiet Drafts';
+      const greeting =
+        phase === 'morning'
+          ? 'Morning Writing Desk'
+          : phase === 'afternoon'
+          ? 'Afternoon Focus Session'
+          : phase === 'evening'
+          ? 'Evening Reflection Studio'
+          : 'Late-Night Quiet Drafts';
 
-    // DST-safe countdown until tomorrow 00:00 in the user's IANA time zone
-    const nextMidnight = todayPd.add({ days: 1 }).toZonedDateTime({
-      timeZone,
-      plainTime: T.PlainTime.from('00:00'),
-    });
-    const untilMidnight = nowZdt.until(nextMidnight, { largestUnit: 'hour', smallestUnit: 'minute' });
-    const timeUntilResetLabel =
-      typeof untilMidnight.toLocaleString === 'function'
-        ? untilMidnight.toLocaleString(undefined, { style: 'short' })
-        : `${untilMidnight.hours}h ${untilMidnight.minutes}m`;
+      // DST-safe countdown until tomorrow 00:00 in the user's IANA time zone
+      const nextMidnight = todayPd.add({ days: 1 }).toZonedDateTime({
+        timeZone,
+        plainTime: T.PlainTime.from('00:00'),
+      });
+      const untilMidnight = nowZdt.until(nextMidnight, { largestUnit: 'hour', smallestUnit: 'minute' });
+      const timeUntilResetLabel =
+        typeof untilMidnight.toLocaleString === 'function'
+          ? untilMidnight.toLocaleString(undefined, { style: 'short' })
+          : `${untilMidnight.hours}h ${untilMidnight.minutes}m`;
 
-    // Next Sunday 09:00 in user's IANA time zone (DST-safe via compatible disambiguation)
-    const daysToSunday = weekdayIndex === 7 ? 0 : 7 - weekdayIndex;
-    let nextSundayPd = todayPd.add({ days: daysToSunday });
-    let nextSundayZdt = nextSundayPd.toZonedDateTime(
-      { timeZone, plainTime: T.PlainTime.from('09:00') },
-      { disambiguation: 'compatible' }
-    );
-    if (T.ZonedDateTime.compare(nextSundayZdt, nowZdt) <= 0) {
-      nextSundayPd = nextSundayPd.add({ days: 7 });
-      nextSundayZdt = nextSundayPd.toZonedDateTime(
-        { timeZone, plainTime: T.PlainTime.from('09:00') },
-        { disambiguation: 'compatible' }
-      );
+      // Next Sunday 09:00 in user's IANA time zone (DST-safe via compatible disambiguation)
+      const daysToSunday = weekdayIndex === 7 ? 0 : 7 - weekdayIndex;
+      let nextSundayPd = todayPd.add({ days: daysToSunday });
+      let nextSundayZdt = nextSundayPd.toZonedDateTime({
+        timeZone,
+        plainTime: T.PlainTime.from('09:00'),
+      });
+      if (T.ZonedDateTime.compare(nextSundayZdt, nowZdt) <= 0) {
+        nextSundayPd = nextSundayPd.add({ days: 7 });
+        nextSundayZdt = nextSundayPd.toZonedDateTime({
+          timeZone,
+          plainTime: T.PlainTime.from('09:00'),
+        });
+      }
+
+      const untilWeekly = nowZdt.until(nextSundayZdt, { largestUnit: 'day', smallestUnit: 'hour' });
+      const nextWeeklyRitualLabel =
+        typeof untilWeekly.toLocaleString === 'function'
+          ? `In ${untilWeekly.toLocaleString(undefined, { style: 'short' })}`
+          : `In ${untilWeekly.days}d ${untilWeekly.hours}h`;
+
+      const daysSinceLastWeekly = lastWeeklyAssessmentDate
+        ? daysBetweenPlainDates(lastWeeklyAssessmentDate, todayIso)
+        : 99;
+      const isWeeklyRitualDay = weekdayIndex === 7 || daysSinceLastWeekly >= 7;
+
+      return {
+        timeZone,
+        todayIso,
+        weekdayName: todayPd.toLocaleString(undefined, { weekday: 'long' }),
+        weekdayIndex,
+        dayOfMonth: todayPd.day,
+        monthName: todayPd.toLocaleString(undefined, { month: 'long' }),
+        year: todayPd.year,
+        hour,
+        minute,
+        formattedDate: todayPd.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
+        formattedTime: nowZdt.toLocaleString(undefined, { hour: 'numeric', minute: '2-digit' }),
+        phase,
+        greeting,
+        isWeekend: weekdayIndex === 6 || weekdayIndex === 7,
+        isWeeklyRitualDay,
+        nextWeeklyRitualLabel,
+        nextWeeklyRitualZdtIso: nextSundayZdt.toString(),
+        timeUntilResetLabel,
+      };
+    } catch (err) {
+      console.warn('Temporal context fallback:', err);
     }
-
-    const untilWeekly = nowZdt.until(nextSundayZdt, { largestUnit: 'day', smallestUnit: 'hour' });
-    const nextWeeklyRitualLabel =
-      typeof untilWeekly.toLocaleString === 'function'
-        ? `In ${untilWeekly.toLocaleString(undefined, { style: 'short' })}`
-        : `In ${untilWeekly.days}d ${untilWeekly.hours}h`;
-
-    const daysSinceLastWeekly = lastWeeklyAssessmentDate
-      ? daysBetweenPlainDates(lastWeeklyAssessmentDate, todayIso)
-      : 99;
-    const isWeeklyRitualDay = weekdayIndex === 7 || daysSinceLastWeekly >= 7;
-
-    return {
-      timeZone,
-      todayIso,
-      weekdayName: todayPd.toLocaleString(undefined, { weekday: 'long' }),
-      weekdayIndex,
-      dayOfMonth: todayPd.day,
-      monthName: todayPd.toLocaleString(undefined, { month: 'long' }),
-      year: todayPd.year,
-      hour,
-      minute,
-      formattedDate: todayPd.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
-      formattedTime: nowZdt.toLocaleString(undefined, { hour: 'numeric', minute: '2-digit' }),
-      phase,
-      greeting,
-      isWeekend: weekdayIndex === 6 || weekdayIndex === 7,
-      isWeeklyRitualDay,
-      nextWeeklyRitualLabel,
-      nextWeeklyRitualZdtIso: nextSundayZdt.toString(),
-      timeUntilResetLabel,
-    };
   }
 
   // Initial synchronous fallback (while temporal-polyfill initializes on unsupported browsers)
@@ -434,9 +466,13 @@ export function getLastNDaysPlainDates(count: number, timeZone?: string): Array<
   isToday: boolean;
 }> {
   const todayIso = getLocalTodayIso(timeZone);
+  if (!todayIso) {
+    return [];
+  }
   const result = [];
   for (let i = count - 1; i >= 0; i--) {
     const dateKey = shiftPlainDate(todayIso, -i);
+    if (!dateKey) continue;
     result.push({
       dateKey,
       weekdayNarrow: formatPlainDateDisplay(dateKey, { weekday: 'narrow' }),
