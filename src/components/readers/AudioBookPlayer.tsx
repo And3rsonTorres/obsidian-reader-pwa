@@ -344,14 +344,6 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
 
   const startAiTranscription = useCallback(
     async (includeEarlierSegments = false) => {
-      if (!audioBlobUrl) {
-        setTranscribeError(
-          'Attach or sync the actual audiobook audio file first so Gemini AI can transcribe it directly.'
-        );
-        setRightTab('transcript');
-        return;
-      }
-
       transcribeAbortRef.current?.abort();
       const abortController = new AbortController();
       transcribeAbortRef.current = abortController;

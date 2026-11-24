@@ -2,6 +2,7 @@
 
 import { TranscriptCue } from '@/types/transcript';
 import { formatTime } from '@/lib/parsers/audioParser';
+import { getBookBlob } from '@/lib/storage/idb';
 
 const TARGET_SAMPLE_RATE = 12_000; // 12 kHz mono 16-bit WAV (~1.44 MB/min raw, ideal speech clarity under Vercel 4.5 MB cap)
 const DEFAULT_CHUNK_SECONDS = 60;
@@ -81,16 +82,34 @@ function encodeSliceToMonoWav(
   return wav;
 }
 
-async function decodeAudioFromUrl(cacheKey: string, audioBlobUrl: string): Promise<AudioBuffer> {
-  if (cachedDecodedBook && cachedDecodedBook.key === cacheKey) {
+async function decodeAudioForBook(
+  bookId: string,
+  audioBlobUrl?: string | null
+): Promise<AudioBuffer> {
+  if (cachedDecodedBook && cachedDecodedBook.key === bookId) {
     return cachedDecodedBook.buffer;
   }
 
-  const res = await fetch(audioBlobUrl);
-  if (!res.ok) {
-    throw new Error(`Could not read cached audiobook audio (${res.status}).`);
+  let arrayBuffer: ArrayBuffer | null = null;
+  if (audioBlobUrl) {
+    try {
+      const res = await fetch(audioBlobUrl);
+      if (res.ok) arrayBuffer = await res.arrayBuffer();
+    } catch {
+      // Fall back to IndexedDB directly
+    }
   }
-  const arrayBuffer = await res.arrayBuffer();
+  if (!arrayBuffer) {
+    const storedBlob = await getBookBlob(bookId);
+    if (storedBlob) {
+      arrayBuffer = await storedBlob.arrayBuffer();
+    }
+  }
+  if (!arrayBuffer) {
+    throw new Error(
+      'Audio file is not cached on this device yet. Upload or sync the audiobook file first.'
+    );
+  }
 
   const AudioCtx =
     window.AudioContext ||
@@ -102,7 +121,7 @@ async function decodeAudioFromUrl(cacheKey: string, audioBlobUrl: string): Promi
   const ctx = new AudioCtx();
   try {
     const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
-    cachedDecodedBook = { key: cacheKey, buffer: decoded };
+    cachedDecodedBook = { key: bookId, buffer: decoded };
     return decoded;
   } finally {
     await ctx.close().catch(() => {});
@@ -160,7 +179,7 @@ export interface ProgressiveTranscribeProgress {
 export interface ProgressiveTranscribeOptions {
   bookId: string;
   bookTitle: string;
-  audioBlobUrl: string;
+  audioBlobUrl?: string | null;
   startFromSeconds: number;
   existingCues: TranscriptCue[];
   includeEarlierSegments?: boolean;
@@ -201,7 +220,7 @@ export async function transcribeAudioProgressive(
     currentWindowEnd: startFromSeconds + chunkSeconds,
   });
 
-  const audioBuffer = await decodeAudioFromUrl(bookId, audioBlobUrl);
+  const audioBuffer = await decodeAudioForBook(bookId, audioBlobUrl);
   if (signal.aborted) return { totalAdded: 0, skippedChunks: 0 };
 
   const totalDur = audioBuffer.duration;

@@ -424,25 +424,32 @@ export function useReadAloud(opts: UseReadAloudOptions): ReadAloudController {
     if (existing) return existing;
 
     const promise = (async () => {
-      const res = await fetch('/api/gemini/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, voice }),
-      });
-      if (!res.ok) {
-        let msg = `HTTP ${res.status}`;
-        try {
-          const err = await res.json();
-          if (err?.error) msg = err.error;
-        } catch {
-          // Keep status
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await fetch('/api/gemini/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({ text, voice }),
+        });
+        if (!res.ok) {
+          let msg = `HTTP ${res.status}`;
+          try {
+            const err = await res.json();
+            if (err?.error) msg = err.error;
+          } catch {
+            // Keep status
+          }
+          throw new Error(msg);
         }
-        throw new Error(msg);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        createdUrlsRef.current.add(url);
+        return url;
+      } finally {
+        clearTimeout(timeoutId);
       }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      createdUrlsRef.current.add(url);
-      return url;
     })();
 
     prefetchCacheRef.current.set(cacheKey, promise);
@@ -555,8 +562,7 @@ export function useReadAloud(opts: UseReadAloudOptions): ReadAloudController {
         }
       };
 
-      const online = typeof navigator === 'undefined' ? true : navigator.onLine;
-      if (currentPrefs.engine === 'gemini' && online) {
+      if (currentPrefs.engine === 'gemini') {
         setActiveEngineUsed('gemini');
         setIsSynthesizing(true);
         try {
@@ -594,11 +600,7 @@ export function useReadAloud(opts: UseReadAloudOptions): ReadAloudController {
         }
       }
 
-      speakWithDeviceVoice(
-        currentPrefs.engine === 'gemini' && !online
-          ? 'Offline — reading with device voice.'
-          : 'Reading with device voice.'
-      );
+      speakWithDeviceVoice('Reading with device voice.');
     },
     [fetchGeminiSegmentUrl, highlightContainerRef, stopActiveAudio]
   );
