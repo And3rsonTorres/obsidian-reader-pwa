@@ -16,11 +16,18 @@ import {
   BookOpen,
   Upload,
   Trash2,
-  X
+  X,
+  Volume2
 } from 'lucide-react';
 import { Book, BookHighlight, BookBookmark } from '@/types/book';
 import { ParsedEpub, EpubChapter } from '@/lib/parsers/epubParser';
 import { getDemoEpubKafka } from '@/lib/demoData';
+import {
+  extractTextFromHtml,
+  segmentTextForReadAloud,
+  useReadAloud
+} from '@/lib/audio/readAloudEngine';
+import { ReadAloudBar } from './ReadAloudBar';
 import {
   EPUB_READER_THEMES,
   HIGHLIGHT_COLORS,
@@ -614,6 +621,26 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
     }
   };
 
+  const chapterSegments = useMemo(
+    () => segmentTextForReadAloud(extractTextFromHtml(currentChapter?.htmlContent || '')),
+    [currentChapter?.htmlContent]
+  );
+
+  const readAloud = useReadAloud({
+    bookTitle: book.title,
+    bookAuthor: book.author,
+    bookCoverUrl: book.coverUrl,
+    sectionLabel: currentChapter?.title || `Chapter ${currentChapterIndex + 1}`,
+    segments: chapterSegments,
+    highlightContainerRef: chapterBodyRef,
+    canAdvanceSection: currentChapterIndex < chapters.length - 1,
+    onAdvanceSection: () => {
+      if (currentChapterIndex < chapters.length - 1) {
+        goToChapter(currentChapterIndex + 1, 0);
+      }
+    },
+  });
+
   // Reusable toolbar controls (rendered inline normally, or inside translucent Focus HUD)
   const renderToolbarControls = (inHud: boolean) => (
     <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
@@ -633,6 +660,30 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
+        {/* Hybrid Read-Aloud TTS Toggle (Gemini 3.8 AI Neural + Device Offline Fallback) */}
+        {currentChapter && (
+          <button
+            type="button"
+            aria-pressed={readAloud.isOpen}
+            onClick={() => {
+              if (readAloud.isOpen) readAloud.togglePlayPause();
+              else readAloud.openAndPlay();
+            }}
+            className={`p-1.5 rounded-lg transition-colors flex items-center gap-1 ${
+              readAloud.isOpen
+                ? 'bg-purple-600 text-white shadow-xs'
+                : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-purple-300'
+            }`}
+            title={readAloud.isPlaying ? 'Pause Read-Aloud TTS' : 'Listen to Chapter (AI Read-Aloud TTS)'}
+            aria-label="Read Aloud TTS"
+          >
+            <Volume2 className="w-4 h-4" aria-hidden="true" />
+            <span className="hidden lg:inline text-[11px] font-medium">
+              {readAloud.isPlaying ? 'Listening' : 'Listen'}
+            </span>
+          </button>
+        )}
+
         {/* In-Book Search */}
         <button
           type="button"
@@ -1262,7 +1313,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
         onTouchEnd={handleTouchEnd}
         className={`flex-1 overflow-y-auto overscroll-contain flex justify-center ${
           isImmersiveMode ? 'px-5 sm:px-8 py-10 sm:py-14' : 'px-4 sm:px-6 py-6 sm:py-10'
-        }`}
+        } ${readAloud.isOpen ? 'lunaris-read-aloud-scrollpad' : ''}`}
         style={{ backgroundColor: activeTheme.bg, color: activeTheme.text }}
       >
         <div
@@ -1322,6 +1373,13 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
           )}
         </div>
       </div>
+
+      {/* Dockable Hybrid Read-Aloud TTS Studio Mini-Player */}
+      <ReadAloudBar
+        controller={readAloud}
+        sectionLabel={currentChapter?.title || `Chapter ${currentChapterIndex + 1}`}
+        isImmersiveMode={isImmersiveMode}
+      />
 
       {/* Bottom Chapter Pagination Bar (Normal mode inline, OR translucent HUD in Focus Mode) */}
       {(!isImmersiveMode || focusHudVisible) && (

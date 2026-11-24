@@ -39,6 +39,7 @@ interface ActiveReaderProps {
   onSelectBook: (book: Book, autoPlayAudio?: boolean) => void;
   onAudioPlaybackUpdate?: (time: number, duration: number) => void;
   onAppendTranscriptCue?: (cue: TranscriptCue) => void;
+  onMergeTranscriptCues?: (cues: TranscriptCue[], replaceAll?: boolean) => void;
   isWhispersyncActive?: boolean;
   onToggleWhispersync?: () => void;
   whispersyncTime?: number;
@@ -71,6 +72,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
   onSelectBook,
   onAudioPlaybackUpdate,
   onAppendTranscriptCue,
+  onMergeTranscriptCues,
   isWhispersyncActive = false,
   onToggleWhispersync,
   whispersyncTime = 0,
@@ -222,6 +224,8 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         cloudDownloadPercent={cloudDownloadPercent}
         onExtractQuoteToNote={onSaveQuoteToNote}
         onAppendTranscriptCue={onAppendTranscriptCue || (() => {})}
+        onMergeTranscriptCues={onMergeTranscriptCues}
+        onOpenAskAi={onOpenAskAi}
         onNextEpisode={handleNextEpisode}
         onPrevEpisode={handlePrevEpisode}
         onSelectPart={(part, autoPlay) => onSelectBook(part, autoPlay)}

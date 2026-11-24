@@ -27,10 +27,13 @@ import {
   Rows3,
   Square,
   Trash2,
-  X
+  X,
+  Volume2
 } from 'lucide-react';
 import { Book, BookHighlight, BookBookmark } from '@/types/book';
 import { yieldToMain } from '@/lib/storage/idb';
+import { segmentTextForReadAloud, useReadAloud } from '@/lib/audio/readAloudEngine';
+import { ReadAloudBar } from './ReadAloudBar';
 import {
   HIGHLIGHT_COLORS,
   HighlightColor,
@@ -1299,6 +1302,32 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     [totalPages]
   );
 
+  const pdfReadableText = useMemo(() => {
+    if (pageText.trim()) return pageText;
+    if (!pdfBlobUrl && book.id === 'demo-pdf-1') {
+      return 'A system is an interconnected set of elements coherently organized in a way that achieves something. Notice that the definition consists of three kinds of things: elements, interconnections, and purpose. Feedback loops can be either balancing or reinforcing. When leverage points are identified correctly, subtle changes produce profound systemic outcomes.';
+    }
+    return '';
+  }, [pageText, pdfBlobUrl, book.id]);
+
+  const pdfSegments = useMemo(
+    () => segmentTextForReadAloud(pdfReadableText),
+    [pdfReadableText]
+  );
+
+  const readAloud = useReadAloud({
+    bookTitle: book.title,
+    bookAuthor: book.author,
+    bookCoverUrl: book.coverUrl,
+    sectionLabel: `Page ${currentPage} of ${totalPages}`,
+    segments: pdfSegments,
+    highlightContainerRef: textArticleRef,
+    canAdvanceSection: currentPage < totalPages,
+    onAdvanceSection: () => {
+      if (currentPage < totalPages) goToPage(currentPage + 1);
+    },
+  });
+
   // Reusable toolbar controls (rendered inline normally, or inside translucent Focus Mode HUD)
   const renderToolbarControls = (inHud: boolean) => (
     <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
@@ -1426,8 +1455,31 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         )}
       </div>
 
-      {/* Right: Search + Bookmark + Outline/Bookmarks + Ask AI + Download + Focus */}
+      {/* Right: Read Aloud + Search + Bookmark + Outline/Bookmarks + Ask AI + Download + Focus */}
       <div className="flex items-center gap-1 shrink-0">
+        {hasRenderablePdf && pdfSegments.length > 0 && (
+          <button
+            type="button"
+            aria-pressed={readAloud.isOpen}
+            onClick={() => {
+              if (readAloud.isOpen) readAloud.togglePlayPause();
+              else readAloud.openAndPlay();
+            }}
+            className={`p-1.5 rounded-lg transition-colors flex items-center gap-1 ${
+              readAloud.isOpen
+                ? 'bg-purple-600 text-white shadow-xs'
+                : 'hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-purple-300'
+            }`}
+            title={readAloud.isPlaying ? 'Pause Read-Aloud TTS' : 'Listen to PDF Page (AI Read-Aloud TTS)'}
+            aria-label="Read Aloud TTS"
+          >
+            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden lg:inline text-[11px] font-medium">
+              {readAloud.isPlaying ? 'Listening' : 'Listen'}
+            </span>
+          </button>
+        )}
+
         {pdfBlobUrl && (
           <button
             type="button"
@@ -1947,7 +1999,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           onMouseUp={handleSelectionChange}
           className={`flex-1 overflow-auto bg-[var(--bg-primary)] relative overscroll-contain ${
             isImmersiveMode ? 'p-1.5 sm:p-5' : 'p-2 sm:p-5'
-          }`}
+          } ${readAloud.isOpen ? 'lunaris-read-aloud-scrollpad' : ''}`}
         >
           {viewMode === 'canvas' || !pdfBlobUrl ? (
             layoutMode === 'scroll' && pdfBlobUrl && pdfDocRef.current ? (
@@ -2082,6 +2134,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           </div>
         </div>
       )}
+
+      {/* Dockable Hybrid Read-Aloud TTS Studio Mini-Player */}
+      <ReadAloudBar
+        controller={readAloud}
+        sectionLabel={`Page ${currentPage} of ${totalPages}`}
+        isImmersiveMode={isImmersiveMode}
+      />
 
       {/* Bottom Page Navigation Bar (Inline in Normal Mode, OR translucent HUD in Focus Mode) */}
       {hasRenderablePdf && !pdfError && (!isImmersiveMode || focusHudVisible) && (

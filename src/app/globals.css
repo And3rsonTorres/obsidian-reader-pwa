@@ -267,6 +267,47 @@ mark[data-highlight-id]:hover {
   text-decoration: underline solid #b45309;
 }
 
+/* Live Read-Aloud active passage follow-along highlight (CSS Custom Highlight API + fallback) */
+::highlight(lunaris-tts-active) {
+  background-color: rgba(139, 92, 246, 0.32);
+  text-decoration: underline solid #a855f7;
+}
+.lunaris-tts-fallback {
+  background-color: rgba(139, 92, 246, 0.32);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+  text-decoration: underline solid #a855f7;
+}
+
+/* Prevent focused or spoken passages from hiding beneath docked Read-Aloud mini-player (WCAG 2.4.11) */
+.lunaris-read-aloud-scrollpad {
+  scroll-padding-bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Accessible toolbar button minimum sizing adapted for fine vs coarse touch pointers */
+.lunaris-toolbar-btn {
+  min-inline-size: 28px;
+  min-block-size: 28px;
+}
+@media (pointer: coarse) {
+  .lunaris-toolbar-btn {
+    min-inline-size: 40px;
+    min-block-size: 40px;
+  }
+}
+.lunaris-toolbar-btn[aria-pressed="true"] {
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+}
+@media (forced-colors: active) {
+  .lunaris-toolbar-btn[aria-pressed="true"] {
+    background-color: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+}
+
 /* Animation utilities */
 @keyframes pulse-subtle {
   0%, 100% { opacity: 1; }

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Play,
   Pause,
@@ -12,21 +12,33 @@ import {
   FileText,
   Plus,
   Check,
-  Highlighter,
   List,
   Sparkles,
-  Mic,
-  MicOff,
   SkipBack,
   SkipForward,
   CheckCircle2,
   Layers,
   Settings2,
-  CloudDownload
+  CloudDownload,
+  Search,
+  Download,
+  Loader2,
+  Square,
+  Lock,
+  Unlock,
+  X,
+  AlertCircle
 } from 'lucide-react';
 import { Book } from '@/types/book';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { formatTime } from '@/lib/parsers/audioParser';
+import {
+  transcribeAudioProgressive,
+  ProgressiveTranscribeProgress,
+  formatTranscriptAsVtt,
+  formatTranscriptAsMarkdown,
+  clearDecodedAudioCache
+} from '@/lib/audio/audioTranscriber';
 
 interface AudioBookPlayerProps {
   book: Book;
@@ -39,6 +51,8 @@ interface AudioBookPlayerProps {
   onExtractQuoteToNote: (quote: string, timestamp: number) => void;
   onUpdateProgress: (time: number, duration: number, forcePersist?: boolean) => void;
   onAppendTranscriptCue?: (cue: TranscriptCue) => void;
+  onMergeTranscriptCues?: (cues: TranscriptCue[], replaceAll?: boolean) => void;
+  onOpenAskAi?: (selectedText?: string) => void;
   onNextEpisode?: () => void;
   onPrevEpisode?: () => void;
   onSelectPart?: (partBook: Book, autoPlay?: boolean) => void;
@@ -56,6 +70,8 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   onExtractQuoteToNote,
   onUpdateProgress,
   onAppendTranscriptCue,
+  onMergeTranscriptCues,
+  onOpenAskAi,
   onNextEpisode,
   onPrevEpisode,
   onSelectPart,
@@ -68,10 +84,16 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [sleepTimerMinutes, setSleepTimerMinutes] = useState<number | null>(null);
   const [activeCueId, setActiveCueId] = useState<string | null>(null);
-  const [selectedQuote, setSelectedQuote] = useState<{ text: string; time: number } | null>(null);
-  const [isTtsActive, setIsTtsActive] = useState(false);
-  const [isLiveTranscribing, setIsLiveTranscribing] = useState(false);
-  const [copiedSuccess, setCopiedSuccess] = useState(false);
+  const [savedQuoteCueId, setSavedQuoteCueId] = useState<string | null>(null);
+
+  // Pure AI Transcript Studio state
+  const [isAiTranscribing, setIsAiTranscribing] = useState(false);
+  const [transcribeProgress, setTranscribeProgress] = useState<ProgressiveTranscribeProgress | null>(null);
+  const [transcribeError, setTranscribeError] = useState<string | null>(null);
+  const [transcriptStatusMsg, setTranscriptStatusMsg] = useState('');
+  const [transcriptSearch, setTranscriptSearch] = useState('');
+  const [autoFollow, setAutoFollow] = useState(true);
+
   const [rightTab, setRightTab] = useState<'parts' | 'transcript'>(
     seriesParts.length > 1 && (!transcript || transcript.cues.length === 0) ? 'parts' : 'transcript'
   );
@@ -79,8 +101,7 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
   const sleepTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const recognitionRef = useRef<any>(null);
-  const isLiveTranscribingRef = useRef(false);
+  const transcribeAbortRef = useRef<AbortController | null>(null);
 
   // Ref-stabilize callbacks to completely eliminate infinite render/IDB write loops
   const onUpdateProgressRef = useRef(onUpdateProgress);
@@ -89,11 +110,28 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   onNextEpisodeRef.current = onNextEpisode;
   const onPrevEpisodeRef = useRef(onPrevEpisode);
   onPrevEpisodeRef.current = onPrevEpisode;
+  const onMergeCuesRef = useRef(onMergeTranscriptCues);
+  onMergeCuesRef.current = onMergeTranscriptCues;
+  const onAppendCueRef = useRef(onAppendTranscriptCue);
+  onAppendCueRef.current = onAppendTranscriptCue;
 
   const lastPersistedMsRef = useRef<number>(0);
   const latestTimeRef = useRef<number>(book.currentAudioTime || 0);
   const latestDurationRef = useRef<number>(book.totalAudioDuration || 180);
   const pendingAutoPlayRef = useRef<boolean>(autoPlayOnLoad);
+
+  // Abort active transcription and clear decoded buffer when switching audiobook parts
+  useEffect(() => {
+    setTranscribeError(null);
+    setTranscribeProgress(null);
+    setTranscriptSearch('');
+    return () => {
+      transcribeAbortRef.current?.abort();
+      transcribeAbortRef.current = null;
+      setIsAiTranscribing(false);
+      clearDecodedAudioCache(book.id);
+    };
+  }, [book.id]);
 
   // Switch default tab to Parts when a multi-part audiobook without transcript is opened
   useEffect(() => {
@@ -244,7 +282,7 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
     reportProgressThrottled(clamped, latestDurationRef.current || duration, true);
   };
 
-  // Track active transcript cue
+  // Track active transcript cue (respects Auto-Follow lock so browsing earlier quotes never fights the user)
   useEffect(() => {
     if (!transcript) return;
     const current = transcript.cues.find(
@@ -252,12 +290,14 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
     );
     if (current && current.id !== activeCueId) {
       setActiveCueId(current.id);
-      const cueEl = document.getElementById(current.id);
-      if (cueEl && transcriptContainerRef.current) {
-        cueEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (autoFollow) {
+        const cueEl = document.getElementById(current.id);
+        if (cueEl && transcriptContainerRef.current) {
+          cueEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
       }
     }
-  }, [currentTime, transcript, activeCueId]);
+  }, [currentTime, transcript, activeCueId, autoFollow]);
 
   // Sleep Timer countdown
   useEffect(() => {
@@ -284,97 +324,114 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
     if (!isPlaying) setIsPlaying(true);
   };
 
-  const handleExtractQuote = () => {
-    if (!selectedQuote) return;
-    onExtractQuoteToNote(selectedQuote.text, selectedQuote.time);
-    setCopiedSuccess(true);
+  const handleQuoteCue = (cue: TranscriptCue, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const quotedText = cue.speaker ? `${cue.speaker}: ${cue.text}` : cue.text;
+    onExtractQuoteToNote(quotedText, cue.startTime);
+    setSavedQuoteCueId(cue.id);
+    setTranscriptStatusMsg('Saved quote to Vault note.');
     setTimeout(() => {
-      setCopiedSuccess(false);
-      setSelectedQuote(null);
-    }, 2000);
+      setSavedQuoteCueId(prev => (prev === cue.id ? null : prev));
+    }, 1800);
   };
 
-  const handleToggleTts = () => {
-    if (!('speechSynthesis' in window)) return;
-    if (isTtsActive) {
-      window.speechSynthesis.cancel();
-      setIsTtsActive(false);
-    } else {
-      const activeCue = transcript?.cues.find(c => c.id === activeCueId) || transcript?.cues[0];
-      if (!activeCue) return;
-      const utter = new SpeechSynthesisUtterance(activeCue.text);
-      utter.rate = playbackSpeed;
-      utter.onend = () => setIsTtsActive(false);
-      window.speechSynthesis.speak(utter);
-      setIsTtsActive(true);
-    }
-  };
-
-  const handleToggleLiveTranscribe = () => {
-    const SpeechRecognition = typeof window !== 'undefined' &&
-      ((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
-
-    if (!SpeechRecognition) {
-      alert('Web Speech Recognition is not supported in this browser engine. Please test in Google Chrome, Chromium, or Safari.');
-      return;
-    }
-
-    if (isLiveTranscribing) {
-      isLiveTranscribingRef.current = false;
-      if (recognitionRef.current) {
-        try { recognitionRef.current.stop(); } catch {}
-        recognitionRef.current = null;
-      }
-      setIsLiveTranscribing(false);
-    } else {
-      try {
-        const recognition = new SpeechRecognition();
-        recognition.continuous = true;
-        recognition.interimResults = false;
-        recognition.lang = 'en-US';
-
-        recognition.onresult = (event: any) => {
-          const lastIdx = event.results.length - 1;
-          const result = event.results[lastIdx];
-          if (result && result.isFinal) {
-            const transcriptText = result[0]?.transcript?.trim();
-            if (transcriptText && onAppendTranscriptCue) {
-              const startT = Math.max(0, Math.floor(latestTimeRef.current - 2));
-              const endT = Math.ceil(latestTimeRef.current + 2);
-              onAppendTranscriptCue({
-                id: `cue-${Date.now()}`,
-                startTime: startT,
-                endTime: endT,
-                text: transcriptText
-              });
-            }
-          }
-        };
-
-        recognition.onend = () => {
-          if (isLiveTranscribingRef.current) {
-            try { recognition.start(); } catch {}
-          }
-        };
-
-        recognition.start();
-        recognitionRef.current = recognition;
-        isLiveTranscribingRef.current = true;
-        setIsLiveTranscribing(true);
-      } catch (err) {
-        console.error('Failed to start speech recognition:', err);
-      }
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      isLiveTranscribingRef.current = false;
-      if (recognitionRef.current) {
-        try { recognitionRef.current.stop(); } catch {}
-      }
-    };
+  const stopAiTranscription = useCallback(() => {
+    transcribeAbortRef.current?.abort();
+    transcribeAbortRef.current = null;
+    setIsAiTranscribing(false);
+    setTranscriptStatusMsg('AI transcription paused. Completed segments are saved.');
   }, []);
+
+  const startAiTranscription = useCallback(
+    async (includeEarlierSegments = false) => {
+      if (!audioBlobUrl) {
+        setTranscribeError(
+          'Attach or sync the actual audiobook audio file first so Gemini AI can transcribe it directly.'
+        );
+        setRightTab('transcript');
+        return;
+      }
+
+      transcribeAbortRef.current?.abort();
+      const abortController = new AbortController();
+      transcribeAbortRef.current = abortController;
+
+      setRightTab('transcript');
+      setTranscribeError(null);
+      setIsAiTranscribing(true);
+      setTranscriptStatusMsg('Starting Gemini AI audio transcription from current position...');
+
+      try {
+        const result = await transcribeAudioProgressive({
+          bookId: book.id,
+          bookTitle: book.title,
+          audioBlobUrl,
+          startFromSeconds: latestTimeRef.current || 0,
+          existingCues: transcript?.cues || [],
+          includeEarlierSegments,
+          signal: abortController.signal,
+          onProgress: p => setTranscribeProgress(p),
+          onChunkReady: cues => {
+            if (onMergeCuesRef.current) {
+              onMergeCuesRef.current(cues);
+            } else if (onAppendCueRef.current) {
+              cues.forEach(c => onAppendCueRef.current?.(c));
+            }
+          },
+        });
+
+        if (!abortController.signal.aborted) {
+          setTranscriptStatusMsg(
+            result.totalAdded > 0
+              ? `AI transcribed ${result.totalAdded} synced transcript cues.`
+              : 'All audio segments are already transcribed and cached.'
+          );
+        }
+      } catch (err: unknown) {
+        if (!abortController.signal.aborted) {
+          const msg = err instanceof Error ? err.message : 'AI transcription failed.';
+          setTranscribeError(msg);
+          setTranscriptStatusMsg(`Transcription error: ${msg}`);
+        }
+      } finally {
+        if (transcribeAbortRef.current === abortController) {
+          transcribeAbortRef.current = null;
+        }
+        setIsAiTranscribing(false);
+      }
+    },
+    [audioBlobUrl, book.id, book.title, transcript?.cues]
+  );
+
+  const handleExportTranscript = (format: 'vtt' | 'md') => {
+    const cues = transcript?.cues || [];
+    if (cues.length === 0) return;
+    const safeTitle = book.title.replace(/[^a-z0-9-_ ]/gi, '').trim().replace(/\s+/g, '-') || 'transcript';
+    const content =
+      format === 'vtt'
+        ? formatTranscriptAsVtt(cues)
+        : formatTranscriptAsMarkdown(book.title, cues);
+    const mime = format === 'vtt' ? 'text/vtt;charset=utf-8' : 'text/markdown;charset=utf-8';
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeTitle}.${format}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTranscriptStatusMsg(`Exported transcript as .${format.toUpperCase()}.`);
+  };
+
+  const filteredCues = useMemo(() => {
+    const cues = transcript?.cues || [];
+    const q = transcriptSearch.trim().toLowerCase();
+    if (!q) return cues;
+    return cues.filter(
+      c =>
+        c.text.toLowerCase().includes(q) ||
+        (c.speaker && c.speaker.toLowerCase().includes(q))
+    );
+  }, [transcript?.cues, transcriptSearch]);
 
   // Unified multi-part audiobook progress computation
   const seriesStats = useMemo(() => {
@@ -484,35 +541,31 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
           </p>
         </div>
 
-        {/* Action Controls */}
+        {/* Action Controls: Pure AI Transcribe (directly from audio file, no microphone needed) */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <button
-            onClick={handleToggleLiveTranscribe}
-            title="Toggle Web Speech live auto-transcription engine"
-            aria-label="Toggle live transcription"
-            className={`touch-target px-2.5 sm:px-3 py-1.5 rounded-lg text-xs flex items-center justify-center gap-1.5 border transition-all ${
-              isLiveTranscribing
-                ? 'bg-rose-600 text-white border-rose-400 animate-pulse shadow-lg shadow-rose-950/50'
-                : 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
-            }`}
-          >
-            {isLiveTranscribing ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{isLiveTranscribing ? 'Transcribing' : 'Live Transcribe'}</span>
-          </button>
-
-          <button
-            onClick={handleToggleTts}
-            title="Toggle browser Speech Synthesis voice reading"
-            aria-label="Toggle text to speech"
-            className={`touch-target px-2.5 sm:px-3 py-1.5 rounded-lg text-xs flex items-center justify-center gap-1.5 border transition-colors ${
-              isTtsActive
-                ? 'bg-amber-600 text-white border-amber-500'
-                : 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{isTtsActive ? 'Speaking' : 'TTS'}</span>
-          </button>
+          {isAiTranscribing ? (
+            <button
+              type="button"
+              onClick={stopAiTranscription}
+              title="Pause Gemini AI transcription (already finished segments stay saved)"
+              aria-label="Stop AI Transcription"
+              className="touch-target px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border bg-rose-600 hover:bg-rose-500 text-white border-rose-400 shadow-md transition-all"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+              <span>Stop AI</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void startAiTranscription(false)}
+              title="Transcribe audiobook directly from audio file with Gemini AI starting at your current playback position"
+              aria-label="AI Transcribe Audio"
+              className="touch-target px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 border bg-purple-950/70 hover:bg-purple-900/70 text-purple-200 border-purple-600/60 shadow-xs transition-all"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-purple-300" aria-hidden="true" />
+              <span className="hidden sm:inline">AI Transcribe</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -799,38 +852,66 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
 
             {rightTab === 'parts' && onManageSeries && (
               <button
+                type="button"
                 onClick={onManageSeries}
                 className="px-2.5 py-1 rounded-lg bg-[var(--bg-tertiary)] hover:bg-cyan-950/50 border border-[var(--border-subtle)] text-cyan-300 text-[11px] font-medium flex items-center gap-1 transition-colors"
               >
-                <Settings2 className="w-3.5 h-3.5" />
+                <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Manage / Link Parts</span>
               </button>
             )}
 
-            {rightTab === 'transcript' && selectedQuote && (
-              <div className="flex items-center gap-2 animate-in fade-in">
-                <span className="text-[11px] text-purple-300 italic max-w-xs truncate">
-                  &ldquo;{selectedQuote.text}&rdquo;
-                </span>
+            {rightTab === 'transcript' && (
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
-                  onClick={handleExtractQuote}
-                  className="px-2.5 py-1 rounded-md bg-[var(--accent)] text-white text-xs flex items-center gap-1 hover:opacity-90"
+                  type="button"
+                  aria-pressed={autoFollow}
+                  onClick={() => setAutoFollow(prev => !prev)}
+                  className={`px-2 py-1 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                    autoFollow
+                      ? 'bg-purple-950/50 border-purple-600/60 text-purple-200'
+                      : 'bg-[var(--bg-primary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                  }`}
+                  title={autoFollow ? 'Auto-following active spoken cue' : 'Auto-follow paused — click to resume'}
                 >
-                  {copiedSuccess ? (
-                    <>
-                      <Check className="w-3 h-3" />
-                      <span>Copied!</span>
-                    </>
+                  {autoFollow ? (
+                    <Lock className="w-3 h-3" aria-hidden="true" />
                   ) : (
-                    <>
-                      <Plus className="w-3 h-3" />
-                      <span>Quote to Note</span>
-                    </>
+                    <Unlock className="w-3 h-3" aria-hidden="true" />
                   )}
+                  <span className="hidden sm:inline">Auto-Follow</span>
                 </button>
+
+                {transcript && transcript.cues.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleExportTranscript('vtt')}
+                      className="px-2 py-1 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-[var(--text-muted)] hover:text-[var(--text-normal)] text-[11px] font-mono flex items-center gap-1 transition-colors"
+                      title="Export synced captions as WebVTT (.vtt)"
+                    >
+                      <Download className="w-3 h-3" aria-hidden="true" />
+                      <span>.VTT</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExportTranscript('md')}
+                      className="px-2 py-1 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-[var(--text-muted)] hover:text-[var(--text-normal)] text-[11px] font-mono flex items-center gap-1 transition-colors"
+                      title="Export transcript as Markdown (.md)"
+                    >
+                      <Download className="w-3 h-3" aria-hidden="true" />
+                      <span>.MD</span>
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
+
+          {/* Live status announcements for screen readers */}
+          <p role="status" className="sr-only">
+            {transcriptStatusMsg}
+          </p>
 
           {/* Tab 1: Connected Audiobook Parts Playlist */}
           {rightTab === 'parts' ? (
@@ -913,88 +994,252 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
               )}
             </div>
           ) : (
-            /* Tab 2: Interactive Synced Transcript */
-            <div
-              ref={transcriptContainerRef}
-              className="flex-1 overflow-y-auto p-6 space-y-4 font-serif text-sm leading-relaxed"
-            >
-              {!transcript || transcript.cues.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center text-center p-8 text-[var(--text-muted)]">
-                  <FileText className="w-10 h-10 text-[var(--text-faint)] mb-2" />
-                  <p className="font-sans font-medium">No transcript available for this audio file.</p>
-                  <p className="font-sans text-xs text-[var(--text-faint)] mt-1 max-w-sm">
-                    Import a .VTT, .SRT, or .LRC sidecar transcript file, or start real-time speech-to-text recognition directly from the player!
-                  </p>
+            /* Tab 2: Pure AI Transcript Studio */
+            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              {/* Progressive AI Transcription Banner */}
+              {isAiTranscribing && transcribeProgress && (
+                <div className="px-4 py-2.5 bg-purple-950/40 border-b border-purple-700/40 flex items-center justify-between gap-3 text-xs shrink-0">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <Loader2 className="w-4 h-4 animate-spin text-purple-300 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-purple-100 truncate">
+                          {transcribeProgress.phase === 'decoding'
+                            ? 'Decoding audio track locally...'
+                            : `AI Transcribing ${formatTime(transcribeProgress.currentWindowStart)} – ${formatTime(
+                                transcribeProgress.currentWindowEnd
+                              )}`}
+                        </span>
+                        <span className="font-mono text-[10px] text-purple-300 shrink-0">
+                          {transcribeProgress.completedChunks}/{transcribeProgress.totalChunks}
+                        </span>
+                      </div>
+                      <progress
+                        value={transcribeProgress.completedChunks}
+                        max={Math.max(1, transcribeProgress.totalChunks)}
+                        className="w-full h-1.5 rounded-full overflow-clip bg-purple-950 accent-purple-400"
+                      />
+                    </div>
+                  </div>
                   <button
-                    onClick={handleToggleLiveTranscribe}
-                    className={`mt-4 px-4 py-2 rounded-lg text-xs font-sans font-medium flex items-center gap-2 border transition-all ${
-                      isLiveTranscribing
-                        ? 'bg-rose-600 text-white border-rose-400 animate-pulse'
-                        : 'bg-purple-600 hover:bg-purple-500 text-white border-purple-400 shadow-md'
-                    }`}
+                    type="button"
+                    onClick={stopAiTranscription}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-[11px] font-medium shrink-0"
                   >
-                    <Mic className="w-4 h-4" />
-                    <span>{isLiveTranscribing ? 'Listening & Transcribing Live...' : 'Start Live In-Browser Transcription'}</span>
+                    Pause
                   </button>
                 </div>
-              ) : (
-                transcript.cues.map((cue) => {
-                  const isActive = cue.id === activeCueId;
-                  return (
-                    <div
-                      key={cue.id}
-                      id={cue.id}
-                      onClick={() => handleSeekCue(cue)}
-                      className={`p-3 rounded-xl transition-all duration-200 cursor-pointer border group ${
-                        isActive
-                          ? 'bg-purple-950/30 border-purple-500/40 shadow-sm'
-                          : 'border-transparent hover:bg-[var(--bg-tertiary)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-faint)] mb-1 select-none">
-                        <span className={isActive ? 'text-purple-400 font-semibold' : ''}>
-                          {formatTime(cue.startTime)}
-                        </span>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedQuote({ text: cue.text, time: cue.startTime });
-                          }}
-                          className="opacity-0 group-hover:opacity-100 hover:text-purple-300 p-0.5"
-                          title="Select quote to export"
-                        >
-                          <Highlighter className="w-3 h-3" />
-                        </button>
-                      </div>
-
-                      <p className={`text-base select-text ${
-                        isActive ? 'text-[var(--text-normal)] font-medium' : 'text-[var(--text-muted)]'
-                      }`}>
-                        {cue.words ? (
-                          cue.words.map((w, wIdx) => {
-                            const isWordActive = currentTime >= w.start && currentTime <= w.end;
-                            return (
-                              <span
-                                key={wIdx}
-                                onClick={(e) => handleSeekWord(w.start, e)}
-                                className={`transition-colors duration-150 inline-block mr-1 rounded px-0.5 ${
-                                  isWordActive
-                                    ? 'bg-purple-500/40 text-purple-200 font-bold'
-                                    : 'hover:text-purple-300 hover:bg-purple-950/20'
-                                }`}
-                              >
-                                {w.word}
-                              </span>
-                            );
-                          })
-                        ) : (
-                          cue.text
-                        )}
-                      </p>
-                    </div>
-                  );
-                })
               )}
+
+              {/* Error Banner */}
+              {transcribeError && (
+                <div className="px-4 py-2 bg-rose-950/40 border-b border-rose-800/50 flex items-center justify-between gap-2 text-xs text-rose-200 shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{transcribeError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTranscribeError(null)}
+                    className="p-1 rounded hover:bg-rose-900/50"
+                    aria-label="Dismiss transcription error"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Search & Continue-Transcribing Strip (when cues exist) */}
+              {transcript && transcript.cues.length > 0 && (
+                <div className="px-3.5 sm:px-5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/60 flex items-center gap-2 text-xs shrink-0 flex-wrap">
+                  <div className="relative flex-1 min-w-[160px]">
+                    <Search
+                      className="w-3.5 h-3.5 text-[var(--text-faint)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={transcriptSearch}
+                      onChange={e => setTranscriptSearch(e.target.value)}
+                      placeholder={`Search ${transcript.cues.length} transcript cues...`}
+                      aria-label="Search transcript"
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-base sm:text-xs text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none focus:border-[var(--accent)]"
+                    />
+                  </div>
+                  {!isAiTranscribing && audioBlobUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void startAiTranscription(true)}
+                      className="px-2.5 py-1.5 rounded-lg bg-purple-950/60 hover:bg-purple-900/60 border border-purple-700/50 text-purple-200 text-[11px] font-medium flex items-center gap-1 shrink-0 transition-colors"
+                      title="Fill in any remaining untranscribed audio segments (skips already cached parts)"
+                    >
+                      <Sparkles className="w-3 h-3 text-purple-300" aria-hidden="true" />
+                      <span>Transcribe Rest</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Scrollable Synced Transcript Cue List */}
+              <div
+                ref={transcriptContainerRef}
+                className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3 font-serif text-sm leading-relaxed"
+              >
+                {!transcript || transcript.cues.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-center p-6 text-[var(--text-muted)]">
+                    <div className="w-14 h-14 rounded-2xl bg-purple-950/60 border border-purple-700/40 text-purple-300 flex items-center justify-center mb-3 shadow-inner">
+                      <Sparkles className="w-7 h-7" aria-hidden="true" />
+                    </div>
+                    <p className="font-sans font-semibold text-sm text-[var(--text-normal)]">
+                      AI Audio Transcript Studio
+                    </p>
+                    <p className="font-sans text-xs text-[var(--text-faint)] mt-1.5 max-w-sm leading-relaxed">
+                      Gemini AI transcribes directly from your audiobook audio file — works with headphones, offline-cached audio, and detects speakers automatically.
+                    </p>
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2 font-sans">
+                      <button
+                        type="button"
+                        disabled={isAiTranscribing}
+                        onClick={() => void startAiTranscription(false)}
+                        className="px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 bg-[var(--accent)] hover:opacity-90 disabled:opacity-50 text-white shadow-lg transition-all"
+                      >
+                        {isAiTranscribing ? (
+                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Sparkles className="w-4 h-4" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isAiTranscribing
+                            ? 'Transcribing...'
+                            : currentTime > 30
+                              ? `Transcribe from ${formatTime(currentTime)}`
+                              : 'AI Transcribe Audio'}
+                        </span>
+                      </button>
+                      {currentTime > 30 && !isAiTranscribing && (
+                        <button
+                          type="button"
+                          onClick={() => void startAiTranscription(true)}
+                          className="px-3.5 py-2 rounded-xl text-xs font-medium bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-[var(--text-normal)] transition-colors"
+                        >
+                          Transcribe Full File
+                        </button>
+                      )}
+                    </div>
+                    <p className="font-sans text-[11px] text-[var(--text-faint)] mt-3">
+                      Or upload a sidecar <span className="font-mono">.VTT</span> /{' '}
+                      <span className="font-mono">.SRT</span> file via Upload.
+                    </p>
+                  </div>
+                ) : filteredCues.length === 0 ? (
+                  <div className="py-12 text-center font-sans text-xs text-[var(--text-muted)] space-y-2">
+                    <FileText className="w-8 h-8 text-[var(--text-faint)] mx-auto" />
+                    <p>No transcript cues match &ldquo;{transcriptSearch}&rdquo;.</p>
+                  </div>
+                ) : (
+                  filteredCues.map(cue => {
+                    const isActive = cue.id === activeCueId;
+                    const justSaved = savedQuoteCueId === cue.id;
+                    return (
+                      <div
+                        key={cue.id}
+                        id={cue.id}
+                        onClick={() => handleSeekCue(cue)}
+                        className={`p-3 rounded-xl transition-all duration-200 cursor-pointer border group ${
+                          isActive
+                            ? 'bg-purple-950/35 border-purple-500/50 shadow-sm'
+                            : 'border-transparent hover:bg-[var(--bg-tertiary)]/70 hover:border-[var(--border-subtle)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--text-faint)] mb-1.5 select-none">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`px-1.5 py-0.5 rounded ${
+                                isActive
+                                  ? 'bg-purple-600/30 text-purple-300 font-semibold'
+                                  : 'bg-[var(--bg-primary)] text-[var(--text-muted)]'
+                              }`}
+                            >
+                              {formatTime(cue.startTime)}
+                            </span>
+                            {cue.speaker && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-950/50 border border-amber-800/40 text-amber-300 font-sans text-[10px] font-medium truncate">
+                                {cue.speaker}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0 font-sans">
+                            {onOpenAskAi && (
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  onOpenAskAi(`[${formatTime(cue.startTime)}] ${cue.text}`);
+                                }}
+                                className="px-2 py-0.5 rounded-md bg-purple-950/50 hover:bg-purple-800/60 text-purple-300 text-[10px] font-medium flex items-center gap-1 transition-colors"
+                                title="Ask Gemini AI about this spoken passage"
+                              >
+                                <Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
+                                <span>Ask AI</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={e => handleQuoteCue(cue, e)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-medium flex items-center gap-1 transition-colors ${
+                                justSaved
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-[var(--bg-primary)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                              }`}
+                              title="Save spoken quote with timestamp to Vault Note"
+                            >
+                              {justSaved ? (
+                                <>
+                                  <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                                  <span>Saved</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Plus className="w-2.5 h-2.5" aria-hidden="true" />
+                                  <span>Quote</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <p
+                          className={`text-[15px] leading-relaxed select-text ${
+                            isActive ? 'text-[var(--text-normal)] font-medium' : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {cue.words ? (
+                            cue.words.map((w, wIdx) => {
+                              const isWordActive = currentTime >= w.start && currentTime <= w.end;
+                              return (
+                                <span
+                                  key={wIdx}
+                                  onClick={e => handleSeekWord(w.start, e)}
+                                  className={`transition-colors duration-150 inline-block mr-1 rounded px-0.5 ${
+                                    isWordActive
+                                      ? 'bg-purple-500/40 text-purple-200 font-bold'
+                                      : 'hover:text-purple-300 hover:bg-purple-950/20'
+                                  }`}
+                                >
+                                  {w.word}
+                                </span>
+                              );
+                            })
+                          ) : (
+                            cue.text
+                          )}
+                        </p>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
           )}
         </div>

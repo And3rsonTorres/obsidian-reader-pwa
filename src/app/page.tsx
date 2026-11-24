@@ -50,6 +50,7 @@ import { WritingEntry, WritingProfile } from '@/types/writing';
 import { SearchIndexItem } from '@/workers/cryptoSearchWorker';
 import { workerBuildSearchIndex, workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 import { formatTime } from '@/lib/parsers/audioParser';
+import { mergeTranscriptCues } from '@/lib/audio/audioTranscriber';
 import { ensureModernWebPolyfills, getLocalTodayIso, yieldToMain } from '@/lib/modernWeb';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 import { IS_WRITER_APP, buildCrossAppUrl } from '@/lib/appLinks';
@@ -1881,18 +1882,45 @@ function ObsidianReaderWorkspace() {
 
   // Live Speech Recognition Transcript Append Handler
   const handleAppendTranscriptCue = useCallback(async (cue: TranscriptCue) => {
-    if (!selectedBook) return;
-    const currentTranscript = transcripts[selectedBook.id] || {
-      bookId: selectedBook.id,
-      cues: []
-    };
-    const updated: AudiobookTranscript = {
-      ...currentTranscript,
-      cues: [...currentTranscript.cues, cue]
-    };
-    await dbSaveTranscript(updated);
-    setTranscripts(prev => ({ ...prev, [selectedBook.id]: updated }));
-  }, [selectedBook, transcripts]);
+    const activeBook = selectedBookRef.current;
+    if (!activeBook) return;
+    setTranscripts(prev => {
+      const currentTranscript = prev[activeBook.id] || {
+        id: `tr-${activeBook.id}`,
+        bookId: activeBook.id,
+        format: 'json' as const,
+        cues: []
+      };
+      const updated: AudiobookTranscript = {
+        ...currentTranscript,
+        cues: mergeTranscriptCues(currentTranscript.cues, [cue])
+      };
+      void dbSaveTranscript(updated);
+      return { ...prev, [activeBook.id]: updated };
+    });
+  }, []);
+
+  const handleMergeTranscriptCues = useCallback(async (incomingCues: TranscriptCue[], replaceAll = false) => {
+    const activeBook = selectedBookRef.current;
+    if (!activeBook) return;
+    setTranscripts(prev => {
+      const currentTranscript = prev[activeBook.id] || {
+        id: `tr-${activeBook.id}`,
+        bookId: activeBook.id,
+        format: 'json' as const,
+        cues: []
+      };
+      const nextCues = replaceAll
+        ? [...incomingCues].sort((a, b) => a.startTime - b.startTime)
+        : mergeTranscriptCues(currentTranscript.cues, incomingCues);
+      const updated: AudiobookTranscript = {
+        ...currentTranscript,
+        cues: nextCues
+      };
+      void dbSaveTranscript(updated);
+      return { ...prev, [activeBook.id]: updated };
+    });
+  }, []);
 
   // Keyboard Shortcuts
   useEffect(() => {
@@ -2980,6 +3008,7 @@ function ObsidianReaderWorkspace() {
                       setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
                     }}
                     onAppendTranscriptCue={handleAppendTranscriptCue}
+                    onMergeTranscriptCues={handleMergeTranscriptCues}
                     isWhispersyncActive={isWhispersyncActive}
                     onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
                     whispersyncTime={audioPlayback.currentTime}
@@ -3026,6 +3055,7 @@ function ObsidianReaderWorkspace() {
                         setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
                       }}
                       onAppendTranscriptCue={handleAppendTranscriptCue}
+                    onMergeTranscriptCues={handleMergeTranscriptCues}
                       isWhispersyncActive={isWhispersyncActive}
                       onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
                       whispersyncTime={audioPlayback.currentTime}
@@ -3142,6 +3172,7 @@ function ObsidianReaderWorkspace() {
                       setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
                     }}
                     onAppendTranscriptCue={handleAppendTranscriptCue}
+                    onMergeTranscriptCues={handleMergeTranscriptCues}
                     onOpenAskAi={(txt) => {
                       setAskBookSelectedText(txt || '');
                       setIsAskBookOpen(true);
