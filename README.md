@@ -116,3 +116,5 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 | `Ctrl+N` | Create New Obsidian Note |
 | `Arrow Left / Right` | Next / Previous page or chapter |
 | `Space` | Play / Pause Audio or Page Down |
+
+
