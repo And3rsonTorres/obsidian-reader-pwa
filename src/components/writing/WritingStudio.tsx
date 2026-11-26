@@ -30,7 +30,6 @@ import {
   RotateCcw,
   Quote,
   Plus,
-  Trash2,
   FileText,
   Printer,
   FileCode2,
@@ -43,6 +42,7 @@ import { VaultNote } from '@/types/vault';
 import { HabitStats } from '@/types/habit';
 import { SolisLogo } from '@/components/common/BrandMark';
 import { WarmNoticeStrip } from '@/components/common/WarmNoticeStrip';
+import { ConfirmDeleteButton } from '@/components/common/ConfirmDeleteButton';
 import { SolisEncouragementCard } from '@/components/writing/SolisEncouragementCard';
 import { SolisFocusOverlay } from '@/components/writing/SolisFocusOverlay';
 import { pickReadingQuoteForSolis } from '@/lib/readers/quoteExtractor';
@@ -125,6 +125,7 @@ interface WritingStudioProps {
   }) => Promise<void>;
   onOpenVaultNote: (noteId: string) => void;
   onToggleStarEntry: (entryId: string) => Promise<void>;
+  onDeleteEntry?: (entryId: string) => Promise<void> | void;
 }
 
 const WORD_GOALS = [50, 100, 150, 250, 500, 1000] as const;
@@ -167,6 +168,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   onSaveWritingDraft,
   onOpenVaultNote,
   onToggleStarEntry,
+  onDeleteEntry,
 }) => {
   // Live Temporal clock & date awareness (updates on mount + every 30s and tracks day rollover)
   const [temporalCtx, setTemporalCtx] = useState<TemporalContext>(() => createInitialTemporalContext());
@@ -2409,7 +2411,7 @@ Include 2 high-impact rewrites.`;
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     <button
                       type="button"
                       onClick={() => handleLoadEntryForRevision(entry)}
@@ -2424,6 +2426,16 @@ Include 2 high-impact rewrites.`;
                     >
                       View in Obsidian Vault
                     </button>
+                    {onDeleteEntry && (
+                      <ConfirmDeleteButton
+                        compact
+                        onConfirm={() => {
+                          void onDeleteEntry(entry.id);
+                        }}
+                        ariaLabel={`Delete draft ${entry.title}`}
+                        className="border border-[var(--border-subtle)] bg-[var(--bg-primary)]"
+                      />
+                    )}
                   </div>
                 </div>
               ))

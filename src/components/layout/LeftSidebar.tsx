@@ -14,7 +14,6 @@ import {
   HardDrive,
   Headphones,
   Image as ImageIcon,
-  Trash2,
   Upload,
   X
 } from 'lucide-react';
@@ -22,6 +21,7 @@ import { Book } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { SidebarTab } from '@/types/workspace';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
+import { ConfirmDeleteButton } from '@/components/common/ConfirmDeleteButton';
 
 interface LeftSidebarProps {
   books: Book[];
@@ -243,16 +243,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <BookFormatBadge format={book.format} size="xs" />
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteBook(book.id);
-                          }}
-                          className="opacity-0 group-hover:opacity-100 hover:text-rose-400 p-0.5"
-                          title="Remove Book"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                        <ConfirmDeleteButton
+                          compact
+                          onConfirm={() => onDeleteBook(book.id)}
+                          ariaLabel={`Remove book ${book.title}`}
+                          className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
+                        />
                       </div>
                     </div>
 
@@ -305,16 +301,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       <span className="truncate">{note.title}</span>
                     </div>
 
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteNote(note.id);
-                      }}
-                      className="opacity-0 group-hover:opacity-100 hover:text-rose-300 p-0.5"
-                      title="Delete Note"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
+                    <ConfirmDeleteButton
+                      compact
+                      onConfirm={() => onDeleteNote(note.id)}
+                      ariaLabel={`Delete note ${note.title}`}
+                      className={`opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 ${
+                        isSelected ? 'text-white/80 hover:text-white hover:bg-rose-500/40' : ''
+                      }`}
+                    />
                   </div>
                 );
               })

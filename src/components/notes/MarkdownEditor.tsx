@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import { 
   Bold, 
   Italic, 
@@ -10,19 +10,20 @@ import {
   Tag, 
   Eye, 
   Edit3, 
-  Columns, 
-  Sparkles,
-  Save,
-  BookOpen
+  Columns,
+  Plus
 } from 'lucide-react';
 import { VaultNote } from '@/types/vault';
 import { renderMarkdownToHtml, extractWikilinks, extractTags } from '@/lib/parsers/markdown';
+import { ConfirmDeleteButton } from '@/components/common/ConfirmDeleteButton';
 
 interface MarkdownEditorProps {
   note: VaultNote;
   allNoteTitles: string[];
   allBookTitles: string[];
   onSaveNote: (updatedNote: VaultNote) => void;
+  onDeleteNote?: (noteId: string) => void;
+  onCreateNote?: () => void;
   onNavigateWikilink: (target: string) => void;
 }
 
@@ -31,23 +32,21 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   allNoteTitles,
   allBookTitles,
   onSaveNote,
+  onDeleteNote,
+  onCreateNote,
   onNavigateWikilink
 }) => {
   const [content, setContent] = useState(note.content);
   const [title, setTitle] = useState(note.title);
-  const [mode, setMode] = useState<'split' | 'edit' | 'preview'>('split');
+  const [mode, setMode] = useState<'split' | 'edit' | 'preview'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'edit' : 'split'
+  );
   const [showLinkSuggestions, setShowLinkSuggestions] = useState(false);
   const [suggestionQuery, setSuggestionQuery] = useState('');
   const [cursorPos, setCursorPos] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
-
-  // Sync state when active note changes
-  useEffect(() => {
-    setContent(note.content);
-    setTitle(note.title);
-  }, [note.id]);
 
   // Auto-save on content or title change
   const handleContentChange = (newContent: string) => {
@@ -61,7 +60,6 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       content: newContent,
       links: updatedLinks,
       tags: updatedTags,
-      updatedAt: Date.now()
     });
 
     // Check for [[ autocomplete trigger
@@ -82,7 +80,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     onSaveNote({
       ...note,
       title: newTitle,
-      updatedAt: Date.now()
+      content,
     });
   };
 
@@ -137,40 +135,72 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   return (
     <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] select-none">
       {/* Editor Top Bar */}
-      <div className="px-6 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between text-xs">
-        <div className="flex items-center gap-2 flex-1 max-w-md">
+      <div className="px-3 sm:px-6 py-2.5 sm:py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 flex-1 min-w-[160px] max-w-md">
           <input
             type="text"
             value={title}
             onChange={(e) => handleTitleChange(e.target.value)}
-            className="w-full bg-transparent font-bold text-sm text-[var(--text-normal)] border-b border-transparent hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none px-1 py-0.5 transition-colors"
+            aria-label="Note title"
+            className="w-full bg-transparent font-bold text-base sm:text-sm text-[var(--text-normal)] border-b border-transparent hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none px-1 py-0.5 transition-colors select-text"
             placeholder="Note Title..."
           />
         </div>
 
-        {/* View mode toggle (Split, Edit, Preview) */}
-        <div className="flex items-center gap-1 bg-[var(--bg-tertiary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
-          <button
-            onClick={() => setMode('edit')}
-            className={`p-1.5 rounded transition-colors ${mode === 'edit' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'}`}
-            title="Edit Mode"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => setMode('split')}
-            className={`p-1.5 rounded transition-colors ${mode === 'split' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'}`}
-            title="Split Mode (Live Preview)"
-          >
-            <Columns className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => setMode('preview')}
-            className={`p-1.5 rounded transition-colors ${mode === 'preview' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'}`}
-            title="Preview Mode"
-          >
-            <Eye className="w-3.5 h-3.5" />
-          </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onCreateNote && (
+            <button
+              type="button"
+              onClick={onCreateNote}
+              aria-label="Create new note"
+              title="New Note"
+              className="touch-target sm:min-w-0 sm:min-h-0 px-2 py-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--accent)] text-[var(--text-muted)] hover:text-white flex items-center gap-1 transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">New</span>
+            </button>
+          )}
+
+          {/* View mode toggle (Edit, Split, Preview) */}
+          <div className="flex items-center gap-0.5 bg-[var(--bg-tertiary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
+            <button
+              type="button"
+              onClick={() => setMode('edit')}
+              className={`p-1.5 rounded transition-colors ${mode === 'edit' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'}`}
+              title="Edit Mode"
+              aria-label="Edit Mode"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('split')}
+              className={`p-1.5 rounded transition-colors ${mode === 'split' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'}`}
+              title="Split Mode (Live Preview)"
+              aria-label="Split Mode"
+            >
+              <Columns className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('preview')}
+              className={`p-1.5 rounded transition-colors ${mode === 'preview' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'}`}
+              title="Preview Mode"
+              aria-label="Preview Mode"
+            >
+              <Eye className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {onDeleteNote && (
+            <ConfirmDeleteButton
+              key={note.id}
+              onConfirm={() => onDeleteNote(note.id)}
+              ariaLabel={`Delete note ${title || note.title}`}
+              label="Delete"
+              className="border border-[var(--border-subtle)] bg-[var(--bg-primary)]"
+            />
+          )}
         </div>
       </div>
 

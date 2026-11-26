@@ -78,6 +78,7 @@ import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 import { ensureModernWebPolyfills, getLocalTodayIso } from '@/lib/modernWeb';
 import { workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 import { buildCrossAppUrl } from '@/lib/appLinks';
+import { deleteWritingEntryEverywhere } from '@/lib/vault/noteMutations';
 
 import { SolisLogo, LunarisLogo } from '@/components/common/BrandMark';
 import { OverflowMenu, OverflowMenuItem } from '@/components/common/OverflowMenu';
@@ -528,6 +529,23 @@ export const StandaloneWriterApp: React.FC = () => {
     }
   }, []);
 
+  const handleDeleteWritingEntry = useCallback(async (entryId: string) => {
+    const { nextEntries, deletedNoteId } = await deleteWritingEntryEverywhere({
+      entryId,
+      entries: writingEntriesRef.current,
+      profile: writingProfileRef.current,
+      settings: settingsRef.current
+    });
+    setWritingEntries(nextEntries);
+    writingEntriesRef.current = nextEntries;
+    if (deletedNoteId) {
+      const nextNotes = notesRef.current.filter(n => n.id !== deletedNoteId);
+      setNotes(nextNotes);
+      notesRef.current = nextNotes;
+    }
+    showToast('Draft removed from archive.');
+  }, [showToast]);
+
   const handleOpenInLunaris = useCallback((noteId?: string) => {
     const url = buildCrossAppUrl('reader', settingsRef.current, {
       view: noteId ? 'note-editor' : undefined,
@@ -831,6 +849,7 @@ export const StandaloneWriterApp: React.FC = () => {
             onSaveWritingDraft={handleSaveWritingDraft}
             onOpenVaultNote={(noteId) => handleOpenInLunaris(noteId)}
             onToggleStarEntry={handleToggleStarEntry}
+            onDeleteEntry={handleDeleteWritingEntry}
           />
         )}
 

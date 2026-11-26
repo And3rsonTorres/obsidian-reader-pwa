@@ -18,6 +18,7 @@ import {
 import { Book, BookHighlight } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { formatTime } from '@/lib/parsers/audioParser';
+import { ConfirmDeleteButton } from '@/components/common/ConfirmDeleteButton';
 
 interface RightSidebarProps {
   currentNote: VaultNote | null;
@@ -26,6 +27,7 @@ interface RightSidebarProps {
   highlights: BookHighlight[];
   onSelectNoteByTitle: (title: string) => void;
   onSelectBookById: (id: string) => void;
+  onDeleteHighlight?: (highlightId: string) => void;
   onCloseMobile?: () => void;
   audioState?: {
     isPlaying: boolean;
@@ -44,6 +46,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   highlights,
   onSelectNoteByTitle,
   onSelectBookById,
+  onDeleteHighlight,
   onCloseMobile,
   audioState
 }) => {
@@ -191,25 +194,35 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                   <p className="text-xs text-[var(--text-normal)] italic line-clamp-3">
                     "{h.text}"
                   </p>
-                  <div className="flex items-center justify-between text-[10px] text-[var(--text-faint)] pt-1 border-t border-[var(--border-subtle)]">
+                  <div className="flex items-center justify-between text-[10px] text-[var(--text-faint)] pt-1 border-t border-[var(--border-subtle)] gap-2">
                     <span>{h.pageNumber ? `Page ${h.pageNumber}` : `Highlight`}</span>
-                    <button
-                      onClick={() => handleCopyHighlight(h)}
-                      className="flex items-center gap-1 text-purple-400 hover:text-purple-300"
-                      title="Copy as Obsidian Quote block"
-                    >
-                      {copiedHighlightId === h.id ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-400" />
-                          <span className="text-emerald-400">Copied!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Obsidian Link</span>
-                        </>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyHighlight(h)}
+                        className="flex items-center gap-1 text-purple-400 hover:text-purple-300"
+                        title="Copy as Obsidian Quote block"
+                      >
+                        {copiedHighlightId === h.id ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            <span className="text-emerald-400">Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Obsidian Link</span>
+                          </>
+                        )}
+                      </button>
+                      {onDeleteHighlight && (
+                        <ConfirmDeleteButton
+                          compact
+                          onConfirm={() => onDeleteHighlight(h.id)}
+                          ariaLabel="Delete highlight"
+                        />
                       )}
-                    </button>
+                    </div>
                   </div>
                 </div>
               ))

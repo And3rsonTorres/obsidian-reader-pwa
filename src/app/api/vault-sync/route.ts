@@ -167,6 +167,18 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ rows: res.rows });
       }
 
+      case 'delete_note': {
+        const noteId = String(body.id || '').trim();
+        if (!noteId) {
+          return NextResponse.json({ error: 'Missing note id' }, { status: 400 });
+        }
+        await client.execute({
+          sql: 'DELETE FROM encrypted_vault_notes WHERE id = ?',
+          args: [noteId]
+        });
+        return NextResponse.json({ ok: true, id: noteId });
+      }
+
       case 'upsert_books': {
         const items = Array.isArray(body.items) ? body.items : [];
         let count = 0;

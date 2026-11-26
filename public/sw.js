@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'lunaris-solis-v9';
+const CACHE_VERSION = 'lunaris-solis-v10';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const MAX_RUNTIME_ENTRIES = 80;

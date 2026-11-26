@@ -262,6 +262,14 @@ export async function fetchNotesFromTurso(
   return decryptedNotes;
 }
 
+export async function deleteNoteFromTurso(client: VaultClient, noteId: string): Promise<void> {
+  if (isManagedClient(client)) {
+    await callManagedVault('delete_note', { id: noteId });
+    return;
+  }
+  await client.execute({ sql: 'DELETE FROM encrypted_vault_notes WHERE id = ?', args: [noteId] });
+}
+
 // Books Sync
 export async function syncBooksToTurso(
   client: VaultClient,

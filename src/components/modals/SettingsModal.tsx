@@ -54,6 +54,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [serverGeminiConfigured, setServerGeminiConfigured] = useState(false);
   const [showCustomTurso, setShowCustomTurso] = useState(false);
   const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error' | 'loading' | null; message: string }>({ type: null, message: '' });
+  const [isRefreshingApp, setIsRefreshingApp] = useState(false);
 
   useEffect(() => {
     setTursoUrl(settings.tursoUrl || '');
@@ -66,6 +67,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [settings.tursoUrl, settings.tursoAuthToken, settings.encryptionPassphrase, settings.geminiApiKey, isOpen]);
 
   if (!isOpen) return null;
+
+  const handleRefreshApp = async () => {
+    setIsRefreshingApp(true);
+    try {
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+    } catch {} finally {
+      window.location.reload();
+    }
+  };
 
   const usingManagedTurso = isManagedTursoUrl(tursoUrl) && !showCustomTurso;
 
@@ -142,9 +159,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       >
         {/* Header */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] shrink-0">
-          <div className="flex items-center gap-2">
-            <Palette className="w-4 h-4 text-purple-400" />
-            <h2 className="text-base font-bold text-[var(--text-normal)]">Preferences &amp; Database Settings</h2>
+          <div className="flex items-center gap-2 min-w-0">
+            <Palette className="w-4 h-4 text-purple-400 shrink-0" />
+            <h2 className="text-base font-bold text-[var(--text-normal)] truncate">Preferences &amp; Database Settings</h2>
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-muted)] shrink-0">
+              v{process.env.NEXT_PUBLIC_APP_VERSION || '0.2.0'}
+            </span>
           </div>
           <button
             onClick={onClose}
@@ -430,6 +450,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span>Clear All Local Library Data</span>
                 </div>
                 <span className="text-[11px] opacity-70">Reset Library</span>
+              </button>
+            </div>
+          </div>
+
+          {/* APP VERSION & PWA UPDATES */}
+          <div className="space-y-2.5 pt-4 border-t border-[var(--border-subtle)]">
+            <div className="font-semibold text-xs text-[var(--text-faint)] uppercase tracking-wider">
+              App Version &amp; Updates
+            </div>
+            <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[var(--text-normal)]">
+                  <span>v{process.env.NEXT_PUBLIC_APP_VERSION || '0.2.0'}</span>
+                  <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-[var(--bg-tertiary)] text-[var(--text-muted)]">
+                    build {process.env.NEXT_PUBLIC_APP_BUILD || 'local'}
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-[var(--text-faint)]">
+                  Cache {process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v10'}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isRefreshingApp}
+                onClick={handleRefreshApp}
+                className="touch-target sm:min-w-0 sm:min-h-0 px-3 py-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-purple-400 ${isRefreshingApp ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>{isRefreshingApp ? 'Refreshing...' : 'Refresh App'}</span>
               </button>
             </div>
           </div>

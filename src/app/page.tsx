@@ -69,7 +69,6 @@ import {
   deleteBook as dbDeleteBook,
   getNotes, 
   saveNote as dbSaveNote, 
-  deleteNote as dbDeleteNote,
   getHighlights,
   getAllHighlights,
   saveHighlight as dbSaveHighlight,
@@ -97,6 +96,7 @@ import {
   clearAllData as dbClearAllData,
   defaultSettings
 } from '@/lib/storage/idb';
+import { deleteNoteEverywhere, deleteWritingEntryEverywhere } from '@/lib/vault/noteMutations';
 import { pickVaultDirectory, readMarkdownFilesFromDir, writeMarkdownFileToDir } from '@/lib/storage/fsa';
 import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT, getDemoEpubKafka } from '@/lib/demoData';
 import { buildGraphData } from '@/lib/graph/graphBuilder';
@@ -952,6 +952,7 @@ function ObsidianReaderWorkspace() {
       setPrimaryHub('reader');
     } else if (activeView === 'note-editor' || activeView === 'graph') {
       setPrimaryHub('vault');
+      if (activeView === 'note-editor') setSidebarTab('explorer');
     } else if (activeView === 'writing-studio') {
       setPrimaryHub('writing');
     } else if (activeView === 'habits' || activeView === 'flashcards' || activeView === 'inspirations') {
@@ -1335,7 +1336,7 @@ function ObsidianReaderWorkspace() {
   // Note Selection Handler
   const handleSelectNote = useCallback((note: VaultNote) => {
     setSelectedNote(note);
-    if (activeView === 'library' || activeView === 'graph') {
+    if (activeView !== 'split-reader-note') {
       setActiveView('note-editor');
     }
     if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
@@ -1343,13 +1344,15 @@ function ObsidianReaderWorkspace() {
     }
   }, [activeView]);
 
-  // Create New Note
+  // Create New Note (collision-free Untitled N)
   const handleCreateNote = useCallback(async () => {
+    let num = notes.length + 1;
+    while (notes.some(n => n.id === `Untitled ${num}.md`)) num++;
     const newNote: VaultNote = {
-      id: `Untitled ${notes.length + 1}.md`,
-      title: `Untitled ${notes.length + 1}`,
-      path: `Untitled ${notes.length + 1}.md`,
-      content: `# Untitled ${notes.length + 1}\n\nStart writing with [[wikilinks]] and #tags...\n`,
+      id: `Untitled ${num}.md`,
+      title: `Untitled ${num}`,
+      path: `Untitled ${num}.md`,
+      content: `# Untitled ${num}\n\nStart writing with [[wikilinks]] and #tags...\n`,
       tags: [],
       links: [],
       backlinks: [],
@@ -1362,30 +1365,30 @@ function ObsidianReaderWorkspace() {
     }
     setNotes(prev => [newNote, ...prev]);
     setSelectedNote(newNote);
-    setActiveView('note-editor');
+    if (activeView !== 'split-reader-note') setActiveView('note-editor');
     setSidebarTab('explorer');
-  }, [notes.length, dirHandle]);
+  }, [notes, dirHandle, activeView]);
 
   // Save Note Updates
   const handleSaveNote = useCallback(async (updated: VaultNote) => {
-    await dbSaveNote(updated);
+    const stamped = { ...updated, updatedAt: Date.now() };
+    await dbSaveNote(stamped);
     if (dirHandle) {
-      await writeMarkdownFileToDir(dirHandle, updated.path, updated.content);
+      await writeMarkdownFileToDir(dirHandle, stamped.path, stamped.content);
     }
-    setNotes(prev => prev.map(n => n.id === updated.id ? updated : n));
-    if (selectedNote?.id === updated.id) {
-      setSelectedNote(updated);
+    setNotes(prev => prev.map(n => n.id === stamped.id ? stamped : n));
+    if (selectedNote?.id === stamped.id) {
+      setSelectedNote(stamped);
     }
   }, [dirHandle, selectedNote?.id]);
 
-  // Delete Note
+  // Delete Note (local IndexedDB + best-effort Turso cloud deletion)
   const handleDeleteNote = useCallback(async (noteId: string) => {
-    await dbDeleteNote(noteId);
+    await deleteNoteEverywhere(noteId, settingsRef.current);
+    const fallback = notes.find(n => n.id !== noteId) || null;
     setNotes(prev => prev.filter(n => n.id !== noteId));
-    if (selectedNote?.id === noteId) {
-      setSelectedNote(notes.find(n => n.id !== noteId) || null);
-    }
-  }, [selectedNote?.id, notes]);
+    setSelectedNote(curr => (curr?.id === noteId ? fallback : curr));
+  }, [notes]);
 
   // Delete Book
   const handleDeleteBook = useCallback(async (bookId: string) => {
@@ -1608,6 +1611,21 @@ function ObsidianReaderWorkspace() {
     setWritingEntries(updated);
     await dbSaveWritingEntries(updated);
   }, [writingEntries]);
+
+  const handleDeleteWritingEntry = useCallback(async (entryId: string) => {
+    const { nextEntries, deletedNoteId } = await deleteWritingEntryEverywhere({
+      entryId,
+      entries: writingEntries,
+      profile: writingProfile,
+      settings: settingsRef.current
+    });
+    setWritingEntries(nextEntries);
+    if (deletedNoteId) {
+      const fallback = notes.find(n => n.id !== deletedNoteId) || null;
+      setNotes(prev => prev.filter(n => n.id !== deletedNoteId));
+      setSelectedNote(curr => (curr?.id === deletedNoteId ? fallback : curr));
+    }
+  }, [writingEntries, writingProfile, notes]);
 
   // Launch linked standalone Solis Writer PWA on Vercel with silent #handoff= sync
   const handleOpenWriterApp = useCallback(() => {
@@ -3163,8 +3181,8 @@ function ObsidianReaderWorkspace() {
               </div>
             )}
 
-            {/* 2. FULLSCREEN READER VIEW & 3. SPLIT WORKSPACE VIEW */}
-            {(activeView === 'reader' || activeView === 'split-reader-note') && (() => {
+            {/* 2. FULLSCREEN READER, 3. SPLIT WORKSPACE & 4. OBSIDIAN MARKDOWN EDITOR */}
+            {(activeView === 'reader' || activeView === 'split-reader-note' || activeView === 'note-editor') && (() => {
               const sharedReaderProps = selectedBook
                 ? {
                     book: selectedBook,
@@ -3342,6 +3360,35 @@ function ObsidianReaderWorkspace() {
                 );
               }
 
+              const renderNotePane = () =>
+                selectedNote ? (
+                  <MarkdownEditor
+                    key={selectedNote.id}
+                    note={selectedNote}
+                    allNoteTitles={notes.map(n => n.title)}
+                    allBookTitles={books.map(b => b.title)}
+                    onSaveNote={handleSaveNote}
+                    onDeleteNote={handleDeleteNote}
+                    onCreateNote={handleCreateNote}
+                    onNavigateWikilink={(target) => {
+                      const targetNote = notes.find(n => n.title.toLowerCase() === target.toLowerCase());
+                      if (targetNote) setSelectedNote(targetNote);
+                    }}
+                  />
+                ) : (
+                  <div className="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--text-muted)]">
+                    <FileText className="w-9 h-9 text-[var(--text-faint)] mb-2" />
+                    <p className="font-semibold text-sm">No Note Selected</p>
+                    <button
+                      type="button"
+                      onClick={handleCreateNote}
+                      className="mt-3 px-4 py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-medium shadow-sm"
+                    >
+                      + Create Note
+                    </button>
+                  </div>
+                );
+
               if (activeView === 'split-reader-note') {
                 return (
                   <div className="h-full flex flex-col md:flex-row overflow-hidden">
@@ -3356,65 +3403,18 @@ function ObsidianReaderWorkspace() {
                     </div>
 
                     <div className="w-full h-1/2 md:w-1/2 md:h-full overflow-hidden">
-                      {selectedNote ? (
-                        <MarkdownEditor
-                          note={selectedNote}
-                          allNoteTitles={notes.map(n => n.title)}
-                          allBookTitles={books.map(b => b.title)}
-                          onSaveNote={handleSaveNote}
-                          onNavigateWikilink={(target) => {
-                            const targetNote = notes.find(n => n.title.toLowerCase() === target.toLowerCase());
-                            if (targetNote) setSelectedNote(targetNote);
-                          }}
-                        />
-                      ) : (
-                        <div className="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--text-muted)]">
-                          <FileText className="w-8 h-8 text-[var(--text-faint)] mb-2" />
-                          <p>No note selected.</p>
-                          <button
-                            onClick={handleCreateNote}
-                            className="mt-2 text-[var(--accent)] hover:underline"
-                          >
-                            Create a new note
-                          </button>
-                        </div>
-                      )}
+                      {renderNotePane()}
                     </div>
                   </div>
                 );
               }
 
+              if (activeView === 'note-editor') {
+                return <div className="h-full">{renderNotePane()}</div>;
+              }
+
               return null;
             })()}
-
-            {/* 4. OBSIDIAN MARKDOWN EDITOR VIEW */}
-            {activeView === 'note-editor' && (
-              <div className="h-full">
-                {selectedNote ? (
-                  <MarkdownEditor
-                    note={selectedNote}
-                    allNoteTitles={notes.map(n => n.title)}
-                    allBookTitles={books.map(b => b.title)}
-                    onSaveNote={handleSaveNote}
-                    onNavigateWikilink={(target) => {
-                      const targetNote = notes.find(n => n.title.toLowerCase() === target.toLowerCase());
-                      if (targetNote) setSelectedNote(targetNote);
-                    }}
-                  />
-                ) : (
-                  <div className="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--text-muted)]">
-                    <FileText className="w-10 h-10 text-[var(--text-faint)] mb-2" />
-                    <p className="font-semibold text-sm">No Note Selected</p>
-                    <button
-                      onClick={handleCreateNote}
-                      className="mt-4 px-4 py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-medium shadow-sm"
-                    >
-                      + Create Note
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
 
             {/* 5. KNOWLEDGE GRAPH VIEW */}
             {activeView === 'graph' && (
@@ -3555,6 +3555,7 @@ function ObsidianReaderWorkspace() {
                   }
                 }}
                 onToggleStarEntry={handleToggleStarEntry}
+                onDeleteEntry={handleDeleteWritingEntry}
               />
             )}
           </div>
@@ -3572,6 +3573,7 @@ function ObsidianReaderWorkspace() {
                 currentBook={selectedBook}
                 allNotes={notes}
                 highlights={highlights}
+                onDeleteHighlight={handleDeleteHighlight}
                 onSelectNoteByTitle={(title) => {
                   const note = notes.find(n => n.title.toLowerCase() === title.toLowerCase());
                   if (note) {
