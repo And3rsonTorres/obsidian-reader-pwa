@@ -784,10 +784,10 @@ progress.solis-progress-ring::-moz-progress-bar {
   .bg-amber-950\/60, .bg-amber-950\/50, .bg-amber-950\/40, .bg-amber-950\/70 {
     background-color: rgba(217, 119, 6, 0.13) !important;
   }
-  .bg-purple-950\/60, .bg-purple-950\/50, .bg-purple-950\/40, .bg-purple-950\/70, .bg-purple-950\/20, .bg-purple-950\/30 {
+  .bg-purple-950\/60, .bg-purple-950\/50, .bg-purple-950\/40, .bg-purple-950\/35, .bg-purple-950\/70, .bg-purple-950\/20, .bg-purple-950\/30 {
     background-color: rgba(124, 58, 237, 0.10) !important;
   }
-  .bg-emerald-950\/60, .bg-emerald-950\/50, .bg-emerald-950\/40, .bg-emerald-950\/20, .bg-emerald-950\/95 {
+  .bg-emerald-950\/60, .bg-emerald-950\/50, .bg-emerald-950\/40, .bg-emerald-950\/35, .bg-emerald-950\/20, .bg-emerald-950\/95 {
     background-color: rgba(5, 150, 105, 0.12) !important;
   }
   .bg-sky-950\/60, .bg-sky-950\/40, .bg-cyan-950\/60, .bg-cyan-950\/50, .bg-cyan-950\/40 {
@@ -998,6 +998,78 @@ progress.solis-progress-ring::-moz-progress-bar {
     background: Highlight;
   }
 }
+
+/* 16. Smooth @starting-style Entry Transitions for Warm Cards & Milestones (reduced-motion safe) */
+.lunaris-warm-card,
+.solis-encourage-banner,
+.solis-milestone-pill {
+  transition: opacity 0.24s ease-out, transform 0.24s ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .lunaris-warm-card,
+    .solis-encourage-banner,
+    .solis-milestone-pill {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lunaris-warm-card,
+  .solis-encourage-banner,
+  .solis-milestone-pill {
+    transition: none;
+  }
+}
+
+/* 17. Solis Zen Canvas & Accordion Marker Rotation (modern-web-guidance: accordion) */
+.atelier-grid--zen {
+  grid-template-columns: 1fr !important;
+}
+
+details.mwg-accordion[open] > summary .mwg-accordion-chevron {
+  rotate: 90deg;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.mwg-accordion > summary .mwg-accordion-chevron {
+    transition: rotate 0.2s ease;
+  }
+}
+
+/* 18. Viewport-Aware Focus Flow Popover (modern-web-guidance: viewport-aware-dropdowns) */
+.mwg-flow-popover {
+  position: fixed;
+  border-radius: 0.875rem;
+  background: var(--bg-secondary);
+  color: var(--text-normal);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 18px 40px -10px rgba(0, 0, 0, 0.45);
+  z-index: 60;
+}
+
+.mwg-flow-popover:not(:is(:popover-open, .\:popover-open)) {
+  display: none;
+}
+
+.mwg-flow-popover:is(:popover-open, .\:popover-open) {
+  display: block;
+}
+
+@supports (position-area: block-end) {
+  .mwg-flow-popover {
+    inset: auto;
+    margin: 0;
+    margin-block-start: 0.375rem;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+
 
 
 

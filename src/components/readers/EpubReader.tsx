@@ -19,9 +19,10 @@ import {
   X,
   Volume2
 } from 'lucide-react';
-import { Book, BookHighlight, BookBookmark } from '@/types/book';
+import { Book, BookHighlight, BookBookmark, BookQuoteSnippet } from '@/types/book';
 import { ParsedEpub, EpubChapter } from '@/lib/parsers/epubParser';
 import { getDemoEpubKafka } from '@/lib/demoData';
+import { extractMemorableQuotes } from '@/lib/readers/quoteExtractor';
 import {
   extractTextFromHtml,
   segmentTextForReadAloud,
@@ -63,6 +64,7 @@ interface EpubReaderProps {
     forcePersist?: boolean,
     cfi?: string
   ) => void;
+  onCacheRecentQuotes?: (bookId: string, quotes: BookQuoteSnippet[]) => void;
   isWhispersyncActive?: boolean;
   onToggleWhispersync?: () => void;
   whispersyncTime?: number;
@@ -106,6 +108,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   onDeleteBookmark,
   onSaveQuoteToNote,
   onUpdateProgress,
+  onCacheRecentQuotes,
   isWhispersyncActive,
   onToggleWhispersync,
   isImmersiveMode = false,
@@ -260,6 +263,28 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
     const detach = attachScrollEndListener(scroller, handleScrollRest, 150);
     return detach;
   }, [currentChapterIndex, chapters.length, persistCurrentPosition]);
+
+  // Capture spoiler-free quotes from current chapter up to scroll position (+ previous chapter tail if near top)
+  const onCacheQuotesRef = useRef(onCacheRecentQuotes);
+  onCacheQuotesRef.current = onCacheRecentQuotes;
+  useEffect(() => {
+    const ch = chapters[currentChapterIndex];
+    if (!ch || !onCacheQuotesRef.current) return;
+    const timer = setTimeout(() => {
+      const ratio = Math.min(1, Math.max(0.25, chapterScrollPct / 100));
+      const fullText = stripHtmlToPlainText(ch.htmlContent || '');
+      const readSlice = fullText.slice(0, Math.max(600, Math.round(fullText.length * ratio)));
+      const sources = [{ text: readSlice, locationLabel: ch.title || `Chapter ${currentChapterIndex + 1}` }];
+      if (chapterScrollPct < 25 && currentChapterIndex > 0) {
+        const prev = chapters[currentChapterIndex - 1];
+        const prevTxt = stripHtmlToPlainText(prev.htmlContent || '');
+        if (prevTxt) sources.unshift({ text: prevTxt.slice(-1800), locationLabel: prev.title || `Chapter ${currentChapterIndex}` });
+      }
+      const quotes = extractMemorableQuotes(sources, 3);
+      if (quotes.length) onCacheQuotesRef.current?.(book.id, quotes);
+    }, 550);
+    return () => clearTimeout(timer);
+  }, [book.id, chapters, currentChapterIndex, chapterScrollPct]);
 
   // Focus Mode HUD auto-hide management
   const revealFocusHud = useCallback(

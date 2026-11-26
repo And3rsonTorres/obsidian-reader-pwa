@@ -90,7 +90,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     // If 2+ audio files selected, sort naturally & present quick 1-click multi-part grouping review
     const audioFiles = files.filter(f => isAudioFile(f.name));
     if (audioFiles.length >= 2) {
-      const sorted = files.toSorted((a, b) => compareNatural(a.name, b.name));
+      const sorted = [...files].sort((a, b) => compareNatural(a.name, b.name));
       // Quick non-blocking header peek on first audio file to check for an embedded ID3/M4B Album name
       let albumHint: string | undefined;
       try {

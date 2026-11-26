@@ -2,7 +2,7 @@
 
 import React, { useMemo, useCallback } from 'react';
 import { CloudDownload } from 'lucide-react';
-import { Book, BookHighlight, BookBookmark } from '@/types/book';
+import { Book, BookHighlight, BookBookmark, BookQuoteSnippet } from '@/types/book';
 import { ParsedEpub } from '@/lib/parsers/epubParser';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { normalizeSeriesKey, compareNatural } from '@/lib/metadata/seriesDetector';
@@ -21,6 +21,7 @@ interface ActiveReaderProps {
   transcripts: Record<string, AudiobookTranscript>;
   isImmersiveMode?: boolean;
   onToggleImmersiveMode?: () => void;
+  onBackToLibrary?: () => void;
   onAddHighlight: (highlight: Omit<BookHighlight, 'id' | 'createdAt'>) => void;
   onUpdateHighlight?: (highlight: BookHighlight) => void;
   onDeleteHighlight?: (highlightId: string) => void;
@@ -34,6 +35,7 @@ interface ActiveReaderProps {
     forcePersist?: boolean,
     cfi?: string
   ) => void;
+  onCacheRecentQuotes?: (bookId: string, quotes: BookQuoteSnippet[]) => void;
   onReuploadPdf?: (file: File, buffer: ArrayBuffer) => void;
   onReuploadEpub?: (file: File, buffer: ArrayBuffer) => void;
   onSelectBook: (book: Book, autoPlayAudio?: boolean) => void;
@@ -60,6 +62,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
   transcripts,
   isImmersiveMode = false,
   onToggleImmersiveMode,
+  onBackToLibrary,
   onAddHighlight,
   onUpdateHighlight,
   onDeleteHighlight,
@@ -67,6 +70,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
   onDeleteBookmark,
   onSaveQuoteToNote,
   onUpdateProgress,
+  onCacheRecentQuotes,
   onReuploadPdf,
   onReuploadEpub,
   onSelectBook,
@@ -94,7 +98,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
 
     if (matching.length <= 1) return [book];
 
-    return matching.toSorted((a, b) => {
+    return [...matching].sort((a, b) => {
       const sA = a.seasonNumber || 1;
       const sB = b.seasonNumber || 1;
       if (sA !== sB) return sA - sB;
@@ -166,6 +170,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         onDeleteBookmark={onDeleteBookmark}
         onSaveQuoteToNote={onSaveQuoteToNote}
         onUpdateProgress={onUpdateProgress}
+        onCacheRecentQuotes={onCacheRecentQuotes}
         isWhispersyncActive={isWhispersyncActive}
         onToggleWhispersync={onToggleWhispersync}
         whispersyncTime={whispersyncTime}
@@ -192,8 +197,10 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         onDeleteBookmark={onDeleteBookmark}
         onSaveQuoteToNote={onSaveQuoteToNote}
         onUpdateProgress={onUpdateProgress}
+        onCacheRecentQuotes={onCacheRecentQuotes}
         isImmersiveMode={isImmersiveMode}
         onToggleImmersiveMode={onToggleImmersiveMode}
+        onBackToLibrary={onBackToLibrary}
         onReuploadPdf={onReuploadPdf}
         onOpenAskAi={onOpenAskAi}
       />
@@ -231,6 +238,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         onSelectPart={(part, autoPlay) => onSelectBook(part, autoPlay)}
         onManageSeries={onManageSeries ? () => onManageSeries(book) : undefined}
         onUpdateProgress={handleAudioProgress}
+        onCacheRecentQuotes={onCacheRecentQuotes}
       />
     );
   }

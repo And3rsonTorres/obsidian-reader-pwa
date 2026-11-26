@@ -28,6 +28,12 @@ export interface AudioChapter {
   endTime: number;
 }
 
+export interface BookQuoteSnippet {
+  text: string;
+  locationLabel: string;
+  capturedAt: number;
+}
+
 export interface Book {
   id: string;
   title: string;
@@ -47,6 +53,7 @@ export interface Book {
   description?: string;
   summary?: string;
   keyTakeaways?: string[];
+  recentQuotes?: BookQuoteSnippet[];
   literatureNoteId?: string;
   tags: string[];
   // Raw file or storage key

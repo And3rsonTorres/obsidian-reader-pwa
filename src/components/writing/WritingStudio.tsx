@@ -25,7 +25,6 @@ import {
   X,
   Timer,
   Maximize2,
-  Minimize2,
   Play,
   Pause,
   RotateCcw,
@@ -35,12 +34,18 @@ import {
   FileText,
   Printer,
   FileCode2,
-  Search
+  Search,
+  Sun,
+  Heart
 } from 'lucide-react';
-import { Book, BookHighlight } from '@/types/book';
+import { Book, BookHighlight, BookQuoteSnippet } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { HabitStats } from '@/types/habit';
 import { SolisLogo } from '@/components/common/BrandMark';
+import { WarmNoticeStrip } from '@/components/common/WarmNoticeStrip';
+import { SolisEncouragementCard } from '@/components/writing/SolisEncouragementCard';
+import { SolisFocusOverlay } from '@/components/writing/SolisFocusOverlay';
+import { pickReadingQuoteForSolis } from '@/lib/readers/quoteExtractor';
 import {
   getWipDrafts,
   saveWipDraft,
@@ -77,6 +82,16 @@ import {
   XpBreakdown,
 } from '@/lib/writing/gamification';
 import {
+  buildDraftCompletionPraise,
+  buildLiveEncouragementWhisper,
+  buildPauseReturnNudge,
+  buildWelcomeBackNudge,
+  DraftCompletionPraise,
+  evaluateWritingMilestone,
+  getDailyWriterSpark,
+  WritingMilestone,
+} from '@/lib/writing/encouragement';
+import {
   createInitialTemporalContext,
   formatLocalizedDuration,
   formatLocalTimeFromEpoch,
@@ -112,7 +127,7 @@ interface WritingStudioProps {
   onToggleStarEntry: (entryId: string) => Promise<void>;
 }
 
-const WORD_GOALS = [150, 250, 500, 1000] as const;
+const WORD_GOALS = [50, 100, 150, 250, 500, 1000] as const;
 
 const PILLAR_META: Record<WritingPillar, { label: string; color: string; barColor: string; desc: string }> = {
   clarity: {
@@ -285,37 +300,16 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   }, [weeklyTimerRunning]);
 
   // Helper: Show top-layer manual popover toast + ariaNotify / ARIA live fallback
-  const showToast = useCallback((message: string) => {
-    setToastMessage(message);
-    // Announce via modern ariaNotify() with polite live-region fallback
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const docAny = document as any;
-    if (typeof docAny.ariaNotify === 'function') {
-      try {
-        docAny.ariaNotify(message);
-      } catch {
-        // fallback below
-      }
-    } else if (liveAnnouncementRef.current) {
-      liveAnnouncementRef.current.textContent = message;
-    }
+  const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const editorTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const [sparkOffset, setSparkOffset] = useState(0);
+  const [isEncourageDismissed, setIsEncourageDismissed] = useState(false);
+  const [latestMilestone, setLatestMilestone] = useState<WritingMilestone | null>(null);
+  const [pauseReturnWhisper, setPauseReturnWhisper] = useState<string | null>(null);
+  const [lastCompletionPraise, setLastCompletionPraise] = useState<DraftCompletionPraise | null>(null);
+  const celebratedMilestonesRef = useRef<Map<string, Set<string>>>(new Map());
+  const hiddenSinceRef = useRef<number | null>(null);
 
-    const pop = toastPopoverRef.current;
-    if (pop && typeof pop.showPopover === 'function') {
-      try {
-        if (pop.matches(':popover-open')) {
-          pop.hidePopover();
-        }
-        pop.showPopover();
-      } catch {
-        // graceful fallback if polyfill not loaded
-      }
-    }
-  }, []);
-
-  // =========================================================================
-  // SOLIS UPGRADES: Multi-Draft Auto-Save, Sunlit Focus, Sprint Timer, Citations & Export
-  // =========================================================================
   const [wipDrafts, setWipDrafts] = useState<WritingWipDraft[]>([]);
   const [activeDraftId, setActiveDraftId] = useState<string>(() => `wip-${Date.now()}`);
   const [lastAutoSavedAt, setLastAutoSavedAt] = useState<number | null>(null);
@@ -330,6 +324,163 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   const [citationTab, setCitationTab] = useState<'highlights' | 'books' | 'notes'>('highlights');
   const [citationQuery, setCitationQuery] = useState('');
 
+  // Pre-seed already-passed milestones when opening/restoring an existing draft so toasts only fire on active writing
+  const seedMilestonesForDraft = useCallback((draftId: string, text: string, goal: number) => {
+    const wc = tokenizeWords(text).length;
+    const set = new Set<string>();
+    const pre = evaluateWritingMilestone(wc, goal, set);
+    if (pre) pre.newlyCrossedIds.forEach((id) => set.add(id));
+    celebratedMilestonesRef.current.set(draftId, set);
+  }, []);
+
+  const showToast = useCallback((message: string, opts?: { background?: boolean }) => {
+    // Per modern-web-guidance: never surface background toasts while a modal dialog is open
+    if (opts?.background && (oracleDialogRef.current?.open || isCitationDrawerOpen)) return;
+    setToastMessage(message);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const docAny = document as any;
+    if (typeof docAny.ariaNotify === 'function') {
+      try { docAny.ariaNotify(message); } catch {}
+    } else if (liveAnnouncementRef.current) {
+      liveAnnouncementRef.current.textContent = message;
+    }
+
+    const pop = toastPopoverRef.current;
+    if (pop && typeof pop.showPopover === 'function') {
+      try {
+        if (pop.matches(':popover-open')) pop.hidePopover();
+        pop.showPopover();
+        if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
+        toastTimeoutRef.current = setTimeout(() => {
+          try { if (pop.matches(':popover-open')) pop.hidePopover(); } catch {}
+        }, 6500);
+      } catch {}
+    }
+  }, [isCitationDrawerOpen]);
+
+  useEffect(() => () => { if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current); }, []);
+
+  // Derived warm welcome-back nudge, daily spark & live whisper
+  const dailySpark = useMemo(() => getDailyWriterSpark(temporalCtx.todayIso, sparkOffset), [temporalCtx.todayIso, sparkOffset]);
+  const welcomeNudge = useMemo(
+    () => buildWelcomeBackNudge({
+      temporalCtx,
+      writingEntries,
+      wipDrafts,
+      habitStats,
+      writingProfile,
+      currentDraftText: draftText,
+      currentDraftTitle: draftTitle,
+    }),
+    [temporalCtx, writingEntries, wipDrafts, habitStats, writingProfile, draftText, draftTitle]
+  );
+  const liveWhisper = useMemo(() => buildLiveEncouragementWhisper(liveWordCount, wordGoal), [liveWordCount, wordGoal]);
+
+  // Live gentle milestone celebrations (once per draft per milestone)
+  useEffect(() => {
+    if (liveWordCount < 25) return;
+    let set = celebratedMilestonesRef.current.get(activeDraftId);
+    if (!set) {
+      set = new Set<string>();
+      celebratedMilestonesRef.current.set(activeDraftId, set);
+    }
+    const hit = evaluateWritingMilestone(liveWordCount, wordGoal, set);
+    if (!hit) return;
+    hit.newlyCrossedIds.forEach((id) => set!.add(id));
+    setLatestMilestone(hit.milestone);
+    showToast(hit.milestone.toastText, { background: true });
+  }, [liveWordCount, wordGoal, activeDraftId, showToast]);
+
+  // Gentle welcome-back whisper on tab return (>30s away) or quiet 90s pause mid-draft
+  useEffect(() => {
+    const onVis = () => {
+      if (document.hidden) {
+        hiddenSinceRef.current = Date.now();
+      } else if (hiddenSinceRef.current && Date.now() - hiddenSinceRef.current >= 30_000) {
+        hiddenSinceRef.current = null;
+        if (liveWordCount > 0) setPauseReturnWhisper(buildPauseReturnNudge(liveWordCount, draftTitle));
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [liveWordCount, draftTitle]);
+
+  useEffect(() => {
+    if (liveWordCount === 0 || saveStatus === 'saved') return;
+    const t = setTimeout(() => setPauseReturnWhisper(buildPauseReturnNudge(liveWordCount, draftTitle)), 90_000);
+    return () => clearTimeout(t);
+  }, [draftText, liveWordCount, draftTitle, saveStatus]);
+
+  const focusEditor = useCallback(() => {
+    setEditorMode('write');
+    requestAnimationFrame(() => editorTextareaRef.current?.focus());
+  }, []);
+
+  const handleStartWarmup = useCallback(() => {
+    setWordGoal(50);
+    focusEditor();
+    showToast('☀️ 50-word warm-up set — zero pressure, just let a few honest lines land.');
+  }, [focusEditor, showToast]);
+
+  const handleStartGentleSprint = useCallback(() => {
+    setSprintPresetMin(5);
+    setSprintSecondsLeft(5 * 60);
+    setSprintRunning(true);
+    focusEditor();
+    showToast('☀️ 5-minute gentle sprint started — write freely and let your inner editor rest.');
+  }, [focusEditor, showToast]);
+
+  // Cleaner, canvas-first workspace defaults (Quests collapsed everywhere; Scorecard collapsed on mobile, persisted locally)
+  const [questsOpen, setQuestsOpen] = useState(false);
+  const [showScorecard, setShowScorecard] = useState(false);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('solis_workspace_layout_v1') || 'null');
+      if (saved && typeof saved.questsOpen === 'boolean') setQuestsOpen(saved.questsOpen);
+      if (saved && typeof saved.showScorecard === 'boolean') setShowScorecard(saved.showScorecard);
+      else setShowScorecard(window.innerWidth >= 768);
+    } catch {
+      setShowScorecard(window.innerWidth >= 768);
+    }
+  }, []);
+
+  const persistLayout = useCallback((nextQuests: boolean, nextScorecard: boolean) => {
+    try {
+      localStorage.setItem('solis_workspace_layout_v1', JSON.stringify({ questsOpen: nextQuests, showScorecard: nextScorecard }));
+    } catch {}
+  }, []);
+
+  // Reading-to-Writing Bridge: pull the latest cached Lunaris quote (or highlight fallback)
+  const readingBridge = useMemo(() => pickReadingQuoteForSolis(books, highlights), [books, highlights]);
+
+  // Smart insert: seed empty editor directly, or open a fresh WIP draft so existing writing is never overwritten
+  const handleRespondToReadingQuote = useCallback((book: Book, quote: BookQuoteSnippet) => {
+    const starter = `> "${quote.text}"\n— [[${book.title}]] (${quote.locationLabel})\n\n`;
+    const isEditorEmpty = !draftText.trim() && !draftTitle.trim();
+    if (!isEditorEmpty) {
+      setActiveDraftId(`wip-${Date.now()}`);
+      setRatedAnalysis(null);
+      setLastXpAward(null);
+      setLastCompletionPraise(null);
+      setLatestMilestone(null);
+      setActiveQuest(null);
+      setIsWeeklyTrialMode(false);
+    }
+    setDraftTitle(`Reflection on ${book.title}`);
+    setDraftText(starter);
+    setSaveStatus('editing');
+    setEditorMode('write');
+    lastKeystrokeRef.current = Date.now();
+    requestAnimationFrame(() => {
+      const ta = editorTextareaRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(starter.length, starter.length);
+      }
+    });
+    showToast(`☀️ Started reflection from [[${book.title}]] (+15 XP graph link)`);
+  }, [draftText, draftTitle, showToast]);
+
   // Load saved WIP drafts from IndexedDB and auto-restore latest unsaved draft on boot
   useEffect(() => {
     let active = true;
@@ -339,6 +490,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
       if (!wipRestoredRef.current && saved.length > 0 && !draftText && !draftTitle) {
         wipRestoredRef.current = true;
         const latest = saved[0];
+        seedMilestonesForDraft(latest.id, latest.content, latest.wordGoal || 250);
         setActiveDraftId(latest.id);
         setDraftTitle(latest.title);
         setDraftText(latest.content);
@@ -380,7 +532,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
       setSprintSecondsLeft((prev) => {
         if (prev <= 1) {
           setSprintRunning(false);
-          showToast(`☀️ Writing sprint complete! You wrote ${liveWordCount} words.`);
+          showToast(`☀️ Writing sprint complete! You showed up and wrote ${liveWordCount} real words — well done.`, { background: true });
           return 0;
         }
         return prev - 1;
@@ -393,11 +545,8 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isCitationDrawerOpen) {
-          setIsCitationDrawerOpen(false);
-        } else if (isFocusMode) {
-          setIsFocusMode(false);
-        }
+        if (isCitationDrawerOpen) setIsCitationDrawerOpen(false);
+        else if (isFocusMode) setIsFocusMode(false);
       }
     };
     window.addEventListener('keydown', handleEsc);
@@ -405,22 +554,27 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   }, [isFocusMode, isCitationDrawerOpen]);
 
   const handleSelectWipDraft = useCallback((draft: WritingWipDraft) => {
+    seedMilestonesForDraft(draft.id, draft.content, draft.wordGoal || 250);
     setActiveDraftId(draft.id);
     setDraftTitle(draft.title);
     setDraftText(draft.content);
     setWordGoal(draft.wordGoal || 250);
     setLastAutoSavedAt(draft.updatedAt);
     setRatedAnalysis(null);
+    setLatestMilestone(null);
+    setPauseReturnWhisper(null);
     setSaveStatus('editing');
-  }, []);
+  }, [seedMilestonesForDraft]);
 
   const handleCreateNewWipDraft = useCallback(() => {
-    const newId = `wip-${Date.now()}`;
-    setActiveDraftId(newId);
+    setActiveDraftId(`wip-${Date.now()}`);
     setDraftTitle('');
     setDraftText('');
     setRatedAnalysis(null);
     setLastXpAward(null);
+    setLastCompletionPraise(null);
+    setLatestMilestone(null);
+    setPauseReturnWhisper(null);
     setActiveQuest(null);
     setIsWeeklyTrialMode(false);
     setLastAutoSavedAt(null);
@@ -802,23 +956,27 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
       durationMinutes: Math.max(1, Math.round(durationSec / 60)),
     });
 
+    const praise = buildDraftCompletionPraise({
+      analysis,
+      wordCount: analysis.metrics.wordCount,
+      streak: Math.max(1, habitStats.currentStreak),
+      leveledUp: updatedProfile.level > writingProfile.level,
+      newLevel: updatedProfile.level,
+      rankTitle: updatedProfile.rankTitle,
+      totalXp: xpCalc.totalXp,
+      badgeLabels: newlyUnlockedBadges.map((b) => `${b.icon} ${b.title}`),
+    });
+
     setRatedAnalysis(analysis);
     setLastXpAward({ ...xpCalc, newlyUnlockedBadges });
+    setLastCompletionPraise(praise);
+    setShowScorecard(true);
+    setPauseReturnWhisper(null);
     setSaveStatus('saved');
     setEditorMode('lens');
     setActiveSessionSec(0);
     setWeeklyTimerRunning(false);
-
-    const levelUpMsg =
-      updatedProfile.level > writingProfile.level
-        ? ` 🎉 LEVEL UP → Lv.${updatedProfile.level} ${updatedProfile.rankTitle}!`
-        : '';
-    const badgeMsg =
-      newlyUnlockedBadges.length > 0
-        ? ` Unlocked: ${newlyUnlockedBadges.map((b) => `${b.icon} ${b.title}`).join(', ')}.`
-        : '';
-
-    showToast(`Saved to Obsidian Vault! Score ${analysis.overallScore}/100 (+${xpCalc.totalXp} XP).${levelUpMsg}${badgeMsg}`);
+    showToast(praise.toastText);
   }, [
     draftText,
     draftTitle,
@@ -862,13 +1020,52 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
 
   // Load past entry into editor for revision
   const handleLoadEntryForRevision = (entry: WritingEntry) => {
+    seedMilestonesForDraft(activeDraftId, entry.content, wordGoal);
     setDraftTitle(entry.title);
     setDraftText(entry.content);
     setRatedAnalysis(entry.analysis);
+    setLatestMilestone(null);
+    setPauseReturnWhisper(null);
     setIsWeeklyTrialMode(entry.isWeeklyAssessment);
     setEditorMode('lens');
     switchStudioTab('studio');
   };
+
+  const handleDraftTextChange = useCallback((nextText: string) => {
+    setDraftText(nextText);
+    lastKeystrokeRef.current = Date.now();
+    setSaveStatus('editing');
+    setRatedAnalysis(null);
+    setPauseReturnWhisper(null);
+  }, []);
+
+  // Reusable live encouragement strip rendered in both Studio Editor and Sunlit Focus Mode
+  const liveEncouragementStrip = latestMilestone ? (
+    <WarmNoticeStrip
+      tone={latestMilestone.tone}
+      icon={<span className="text-sm leading-none">{latestMilestone.icon}</span>}
+      onDismiss={() => setLatestMilestone(null)}
+      dismissLabel="Dismiss milestone celebration"
+      className="solis-milestone-pill"
+    >
+      <strong className="font-semibold">{latestMilestone.label}:</strong>{' '}
+      <span className="text-[var(--text-muted)]">{latestMilestone.message}</span>
+    </WarmNoticeStrip>
+  ) : pauseReturnWhisper ? (
+    <WarmNoticeStrip
+      tone="amber"
+      icon={<Heart className="w-3.5 h-3.5 text-amber-400" />}
+      onDismiss={() => setPauseReturnWhisper(null)}
+      dismissLabel="Dismiss welcome back whisper"
+    >
+      <span className="text-[var(--text-muted)]">{pauseReturnWhisper}</span>
+    </WarmNoticeStrip>
+  ) : (
+    <p className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5 pt-0.5">
+      <Sun className="w-3 h-3 text-amber-400 shrink-0" aria-hidden="true" />
+      <span>{liveWhisper}</span>
+    </p>
+  );
 
   // Insert [[wikilink]] chip from Obsidian Vault right into draft
   const handleInsertWikilink = (entityTitle: string) => {
@@ -900,6 +1097,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
     }
     setAiCoachLoading(true);
     setAiCoachError('');
+    setShowScorecard(true);
     try {
       const prompt = `You are a sharp, encouraging literary editor inside Solis Writing Studio.
 Review this draft and focus especially on the writer's growth area: ${weakestPillarKey}.
@@ -1034,6 +1232,31 @@ Include 2 high-impact rewrites.`;
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Scorecard Toggle Pill (canvas-first on mobile; zen full-width toggle on desktop) */}
+            {studioTab === 'studio' && (
+              <button
+                type="button"
+                aria-pressed={showScorecard}
+                onClick={() => {
+                  const next = !showScorecard;
+                  setShowScorecard(next);
+                  persistLayout(questsOpen, next);
+                }}
+                title={showScorecard ? 'Hide Scorecard for full-width canvas' : 'Show Live Scorecard & Coaching'}
+                className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                  showScorecard
+                    ? 'bg-[var(--accent-faint)] border-[var(--accent)] text-[var(--text-normal)]'
+                    : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                }`}
+              >
+                <Target className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                <span className="hidden sm:inline">Scorecard</span>
+                {activeAnalysis && (
+                  <span className="font-mono font-semibold text-amber-300">{activeAnalysis.overallScore}</span>
+                )}
+              </button>
+            )}
+
             {/* Compact Lv / Streak Status Pill (jumps to Mastery details) */}
             <button
               type="button"
@@ -1076,25 +1299,50 @@ Include 2 high-impact rewrites.`;
         {/* TAB 1: DAILY QUEST BOARD + WRITE / CRITIQUE LENS STUDIO         */}
         {/* =============================================================== */}
         {studioTab === 'studio' && (
-          <div className="space-y-5">
-            {/* DAILY QUEST BOARD (3 Hybrid Quests: Vault + Weakest Pillar + Time-Aware Reflection) */}
-            <section aria-labelledby="daily-quests-heading" className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Compass className="w-4 h-4 text-amber-400" />
-                  <h2 id="daily-quests-heading" className="text-sm font-bold text-[var(--text-normal)]">
+          <div className="space-y-4">
+            <SolisEncouragementCard
+              nudge={welcomeNudge}
+              spark={dailySpark}
+              readingBridge={readingBridge}
+              hasDraftWords={liveWordCount > 0}
+              isDismissed={isEncourageDismissed}
+              onDismiss={() => setIsEncourageDismissed(true)}
+              onRestore={() => setIsEncourageDismissed(false)}
+              onNextSpark={() => setSparkOffset((n) => n + 1)}
+              onFocusEditor={focusEditor}
+              onStartWarmup={handleStartWarmup}
+              onStartGentleSprint={handleStartGentleSprint}
+              onOpenFocusMode={() => setIsFocusMode(true)}
+              onRespondToQuote={handleRespondToReadingQuote}
+            />
+
+            {/* COLLAPSIBLE DAILY QUEST BOARD (Native <details> collapsed by default per content-first-noise-reduction) */}
+            <details
+              open={questsOpen}
+              onToggle={(e) => {
+                const next = e.currentTarget.open;
+                setQuestsOpen(next);
+                persistLayout(next, showScorecard);
+              }}
+              className="mwg-accordion rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] px-4 py-2.5"
+            >
+              <summary className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--text-normal)] select-none">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <ChevronRight className="w-4 h-4 text-[var(--text-faint)] mwg-accordion-chevron shrink-0" aria-hidden="true" />
+                  <Compass className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
                     Today’s Writing Quests ({temporalCtx.weekdayName}
                     {temporalCtx.todayIso
                       ? `, ${formatPlainDateDisplay(temporalCtx.todayIso, { month: 'short', day: 'numeric' })}`
                       : ''})
-                  </h2>
-                </div>
-                <span className="text-xs text-[var(--text-faint)]">
-                  {dailyQuests.filter((q) => q.completed).length}/3 completed • Vault + Craft + Time-Aware
+                  </span>
                 </span>
-              </div>
+                <span className="text-[11px] font-normal text-[var(--text-faint)] shrink-0">
+                  {dailyQuests.filter((q) => q.completed).length}/3 completed
+                </span>
+              </summary>
 
-              <div className="quest-board-grid">
+              <div className="quest-board-grid pt-3 mt-2.5 border-t border-[var(--border-subtle)]">
                 {dailyQuests.map((quest) => {
                   const isSelected = activeQuest?.id === quest.id;
                   const categoryBadge =
@@ -1112,7 +1360,7 @@ Include 2 high-impact rewrites.`;
                           ? 'bg-[var(--accent-faint)] border-[var(--accent)] shadow-md'
                           : quest.completed
                           ? 'bg-emerald-950/20 border-emerald-800/40 opacity-85'
-                          : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-focus)]'
+                          : 'bg-[var(--bg-primary)] border-[var(--border-subtle)] hover:border-[var(--border-focus)]'
                       }`}
                     >
                       <div className="space-y-1.5">
@@ -1150,10 +1398,10 @@ Include 2 high-impact rewrites.`;
                   );
                 })}
               </div>
-            </section>
+            </details>
 
-            {/* MAIN STUDIO WORKSPACE: EDITOR / LENS + SCORECARD & PRESCRIPTION */}
-            <div className="atelier-grid items-start">
+            {/* MAIN STUDIO WORKSPACE: EDITOR / LENS + COLLAPSIBLE SCORECARD & PRESCRIPTION */}
+            <div className={`atelier-grid items-start ${showScorecard ? '' : 'atelier-grid--zen'}`}>
               {/* LEFT PANE: EDITOR OR CRITIQUE LENS */}
               <div className="p-4 sm:p-5 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] space-y-3.5">
                 {/* Active Quest or Weekly Trial Context Banner */}
@@ -1403,6 +1651,7 @@ Include 2 high-impact rewrites.`;
                       ['--bar-fill' as string]: wordGoalPct >= 100 ? '#10b981' : 'var(--accent)',
                     }}
                   />
+                  {liveEncouragementStrip}
                 </div>
 
                 {/* Vault [[wikilink]] Quick Insert Chips */}
@@ -1429,14 +1678,10 @@ Include 2 high-impact rewrites.`;
                 {/* WRITE TEXTAREA (field-sizing: content) OR CRITIQUE LENS (CSS Custom Highlight API) */}
                 {editorMode === 'write' ? (
                   <textarea
+                    ref={editorTextareaRef}
                     value={draftText}
-                    onChange={(e) => {
-                      setDraftText(e.target.value);
-                      lastKeystrokeRef.current = Date.now();
-                      setSaveStatus('editing');
-                      setRatedAnalysis(null);
-                    }}
-                    placeholder="Begin writing in Solis—crash-safe auto-save is active. Cite highlights from Lunaris or link books with [[wikilinks]]. Press Ctrl+S to Rate & Save or open Sunlit Focus Mode."
+                    onChange={(e) => handleDraftTextChange(e.target.value)}
+                    placeholder="Begin gently in Solis — even one honest sentence counts. Auto-save is active, and you can cite Lunaris highlights with [[wikilinks]] or press Ctrl+S to save."
                     className="mwg-autosize rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none p-4 text-base sm:text-sm leading-relaxed text-[var(--text-normal)] placeholder:text-[var(--text-faint)] font-serif"
                   />
                 ) : (
@@ -1566,6 +1811,7 @@ Include 2 high-impact rewrites.`;
               </div>
 
               {/* RIGHT PANE: GEMINI AI CRAFT COACH, LIVE 3-PILLAR SCORECARD & READING PRESCRIPTION */}
+              {showScorecard && (
               <aside className="space-y-4">
                 {(aiCoachError || aiCoachFeedback) && (
                   <div className="p-4 rounded-2xl bg-[var(--bg-secondary)] border border-purple-700/40 space-y-3 animate-in fade-in">
@@ -1720,11 +1966,14 @@ Include 2 high-impact rewrites.`;
 
                   {/* XP Award Summary (shown right after rating & saving) */}
                   {lastXpAward && (
-                    <div className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-700/40 space-y-1.5 text-xs">
+                    <div className="solis-milestone-pill p-3 rounded-xl bg-emerald-950/30 border border-emerald-700/40 space-y-1.5 text-xs">
                       <div className="flex items-center justify-between font-bold text-emerald-300">
-                        <span>Session XP Earned</span>
+                        <span>{lastCompletionPraise?.headline || 'Session XP Earned'}</span>
                         <span className="font-mono">+{lastXpAward.totalXp} XP</span>
                       </div>
+                      {lastCompletionPraise?.body && (
+                        <p className="text-[var(--text-normal)] leading-relaxed">{lastCompletionPraise.body}</p>
+                      )}
                       <div className="flex flex-wrap gap-1.5 text-[var(--text-muted)]">
                         <span>Words +{lastXpAward.baseWordsXp}</span>
                         <span>• Craft +{lastXpAward.qualityBonusXp}</span>
@@ -1791,6 +2040,7 @@ Include 2 high-impact rewrites.`;
                   </div>
                 </details>
               </aside>
+              )}
             </div>
           </div>
         )}
@@ -2355,152 +2605,40 @@ Include 2 high-impact rewrites.`;
         </div>
       </div>
 
-      {/* =================================================================== */}
-      {/* SUNLIT FOCUS MODE (Distraction-Free Fullscreen Canvas + Ring/Sprint)*/}
-      {/* =================================================================== */}
+      {/* SUNLIT FOCUS MODE (Extracted reusable overlay with Aa typography, width & typewriter flow) */}
       {isFocusMode && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Solis Sunlit Focus Mode"
-          className="fixed inset-0 z-50 bg-[var(--surface-pane)] text-[var(--text-normal)] flex flex-col animate-in fade-in"
-        >
-          {/* Minimal Floating Focus Header */}
-          <div className="px-3 sm:px-6 py-2.5 safe-top border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]/85 backdrop-blur-md flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <SolisLogo className="w-7 h-7 shrink-0" />
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-[var(--text-normal)] truncate">
-                  Sunlit Focus Mode
-                </div>
-                <div className="text-[11px] text-[var(--text-faint)] truncate">
-                  {liveWordCount} / {wordGoal} words • {lastAutoSavedAt ? `Auto-saved ${formatLocalTimeFromEpoch(lastAutoSavedAt)}` : 'Auto-save ready'}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap justify-end">
-              {/* Accessible Circular Word-Goal Progress Ring (modern-web-guidance: progress-ring) */}
-              <div
-                className="solis-ring-wrapper"
-                title={`Word goal progress: ${liveWordCount}/${wordGoal} words (${wordGoalPct}%)`}
-              >
-                <progress
-                  className="solis-progress-ring"
-                  value={wordGoalPct}
-                  max={100}
-                  aria-label="Word count goal progress"
-                  aria-valuetext={`${liveWordCount} of ${wordGoal} words (${wordGoalPct}%)`}
-                  style={{ ['--ring-value' as string]: wordGoalPct }}
-                />
-                <span className="solis-ring-content" aria-hidden="true">
-                  {wordGoalPct}%
-                </span>
-              </div>
-
-              {/* Writing Sprint Timer with 10/15/25/45m Presets */}
-              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-xs">
-                <select
-                  aria-label="Sprint duration"
-                  value={sprintPresetMin}
-                  onChange={(e) => {
-                    const mins = Number(e.target.value);
-                    setSprintPresetMin(mins);
-                    setSprintRunning(false);
-                    setSprintSecondsLeft(mins * 60);
-                  }}
-                  className="bg-transparent text-[11px] font-medium text-[var(--text-muted)] focus:outline-none"
-                >
-                  {[10, 15, 25, 45].map((m) => (
-                    <option key={m} value={m}>
-                      {m}m
-                    </option>
-                  ))}
-                </select>
-                <span className="font-mono font-bold text-[var(--text-normal)] tabular-nums">
-                  {String(Math.floor(sprintSecondsLeft / 60)).padStart(2, '0')}:
-                  {String(sprintSecondsLeft % 60).padStart(2, '0')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSprintRunning((r) => !r)}
-                  aria-label={sprintRunning ? 'Pause sprint' : 'Start sprint'}
-                  className="p-1 rounded-lg bg-[var(--accent)] text-white"
-                >
-                  {sprintRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSprintRunning(false);
-                    setSprintSecondsLeft(sprintPresetMin * 60);
-                  }}
-                  aria-label="Reset sprint timer"
-                  className="p-1 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)]"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setIsCitationDrawerOpen(true)}
-                className="px-2.5 py-1.5 rounded-xl bg-purple-950/50 border border-purple-700/40 text-purple-300 text-xs font-medium flex items-center gap-1.5"
-              >
-                <Quote className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Citations</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleRateAndSave}
-                className="px-3 py-1.5 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Rate &amp; Save</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsFocusMode(false)}
-                className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-[var(--text-normal)] text-xs font-medium flex items-center gap-1"
-                title="Exit Sunlit Focus Mode (Esc)"
-              >
-                <Minimize2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Exit</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Distraction-Free Sunlit Serif Writing Canvas */}
-          <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-8 sm:py-12 safe-bottom">
-            <div className="max-w-2xl mx-auto space-y-5">
-              <input
-                type="text"
-                value={draftTitle}
-                onChange={(e) => {
-                  setDraftTitle(e.target.value);
-                  lastKeystrokeRef.current = Date.now();
-                  setSaveStatus('editing');
-                }}
-                placeholder="Untitled Solis Essay..."
-                className="w-full bg-transparent text-2xl sm:text-3xl font-bold font-serif text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none border-b border-[var(--border-subtle)] pb-3"
-              />
-              <textarea
-                value={draftText}
-                onChange={(e) => {
-                  setDraftText(e.target.value);
-                  lastKeystrokeRef.current = Date.now();
-                  setSaveStatus('editing');
-                  setRatedAnalysis(null);
-                }}
-                placeholder="Write freely in the warm stillness of Solis. Tap Citations anytime to weave highlights from Lunaris directly into your prose..."
-                className="w-full min-h-[60dvh] bg-transparent text-base sm:text-lg leading-8 sm:leading-9 font-serif text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none resize-none"
-                autoFocus
-              />
-            </div>
-          </div>
-        </div>
+        <SolisFocusOverlay
+          draftTitle={draftTitle}
+          draftText={draftText}
+          liveWordCount={liveWordCount}
+          wordGoal={wordGoal}
+          wordGoalPct={wordGoalPct}
+          activeSessionSec={activeSessionSec}
+          lastAutoSavedAt={lastAutoSavedAt}
+          sprintPresetMin={sprintPresetMin}
+          sprintSecondsLeft={sprintSecondsLeft}
+          sprintRunning={sprintRunning}
+          liveEncouragementStrip={liveEncouragementStrip}
+          onChangeTitle={(t) => {
+            setDraftTitle(t);
+            lastKeystrokeRef.current = Date.now();
+            setSaveStatus('editing');
+          }}
+          onChangeText={handleDraftTextChange}
+          onChangeSprintPreset={(mins) => {
+            setSprintPresetMin(mins);
+            setSprintRunning(false);
+            setSprintSecondsLeft(mins * 60);
+          }}
+          onToggleSprint={() => setSprintRunning((r) => !r)}
+          onResetSprint={() => {
+            setSprintRunning(false);
+            setSprintSecondsLeft(sprintPresetMin * 60);
+          }}
+          onOpenCitations={() => setIsCitationDrawerOpen(true)}
+          onRateAndSave={handleRateAndSave}
+          onClose={() => setIsFocusMode(false)}
+        />
       )}
 
       {/* =================================================================== */}

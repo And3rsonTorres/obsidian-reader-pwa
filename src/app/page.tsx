@@ -35,12 +35,14 @@ import {
   Feather,
   ExternalLink,
   ArrowLeft,
+  ArrowRight,
   Command,
-  Download
+  Download,
+  X
 } from 'lucide-react';
 
 // Types
-import { Book, BookHighlight, BookBookmark } from '@/types/book';
+import { Book, BookHighlight, BookBookmark, BookQuoteSnippet } from '@/types/book';
 import { VaultNote, GraphNode } from '@/types/vault';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { PrimaryHub, ActiveView, SidebarTab, WorkspaceSettings } from '@/types/workspace';
@@ -51,9 +53,10 @@ import { SearchIndexItem } from '@/workers/cryptoSearchWorker';
 import { workerBuildSearchIndex, workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 import { formatTime } from '@/lib/parsers/audioParser';
 import { mergeTranscriptCues } from '@/lib/audio/audioTranscriber';
-import { ensureModernWebPolyfills, getLocalTodayIso, yieldToMain } from '@/lib/modernWeb';
+import { ensureModernWebPolyfills, getLocalTodayIso, getTemporalContext, TimeOfDayPhase, yieldToMain } from '@/lib/modernWeb';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 import { IS_WRITER_APP, buildCrossAppUrl } from '@/lib/appLinks';
+import { buildReadingSuggestions, findNextBookInSeries, formatResumeSpot } from '@/lib/readers/readingSuggestions';
 
 // Storage, Crypto & Turso Database
 import { 
@@ -88,6 +91,9 @@ import {
   saveWritingEntries as dbSaveWritingEntries,
   getWritingProfile,
   saveWritingProfile as dbSaveWritingProfile,
+  getLastOpenedBook,
+  saveLastOpenedBook,
+  clearLastOpenedBook,
   clearAllData as dbClearAllData,
   defaultSettings
 } from '@/lib/storage/idb';
@@ -145,6 +151,8 @@ import { BookCoverImage } from '@/components/common/BookCoverImage';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 import { LunarisLogo, SolisLogo } from '@/components/common/BrandMark';
 import { OverflowMenu, OverflowMenuItem } from '@/components/common/OverflowMenu';
+import { ContinueReadingBanner } from '@/components/readers/ContinueReadingBanner';
+import { WarmNoticeStrip } from '@/components/common/WarmNoticeStrip';
 
 // Code-Split Heavy Views & On-Demand Modals (modern-web-guidance: dynamic imports for faster LCP/TTI)
 const ViewLoader = () => (
@@ -207,6 +215,12 @@ function ObsidianReaderWorkspace() {
   // 4-Hub Architecture & View Selection
   const [primaryHub, setPrimaryHub] = useState<PrimaryHub>('reader');
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
+  const [lastOpenedBookId, setLastOpenedBookId] = useState<string | null>(null);
+  const [isContinueBannerDismissed, setIsContinueBannerDismissed] = useState(false);
+  const [resumeWelcomeNotice, setResumeWelcomeNotice] = useState<{ bookTitle: string; resumeSpot: string } | null>(null);
+  const [dismissedSeriesNudgeBookId, setDismissedSeriesNudgeBookId] = useState<string | null>(null);
+  const [timePhase, setTimePhase] = useState<TimeOfDayPhase>('afternoon');
+  const [clientNowMs, setClientNowMs] = useState<number>(0);
   const [selectedNote, setSelectedNote] = useState<VaultNote | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>('library');
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('books');
@@ -697,6 +711,7 @@ function ObsidianReaderWorkspace() {
       const storedWritingEntries = await getWritingEntries();
       const storedWritingProfile = await getWritingProfile();
       const storedAllHighlights = await getAllHighlights();
+      const storedLastOpened = await getLastOpenedBook();
 
       setBooks(linkedBooks);
       setNotes(storedNotes);
@@ -706,11 +721,26 @@ function ObsidianReaderWorkspace() {
       setWritingEntries(storedWritingEntries);
       setWritingProfile(storedWritingProfile);
       setAllHighlights(storedAllHighlights);
+      setTimePhase(getTemporalContext().phase);
+      setClientNowMs(Date.now());
 
+      let initialBook: Book | null = null;
       if (linkedBooks.length > 0) {
-        setSelectedBook(linkedBooks[0]);
-        const bookHighlights = await getHighlights(linkedBooks[0].id);
+        initialBook =
+          (storedLastOpened?.bookId
+            ? linkedBooks.find(b => b.id === storedLastOpened.bookId)
+            : undefined) ||
+          [...linkedBooks].sort((a, b) => (b.lastReadAt || 0) - (a.lastReadAt || 0))[0] ||
+          linkedBooks[0];
+
+        setSelectedBook(initialBook);
+        setLastOpenedBookId(initialBook.id);
+        const [bookHighlights, bookBookmarks] = await Promise.all([
+          getHighlights(initialBook.id),
+          getBookmarks(initialBook.id)
+        ]);
         setHighlights(bookHighlights);
+        setBookmarks(bookBookmarks);
       }
       if (storedNotes.length > 0) {
         setSelectedNote(storedNotes[0]);
@@ -779,6 +809,31 @@ function ObsidianReaderWorkspace() {
             const match = storedNotes.find(n => n.id === requestedNoteId);
             if (match) setSelectedNote(match);
           }
+        } else if (
+          initialBook &&
+          !initialBook.isProcessing &&
+          storedLastOpened?.bookId === initialBook.id &&
+          (storedLastOpened.lastView === 'reader' ||
+            storedLastOpened.lastView === 'audio-transcripts' ||
+            storedLastOpened.lastView === 'split-reader-note')
+        ) {
+          // Remembered book was open when user left — resume straight back into it with a warm welcome notice
+          const resumedView =
+            initialBook.format === 'audio' ? 'audio-transcripts' : storedLastOpened.lastView;
+          setPrimaryHub('reader');
+          setActiveView(resumedView);
+          if (initialBook.format === 'audio') {
+            setAudioPlayback(prev => ({
+              ...prev,
+              book: initialBook,
+              currentTime: initialBook!.currentAudioTime || 0,
+              duration: initialBook!.totalAudioDuration || 180
+            }));
+          }
+          setResumeWelcomeNotice({
+            bookTitle: initialBook.title,
+            resumeSpot: formatResumeSpot(initialBook)
+          });
         }
       }
 
@@ -1049,6 +1104,15 @@ function ObsidianReaderWorkspace() {
     setNotes(DEMO_NOTES);
     setTranscripts({ [DEMO_TRANSCRIPT.bookId]: DEMO_TRANSCRIPT });
     setSelectedBook(linkedDemoBooks[0]);
+    setLastOpenedBookId(linkedDemoBooks[0]?.id || null);
+    if (linkedDemoBooks[0]) {
+      void saveLastOpenedBook({
+        bookId: linkedDemoBooks[0].id,
+        openedAt: Date.now(),
+        lastView: 'library',
+        bookTitle: linkedDemoBooks[0].title
+      });
+    }
     setSelectedNote(DEMO_NOTES[0]);
     setActiveView('library');
   }, []);
@@ -1067,6 +1131,8 @@ function ObsidianReaderWorkspace() {
     setWritingEntries([]);
     setWritingProfile(createEmptyWritingProfile());
     setSelectedBook(null);
+    setLastOpenedBookId(null);
+    setResumeWelcomeNotice(null);
     setSelectedNote(null);
     setActiveView('library');
   }, []);
@@ -1110,27 +1176,111 @@ function ObsidianReaderWorkspace() {
     enqueueTursoEncryptedUpload([selectedBook]);
   };
 
-  // Book Selection Handler (Guards against unfinished uploads & supports auto-advance playback)
+  const activeViewRef = useRef<ActiveView>(activeView);
+  activeViewRef.current = activeView;
+
+  // Safe unified Home / Back to Library navigation (exits focus/fullscreen & remembers last book)
+  const handleGoHomeToLibrary = useCallback(() => {
+    setIsImmersiveReading(false);
+    setResumeWelcomeNotice(null);
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      try {
+        document.exitFullscreen().catch(() => {});
+      } catch {
+        // Ignore fullscreen exit errors
+      }
+    }
+    setPrimaryHub('reader');
+    setActiveView('library');
+    setIsContinueBannerDismissed(false);
+
+    const active = selectedBookRef.current;
+    if (active) {
+      setLastOpenedBookId(active.id);
+      void saveLastOpenedBook({
+        bookId: active.id,
+        openedAt: Date.now(),
+        lastView: 'library',
+        bookTitle: active.title
+      });
+    }
+    if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
+      setIsLeftSidebarOpen(false);
+      setIsRightSidebarOpen(false);
+    }
+  }, []);
+
+  // Intercept browser / mobile hardware Back button while reading so it returns cleanly to Library
+  useEffect(() => {
+    const onPopState = () => {
+      const v = activeViewRef.current;
+      if (v === 'reader' || v === 'split-reader-note' || v === 'audio-transcripts') {
+        handleGoHomeToLibrary();
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [handleGoHomeToLibrary]);
+
+  // Auto-hide the gentle welcome-back pill after auto-reopening the last book
+  useEffect(() => {
+    if (!resumeWelcomeNotice) return;
+    const t = setTimeout(() => setResumeWelcomeNotice(null), 7000);
+    return () => clearTimeout(t);
+  }, [resumeWelcomeNotice]);
+
+  // Book Selection Handler (Guards against unfinished uploads, remembers last-opened book & supports auto-advance playback)
   const handleSelectBook = useCallback((book: Book, autoPlayAudio = false) => {
     if (book.isProcessing) {
       alert(`"${book.title}" is still saving (${book.uploadProgress || 0}%). Please wait until 100% complete before opening.`);
       return;
     }
+    const now = Date.now();
+    const touchedBook: Book = { ...book, lastReadAt: now };
     setAutoPlayNextAudio(autoPlayAudio);
-    setSelectedBook(book);
-    if (book.format === 'audio') {
+    setSelectedBook(touchedBook);
+    selectedBookRef.current = touchedBook;
+    setLastOpenedBookId(touchedBook.id);
+    setResumeWelcomeNotice(null);
+    setBooks(prev => prev.map(b => (b.id === touchedBook.id ? touchedBook : b)));
+    void saveBook(touchedBook);
+
+    const wasReading =
+      activeView === 'reader' || activeView === 'split-reader-note' || activeView === 'audio-transcripts';
+
+    let targetView: 'reader' | 'audio-transcripts' | 'split-reader-note' = 'reader';
+    if (touchedBook.format === 'audio') {
+      targetView = 'audio-transcripts';
       setActiveView('audio-transcripts');
       setAudioPlayback(prev => ({
         ...prev,
-        book,
-        currentTime: book.currentAudioTime || 0,
-        duration: book.totalAudioDuration || 180
+        book: touchedBook,
+        currentTime: touchedBook.currentAudioTime || 0,
+        duration: touchedBook.totalAudioDuration || 180
       }));
+    } else if (activeView === 'split-reader-note') {
+      targetView = 'split-reader-note';
     } else {
-      if (activeView === 'library' || activeView === 'audio-transcripts') {
-        setActiveView('reader');
+      targetView = 'reader';
+      setActiveView('reader');
+    }
+
+    if (!wasReading && typeof window !== 'undefined') {
+      try {
+        window.history.pushState({ lunarisReader: true, bookId: touchedBook.id }, '');
+      } catch {
+        // Ignore history restrictions in sandboxed iframes
       }
     }
+
+    setPrimaryHub('reader');
+    void saveLastOpenedBook({
+      bookId: touchedBook.id,
+      openedAt: now,
+      lastView: targetView,
+      bookTitle: touchedBook.title
+    });
+
     if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
       setIsLeftSidebarOpen(false);
     }
@@ -1244,7 +1394,19 @@ function ObsidianReaderWorkspace() {
     setBooks(updated);
     await saveBooksList(updated);
     if (selectedBookRef.current?.id === bookId) {
-      setSelectedBook(updated[0] || null);
+      const nextFallback = updated[0] || null;
+      setSelectedBook(nextFallback);
+      setLastOpenedBookId(nextFallback?.id || null);
+      if (nextFallback) {
+        void saveLastOpenedBook({
+          bookId: nextFallback.id,
+          openedAt: Date.now(),
+          lastView: 'library',
+          bookTitle: nextFallback.title
+        });
+      } else {
+        void clearLastOpenedBook();
+      }
     }
   }, []);
 
@@ -1541,6 +1703,7 @@ function ObsidianReaderWorkspace() {
     };
 
     selectedBookRef.current = updated;
+    setSelectedBook(prev => (prev && prev.id === updated.id ? updated : prev));
     setBooks(prev => prev.map(b => (b.id === updated.id ? updated : b)));
     await saveBook(updated);
 
@@ -1552,6 +1715,25 @@ function ObsidianReaderWorkspace() {
       const logs = await getHabitLogs();
       setHabitLogs(logs);
     }
+  }, []);
+
+  // Cache up to 3 spoiler-free hooks from the last few pages read directly on Book metadata
+  const handleCacheBookQuotes = useCallback(async (bookId: string, quotes: BookQuoteSnippet[]) => {
+    if (!quotes.length) return;
+    const target =
+      (selectedBookRef.current?.id === bookId ? selectedBookRef.current : null) ||
+      booksRef.current.find(b => b.id === bookId);
+    if (!target) return;
+    const prevKey = (target.recentQuotes || []).map(q => q.text).join('|');
+    const nextKey = quotes.map(q => q.text).join('|');
+    if (prevKey === nextKey) return;
+    const updated: Book = { ...target, recentQuotes: quotes.slice(0, 3) };
+    if (selectedBookRef.current?.id === bookId) {
+      selectedBookRef.current = updated;
+      setSelectedBook(prev => (prev && prev.id === bookId ? updated : prev));
+    }
+    setBooks(prev => prev.map(b => (b.id === bookId ? updated : b)));
+    await saveBook(updated);
   }, []);
 
   // Export Vault to ZIP (lazy-loads JSZip on demand)
@@ -2102,6 +2284,29 @@ function ObsidianReaderWorkspace() {
   // Build Graph Data
   const graphData = useMemo(() => buildGraphData(books, notes), [books, notes]);
 
+  // Keep the remembered last-opened book first, followed by most recently read
+  const orderedBooks = useMemo(() => {
+    if (books.length <= 1) return books;
+    return [...books].sort((a, b) => {
+      if (lastOpenedBookId) {
+        if (a.id === lastOpenedBookId && b.id !== lastOpenedBookId) return -1;
+        if (b.id === lastOpenedBookId && a.id !== lastOpenedBookId) return 1;
+      }
+      return (b.lastReadAt || b.addedAt || 0) - (a.lastReadAt || a.addedAt || 0);
+    });
+  }, [books, lastOpenedBookId]);
+
+  const readingSuggestions = useMemo(
+    () =>
+      buildReadingSuggestions({
+        books: orderedBooks,
+        lastOpenedBookId: lastOpenedBookId || selectedBook?.id || null,
+        phase: timePhase,
+        nowMs: clientNowMs || undefined,
+      }),
+    [orderedBooks, lastOpenedBookId, selectedBook?.id, timePhase, clientNowMs]
+  );
+
   if (!isLoaded) {
     return (
       <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#111119] text-purple-300 font-mono text-sm">
@@ -2120,7 +2325,7 @@ function ObsidianReaderWorkspace() {
     <div className="h-[100dvh] w-[100dvw] flex flex-col bg-[var(--bg-primary)] overflow-hidden">
       {/* Unified Single Topbar (Exact Twin Architecture with Solis) */}
       {!isImmersiveReading && (
-        <header className="h-12 safe-top bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-2.5 sm:px-4 grid grid-cols-[1fr_auto] md:grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs select-none shrink-0 z-20">
+        <header className="min-h-12 safe-top bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-2.5 sm:px-4 grid grid-cols-[1fr_auto] md:grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs select-none shrink-0 z-20">
           {/* Left: Sidebar Drawer Toggle + Lunaris Identity */}
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <button
@@ -2139,11 +2344,8 @@ function ObsidianReaderWorkspace() {
 
             <button
               type="button"
-              onClick={() => {
-                setPrimaryHub('reader');
-                setActiveView('library');
-              }}
-              className="flex items-center gap-2 min-w-0 rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+              onClick={handleGoHomeToLibrary}
+              className="touch-target md:min-w-0 md:min-h-0 flex items-center gap-2 min-w-0 px-1 py-1 rounded-lg hover:bg-[var(--bg-tertiary)]/60 focus-visible:outline-2 focus-visible:outline-[var(--accent)] transition-colors"
               aria-label="Lunaris Home"
             >
               <LunarisLogo className="w-7 h-7 shrink-0 shadow-sm rounded-xl" />
@@ -2161,12 +2363,7 @@ function ObsidianReaderWorkspace() {
             <button
               type="button"
               aria-current={primaryHub === 'reader' ? 'page' : undefined}
-              onClick={() => {
-                setPrimaryHub('reader');
-                if (activeView !== 'reader' && activeView !== 'split-reader-note' && activeView !== 'audio-transcripts') {
-                  setActiveView('library');
-                }
-              }}
+              onClick={handleGoHomeToLibrary}
               className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
                 primaryHub === 'reader'
                   ? 'bg-[var(--bg-secondary)] text-purple-300 shadow-xs'
@@ -2267,7 +2464,7 @@ function ObsidianReaderWorkspace() {
           >
             <div className="h-full flex" onClick={(e) => e.stopPropagation()}>
               <LeftSidebar
-                books={books}
+                books={orderedBooks}
                 notes={notes}
                 selectedBookId={selectedBook?.id || null}
                 selectedNoteId={selectedNote?.id || null}
@@ -2296,19 +2493,20 @@ function ObsidianReaderWorkspace() {
         <main className="flex-1 min-w-0 flex flex-col h-full bg-[var(--surface-pane)] overflow-hidden relative">
           {/* Contextual Slim Sub-Bar 1: Active Reader Tools (ONLY when a book is open & not in Focus Mode) */}
           {!isImmersiveReading && isReadingActive && (
-            <div className="h-9 bg-[var(--bg-primary)]/90 border-b border-[var(--border-subtle)] px-2 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
+            <div className="min-h-11 sm:min-h-9 bg-[var(--bg-primary)]/90 border-b border-[var(--border-subtle)] px-2 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
               <div className="flex items-center gap-1.5 min-w-0">
                 <button
                   type="button"
-                  onClick={() => setActiveView('library')}
-                  className="flex items-center gap-1 px-2 py-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] shrink-0 transition-colors"
+                  onClick={handleGoHomeToLibrary}
+                  className="touch-target sm:min-w-0 sm:min-h-0 flex items-center justify-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg text-[var(--text-normal)] sm:text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] shrink-0 transition-colors font-medium"
                   aria-label="Back to Library"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <ArrowLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+                  <span className="sm:hidden">Home</span>
                   <span className="hidden sm:inline">Library</span>
                 </button>
                 {selectedBook && (
-                  <span className="text-xs font-medium text-[var(--text-normal)] truncate max-w-[140px] sm:max-w-[260px]">
+                  <span className="text-xs font-medium text-[var(--text-normal)] truncate max-w-[130px] sm:max-w-[260px]">
                     {selectedBook.title}
                   </span>
                 )}
@@ -2318,7 +2516,18 @@ function ObsidianReaderWorkspace() {
                 <div className="flex items-center bg-[var(--bg-secondary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
                   <button
                     type="button"
-                    onClick={() => setActiveView(selectedBook?.format === 'audio' ? 'audio-transcripts' : 'reader')}
+                    onClick={() => {
+                      const nextView = selectedBook?.format === 'audio' ? 'audio-transcripts' : 'reader';
+                      setActiveView(nextView);
+                      if (selectedBook) {
+                        void saveLastOpenedBook({
+                          bookId: selectedBook.id,
+                          openedAt: Date.now(),
+                          lastView: nextView,
+                          bookTitle: selectedBook.title
+                        });
+                      }
+                    }}
                     className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
                       activeView === 'reader'
                         ? 'bg-[var(--accent)] text-white'
@@ -2329,7 +2538,17 @@ function ObsidianReaderWorkspace() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setActiveView('split-reader-note')}
+                    onClick={() => {
+                      setActiveView('split-reader-note');
+                      if (selectedBook) {
+                        void saveLastOpenedBook({
+                          bookId: selectedBook.id,
+                          openedAt: Date.now(),
+                          lastView: 'split-reader-note',
+                          bookTitle: selectedBook.title
+                        });
+                      }
+                    }}
                     className={`px-2 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
                       activeView === 'split-reader-note'
                         ? 'bg-[var(--accent)] text-white'
@@ -2341,7 +2560,17 @@ function ObsidianReaderWorkspace() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setActiveView('audio-transcripts')}
+                    onClick={() => {
+                      setActiveView('audio-transcripts');
+                      if (selectedBook) {
+                        void saveLastOpenedBook({
+                          bookId: selectedBook.id,
+                          openedAt: Date.now(),
+                          lastView: 'audio-transcripts',
+                          bookTitle: selectedBook.title
+                        });
+                      }
+                    }}
                     className={`px-2 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
                       activeView === 'audio-transcripts'
                         ? 'bg-amber-600 text-white'
@@ -2609,6 +2838,18 @@ function ObsidianReaderWorkspace() {
                       </div>
                     </div>
 
+                    {/* Warm "Hey, you can continue with this book" & Series Next-Up Suggestion */}
+                    {readingSuggestions.primary && (
+                      <ContinueReadingBanner
+                        suggestions={readingSuggestions}
+                        highlights={allHighlights}
+                        isDismissed={isContinueBannerDismissed}
+                        onDismiss={() => setIsContinueBannerDismissed(true)}
+                        onRestore={() => setIsContinueBannerDismissed(false)}
+                        onContinueBook={(book) => handleSelectBook(book)}
+                      />
+                    )}
+
                     {/* Format & Series Filter Bar + Series Grouping Toggle */}
                     <div className="flex items-center justify-between gap-2 flex-wrap pb-1 text-xs">
                       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
@@ -2655,7 +2896,7 @@ function ObsidianReaderWorkspace() {
                     {/* Book Grid (Supports Grouped Multi-Part Cards + Individual Parts Toggle) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
                       {(() => {
-                        const filtered = books.filter(book => {
+                        const filtered = orderedBooks.filter(book => {
                           if (libraryFilter === 'all') return true;
                           if (libraryFilter === 'series') return !!book.seriesTitle;
                           return book.format === libraryFilter;
@@ -2666,6 +2907,7 @@ function ObsidianReaderWorkspace() {
                           primaryBook: Book;
                           parts: Book[];
                           isGrouped: boolean;
+                          isLastOpened: boolean;
                           displayTitle: string;
                           unifiedProgress: number;
                           totalDurationSec: number;
@@ -2683,6 +2925,7 @@ function ObsidianReaderWorkspace() {
                               primaryBook: b,
                               parts: [b],
                               isGrouped: false,
+                              isLastOpened: Boolean(lastOpenedBookId && b.id === lastOpenedBookId),
                               displayTitle: b.title,
                               unifiedProgress: b.progress || 0,
                               totalDurationSec: b.totalAudioDuration || 0,
@@ -2716,7 +2959,7 @@ function ObsidianReaderWorkspace() {
                             if (seenKeys.has(gKey)) continue;
                             seenKeys.add(gKey);
 
-                            const parts = (groupMap.get(gKey) || [b]).toSorted((a, c) => {
+                            const parts = [...(groupMap.get(gKey) || [b])].sort((a, c) => {
                               const sA = a.seasonNumber || 1;
                               const sC = c.seasonNumber || 1;
                               if (sA !== sC) return sA - sC;
@@ -2727,8 +2970,12 @@ function ObsidianReaderWorkspace() {
                             });
 
                             const isGrouped = parts.length > 1;
-                            // Pick the most recently active unfinished part, or part #1
+                            const rememberedPart = lastOpenedBookId
+                              ? parts.find(p => p.id === lastOpenedBookId)
+                              : undefined;
+                            // Prefer the remembered last-opened part, else most active unfinished part, else part #1
                             const activePart =
+                              rememberedPart ||
                               parts.find(p => (p.progress || 0) > 0.01 && (p.progress || 0) < 0.97) ||
                               parts.find(p => (p.progress || 0) < 0.97) ||
                               parts[0];
@@ -2760,6 +3007,7 @@ function ObsidianReaderWorkspace() {
                               primaryBook: activePart,
                               parts,
                               isGrouped,
+                              isLastOpened: Boolean(rememberedPart),
                               displayTitle: isGrouped ? (activePart.seriesTitle || activePart.title) : activePart.title,
                               unifiedProgress: avgProg,
                               totalDurationSec: totalDur,
@@ -2777,10 +3025,12 @@ function ObsidianReaderWorkspace() {
                             <div
                               key={entry.key}
                               onClick={() => !entry.isProcessingAny && handleSelectBook(book)}
-                              className={`p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] transition-all flex flex-col justify-between group relative ${
+                              className={`p-4 rounded-xl bg-[var(--bg-secondary)] border transition-all flex flex-col justify-between group relative ${
                                 entry.isProcessingAny
                                   ? 'cursor-not-allowed opacity-80 border-purple-500/50'
-                                  : 'hover:border-[var(--accent)] hover:shadow-xl cursor-pointer'
+                                  : entry.isLastOpened
+                                  ? 'border-amber-500/50 hover:border-[var(--accent)] hover:shadow-xl cursor-pointer'
+                                  : 'border-[var(--border-subtle)] hover:border-[var(--accent)] hover:shadow-xl cursor-pointer'
                               }`}
                             >
                               {entry.isProcessingAny && (
@@ -2800,8 +3050,16 @@ function ObsidianReaderWorkspace() {
                               )}
                               <div>
                                 <div className="flex items-center justify-between mb-2.5 gap-1">
-                                  <div className="flex items-center gap-1.5 min-w-0">
+                                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                     <BookFormatBadge format={book.format} />
+                                    {entry.isLastOpened && (
+                                      <span
+                                        className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-700/40 shrink-0"
+                                        title="Last opened book — remembered first when you return"
+                                      >
+                                        Last opened
+                                      </span>
+                                    )}
                                     {entry.cloudState === 'synced' && (
                                       <span
                                         className="text-emerald-400"
@@ -2905,206 +3163,229 @@ function ObsidianReaderWorkspace() {
               </div>
             )}
 
-            {/* 2. FULLSCREEN READER VIEW */}
-            {activeView === 'reader' && selectedBook && (
-              <div className="h-full flex flex-col overflow-hidden">
-                {/* Connected Series Episodes Bar if part of a multi-episode collection (hidden in Focus Mode) */}
-                {!isImmersiveReading && selectedBook.seriesTitle && (
-                  <div className="min-h-9 py-1 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-2.5 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
-                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-                      <span className="text-[10px] font-mono px-1.5 sm:px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/40 font-semibold shrink-0">
-                        SERIES
-                      </span>
-                      <span className="font-semibold text-[var(--text-normal)] truncate">
-                        {selectedBook.seriesTitle}
-                      </span>
-                      {selectedBook.episodeNumber && (
-                        <span className="text-[var(--text-faint)] shrink-0 text-[11px]">
-                          <span className="sm:hidden">• {selectedBook.episodeNumber}{selectedBook.totalEpisodes ? `/${selectedBook.totalEpisodes}` : ''}</span>
-                          <span className="hidden sm:inline">• Episode {selectedBook.episodeNumber}{selectedBook.totalEpisodes ? ` of ${selectedBook.totalEpisodes}` : ''}</span>
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-                      {selectedBook.prevEpisodeId && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const prevEp = books.find(b => b.id === selectedBook.prevEpisodeId);
-                            if (prevEp) handleSelectBook(prevEp);
-                          }}
-                          className="flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--accent)] hover:text-white text-[var(--text-muted)] text-[11px] transition-colors"
-                          title="Switch to previous episode"
-                        >
-                          <span>← Prev</span>
-                        </button>
-                      )}
-
-                      {selectedBook.nextEpisodeId && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const nextEp = books.find(b => b.id === selectedBook.nextEpisodeId);
-                            if (nextEp) handleSelectBook(nextEp);
-                          }}
-                          className="flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium text-[11px] transition-colors shadow-sm"
-                          title="Switch to next episode"
-                        >
-                          <span>Next →</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMetadataTargetBook(selectedBook);
-                          setIsMetadataModalOpen(true);
-                        }}
-                        className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 text-[11px] transition-colors ml-0.5"
-                        title="Enrich Metadata & Cover Artwork"
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAskBookSelectedText('');
-                          setIsAskBookOpen(true);
-                        }}
-                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/70 border border-purple-700/50 text-purple-300 hover:text-white hover:bg-purple-900/60 text-[11px] font-medium transition-colors"
-                        title="Ask this Book (AI Assistant)"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                        <span className="hidden sm:inline">Ask AI</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex-1 min-h-0 overflow-hidden">
-                  <ActiveReader
-                    book={selectedBook}
-                    allBooks={books}
-                    parsedEpub={parsedEpub}
-                    bookBlobUrl={bookBlobUrl}
-                    highlights={highlights}
-                    bookmarks={bookmarks}
-                    transcripts={transcripts}
-                    isImmersiveMode={isImmersiveReading}
-                    onToggleImmersiveMode={() => toggleImmersiveReading()}
-                    onAddHighlight={handleAddHighlight}
-                    onUpdateHighlight={handleUpdateHighlight}
-                    onDeleteHighlight={handleDeleteHighlight}
-                    onToggleBookmark={handleToggleBookmark}
-                    onDeleteBookmark={handleDeleteBookmark}
-                    onSaveQuoteToNote={handleSaveQuoteToNote}
-                    onUpdateProgress={handleUpdateBookProgress}
-                    onReuploadPdf={handleReuploadPdf}
-                    onReuploadEpub={handleReuploadEpub}
-                    onSelectBook={handleSelectBook}
-                    onAudioPlaybackUpdate={(time, dur) => {
-                      setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
-                    }}
-                    onAppendTranscriptCue={handleAppendTranscriptCue}
-                    onMergeTranscriptCues={handleMergeTranscriptCues}
-                    isWhispersyncActive={isWhispersyncActive}
-                    onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
-                    whispersyncTime={audioPlayback.currentTime}
-                    onOpenAskAi={(txt) => {
+            {/* 2. FULLSCREEN READER VIEW & 3. SPLIT WORKSPACE VIEW */}
+            {(activeView === 'reader' || activeView === 'split-reader-note') && (() => {
+              const sharedReaderProps = selectedBook
+                ? {
+                    book: selectedBook,
+                    allBooks: books,
+                    parsedEpub,
+                    bookBlobUrl,
+                    highlights,
+                    bookmarks,
+                    transcripts,
+                    onBackToLibrary: handleGoHomeToLibrary,
+                    onAddHighlight: handleAddHighlight,
+                    onUpdateHighlight: handleUpdateHighlight,
+                    onDeleteHighlight: handleDeleteHighlight,
+                    onToggleBookmark: handleToggleBookmark,
+                    onDeleteBookmark: handleDeleteBookmark,
+                    onSaveQuoteToNote: handleSaveQuoteToNote,
+                    onUpdateProgress: handleUpdateBookProgress,
+                    onCacheRecentQuotes: handleCacheBookQuotes,
+                    onReuploadPdf: handleReuploadPdf,
+                    onReuploadEpub: handleReuploadEpub,
+                    onSelectBook: handleSelectBook,
+                    onAudioPlaybackUpdate: (time: number, dur: number) =>
+                      setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur })),
+                    onAppendTranscriptCue: handleAppendTranscriptCue,
+                    onMergeTranscriptCues: handleMergeTranscriptCues,
+                    isWhispersyncActive,
+                    onToggleWhispersync: () => setIsWhispersyncActive(prev => !prev),
+                    whispersyncTime: audioPlayback.currentTime,
+                    onOpenAskAi: (txt?: string) => {
                       setAskBookSelectedText(txt || '');
                       setIsAskBookOpen(true);
-                    }}
-                    autoPlayAudio={autoPlayNextAudio}
-                    isLoadingBookContent={isLoadingBookContent}
-                    cloudDownloadPercent={cloudDownloadPercent}
-                    onManageSeries={(b) => {
+                    },
+                    autoPlayAudio: autoPlayNextAudio,
+                    isLoadingBookContent,
+                    cloudDownloadPercent,
+                    onManageSeries: (b: Book) => {
                       setMetadataTargetBook(b);
                       setIsMetadataModalOpen(true);
-                    }}
-                  />
-                </div>
-              </div>
-            )}
+                    },
+                  }
+                : null;
 
-            {/* 3. SPLIT WORKSPACE VIEW (Stacked vertically on mobile, side-by-side on md+) */}
-            {activeView === 'split-reader-note' && (
-              <div className="h-full flex flex-col md:flex-row overflow-hidden">
-                <div className="w-full h-1/2 md:w-1/2 md:h-full border-b md:border-b-0 md:border-r border-[var(--border-subtle)] overflow-hidden">
-                  {selectedBook ? (
-                    <ActiveReader
-                      book={selectedBook}
-                      allBooks={books}
-                      parsedEpub={parsedEpub}
-                      bookBlobUrl={bookBlobUrl}
-                      highlights={highlights}
-                      bookmarks={bookmarks}
-                      transcripts={transcripts}
-                      onAddHighlight={handleAddHighlight}
-                      onUpdateHighlight={handleUpdateHighlight}
-                      onDeleteHighlight={handleDeleteHighlight}
-                      onToggleBookmark={handleToggleBookmark}
-                      onDeleteBookmark={handleDeleteBookmark}
-                      onSaveQuoteToNote={handleSaveQuoteToNote}
-                      onUpdateProgress={handleUpdateBookProgress}
-                      onReuploadPdf={handleReuploadPdf}
-                      onReuploadEpub={handleReuploadEpub}
-                      onSelectBook={handleSelectBook}
-                      onAudioPlaybackUpdate={(time, dur) => {
-                        setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
-                      }}
-                      onAppendTranscriptCue={handleAppendTranscriptCue}
-                    onMergeTranscriptCues={handleMergeTranscriptCues}
-                      isWhispersyncActive={isWhispersyncActive}
-                      onToggleWhispersync={() => setIsWhispersyncActive(prev => !prev)}
-                      whispersyncTime={audioPlayback.currentTime}
-                      onOpenAskAi={(txt) => {
-                        setAskBookSelectedText(txt || '');
-                        setIsAskBookOpen(true);
-                      }}
-                      autoPlayAudio={autoPlayNextAudio}
-                      isLoadingBookContent={isLoadingBookContent}
-                      cloudDownloadPercent={cloudDownloadPercent}
-                      onManageSeries={(b) => {
-                        setMetadataTargetBook(b);
-                        setIsMetadataModalOpen(true);
-                      }}
-                    />
-                  ) : (
-                    <div className="h-full flex items-center justify-center p-4 text-center text-xs text-[var(--text-faint)]">
-                      Select a book from the Library to read side-by-side.
-                    </div>
-                  )}
-                </div>
+              if (activeView === 'reader' && selectedBook && sharedReaderProps) {
+                const nextSeriesBook = findNextBookInSeries(selectedBook, books);
+                const showSeriesNudge =
+                  !isImmersiveReading &&
+                  Boolean(nextSeriesBook) &&
+                  (selectedBook.progress || 0) >= 0.88 &&
+                  dismissedSeriesNudgeBookId !== selectedBook.id;
 
-                <div className="w-full h-1/2 md:w-1/2 md:h-full overflow-hidden">
-                  {selectedNote ? (
-                    <MarkdownEditor
-                      note={selectedNote}
-                      allNoteTitles={notes.map(n => n.title)}
-                      allBookTitles={books.map(b => b.title)}
-                      onSaveNote={handleSaveNote}
-                      onNavigateWikilink={(target) => {
-                        const targetNote = notes.find(n => n.title.toLowerCase() === target.toLowerCase());
-                        if (targetNote) setSelectedNote(targetNote);
-                      }}
-                    />
-                  ) : (
-                    <div className="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--text-muted)]">
-                      <FileText className="w-8 h-8 text-[var(--text-faint)] mb-2" />
-                      <p>No note selected.</p>
-                      <button
-                        onClick={handleCreateNote}
-                        className="mt-2 text-[var(--accent)] hover:underline"
+                return (
+                  <div className="h-full flex flex-col overflow-hidden">
+                    {!isImmersiveReading && resumeWelcomeNotice && (
+                      <WarmNoticeStrip
+                        tone="amber"
+                        variant="bar"
+                        live
+                        icon={<Sparkles className="w-3.5 h-3.5 text-amber-400" />}
+                        action={{ label: 'Library', onClick: handleGoHomeToLibrary }}
+                        onDismiss={() => setResumeWelcomeNotice(null)}
+                        dismissLabel="Dismiss welcome back notice"
                       >
-                        + Create a literature note
-                      </button>
+                        <span className="truncate block">
+                          Welcome back — picked up <strong>{resumeWelcomeNotice.bookTitle}</strong>{' '}
+                          <span className="text-[var(--text-muted)]">({resumeWelcomeNotice.resumeSpot})</span>
+                        </span>
+                      </WarmNoticeStrip>
+                    )}
+
+                    {showSeriesNudge && nextSeriesBook && (
+                      <WarmNoticeStrip
+                        tone="emerald"
+                        variant="bar"
+                        live
+                        icon={<Layers className="w-3.5 h-3.5 text-emerald-400" />}
+                        action={{
+                          label: 'Continue Next',
+                          onClick: () => handleSelectBook(nextSeriesBook),
+                          icon: <ArrowRight className="w-3 h-3" aria-hidden="true" />,
+                          solid: true,
+                        }}
+                        onDismiss={() => setDismissedSeriesNudgeBookId(selectedBook.id)}
+                        dismissLabel="Dismiss next book in series suggestion"
+                      >
+                        <span className="truncate block">
+                          Almost finished! Hey, you can continue <strong>{selectedBook.seriesTitle || 'this series'}</strong> with{' '}
+                          <strong className="text-emerald-300">{nextSeriesBook.title}</strong>
+                        </span>
+                      </WarmNoticeStrip>
+                    )}
+
+                    {/* Connected Series Episodes Bar if part of a multi-episode collection (hidden in Focus Mode) */}
+                    {!isImmersiveReading && selectedBook.seriesTitle && (
+                      <div className="min-h-9 py-1 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] px-2.5 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
+                        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                          <span className="text-[10px] font-mono px-1.5 sm:px-2 py-0.5 rounded-full bg-amber-950/60 text-amber-300 border border-amber-800/40 font-semibold shrink-0">
+                            SERIES
+                          </span>
+                          <span className="font-semibold text-[var(--text-normal)] truncate">
+                            {selectedBook.seriesTitle}
+                          </span>
+                          {selectedBook.episodeNumber && (
+                            <span className="text-[var(--text-faint)] shrink-0 text-[11px]">
+                              <span className="sm:hidden">• {selectedBook.episodeNumber}{selectedBook.totalEpisodes ? `/${selectedBook.totalEpisodes}` : ''}</span>
+                              <span className="hidden sm:inline">• Episode {selectedBook.episodeNumber}{selectedBook.totalEpisodes ? ` of ${selectedBook.totalEpisodes}` : ''}</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                          {selectedBook.prevEpisodeId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const prevEp = books.find(b => b.id === selectedBook.prevEpisodeId);
+                                if (prevEp) handleSelectBook(prevEp);
+                              }}
+                              className="flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--accent)] hover:text-white text-[var(--text-muted)] text-[11px] transition-colors"
+                              title="Switch to previous episode"
+                            >
+                              <span>← Prev</span>
+                            </button>
+                          )}
+
+                          {selectedBook.nextEpisodeId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextEp = books.find(b => b.id === selectedBook.nextEpisodeId);
+                                if (nextEp) handleSelectBook(nextEp);
+                              }}
+                              className="flex items-center gap-1 px-2 sm:px-2.5 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-medium text-[11px] transition-colors shadow-sm"
+                              title="Switch to next episode"
+                            >
+                              <span>Next →</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMetadataTargetBook(selectedBook);
+                              setIsMetadataModalOpen(true);
+                            }}
+                            className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 text-[11px] transition-colors ml-0.5"
+                            title="Enrich Metadata & Cover Artwork"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAskBookSelectedText('');
+                              setIsAskBookOpen(true);
+                            }}
+                            className="flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/70 border border-purple-700/50 text-purple-300 hover:text-white hover:bg-purple-900/60 text-[11px] font-medium transition-colors"
+                            title="Ask this Book (AI Assistant)"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                            <span className="hidden sm:inline">Ask AI</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex-1 min-h-0 overflow-hidden">
+                      <ActiveReader
+                        {...sharedReaderProps}
+                        isImmersiveMode={isImmersiveReading}
+                        onToggleImmersiveMode={() => toggleImmersiveReading()}
+                      />
                     </div>
-                  )}
-                </div>
-              </div>
-            )}
+                  </div>
+                );
+              }
+
+              if (activeView === 'split-reader-note') {
+                return (
+                  <div className="h-full flex flex-col md:flex-row overflow-hidden">
+                    <div className="w-full h-1/2 md:w-1/2 md:h-full border-b md:border-b-0 md:border-r border-[var(--border-subtle)] overflow-hidden">
+                      {sharedReaderProps ? (
+                        <ActiveReader {...sharedReaderProps} />
+                      ) : (
+                        <div className="h-full flex items-center justify-center p-4 text-center text-xs text-[var(--text-faint)]">
+                          Select a book from the Library to read side-by-side.
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="w-full h-1/2 md:w-1/2 md:h-full overflow-hidden">
+                      {selectedNote ? (
+                        <MarkdownEditor
+                          note={selectedNote}
+                          allNoteTitles={notes.map(n => n.title)}
+                          allBookTitles={books.map(b => b.title)}
+                          onSaveNote={handleSaveNote}
+                          onNavigateWikilink={(target) => {
+                            const targetNote = notes.find(n => n.title.toLowerCase() === target.toLowerCase());
+                            if (targetNote) setSelectedNote(targetNote);
+                          }}
+                        />
+                      ) : (
+                        <div className="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[var(--text-muted)]">
+                          <FileText className="w-8 h-8 text-[var(--text-faint)] mb-2" />
+                          <p>No note selected.</p>
+                          <button
+                            onClick={handleCreateNote}
+                            className="mt-2 text-[var(--accent)] hover:underline"
+                          >
+                            Create a new note
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              return null;
+            })()}
 
             {/* 4. OBSIDIAN MARKDOWN EDITOR VIEW */}
             {activeView === 'note-editor' && (

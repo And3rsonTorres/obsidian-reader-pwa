@@ -20,7 +20,17 @@ const KEYS = {
   WRITING_ENTRIES: 'obsidian_atelier_writing_entries',
   WRITING_PROFILE: 'obsidian_atelier_writing_profile',
   WIP_DRAFTS: 'obsidian_solis_wip_drafts',
+  LAST_OPENED_BOOK: 'obsidian_last_opened_book',
 };
+
+const LAST_OPENED_BOOK_LS_KEY = 'lunaris_last_opened_book_v1';
+
+export interface LastOpenedBookRecord {
+  bookId: string;
+  openedAt: number;
+  lastView: 'reader' | 'audio-transcripts' | 'split-reader-note' | 'library';
+  bookTitle?: string;
+}
 
 export interface WritingWipDraft {
   id: string;
@@ -173,6 +183,10 @@ export async function deleteBook(bookId: string): Promise<void> {
   await del(`${KEYS.HIGHLIGHTS_PREFIX}${bookId}`);
   await del(`${KEYS.BOOKMARKS_PREFIX}${bookId}`);
   await del(`${KEYS.TRANSCRIPT_PREFIX}${bookId}`);
+  const lastOpened = await getLastOpenedBook();
+  if (lastOpened?.bookId === bookId) {
+    await clearLastOpenedBook();
+  }
 }
 
 // Highlights
@@ -367,6 +381,80 @@ export async function deleteWipDraft(draftId: string): Promise<WritingWipDraft[]
   return next;
 }
 
+// Remember Last-Opened Book (dual IndexedDB + localStorage for instant crash-safe restore)
+export async function getLastOpenedBook(): Promise<LastOpenedBookRecord | null> {
+  let lsRecord: LastOpenedBookRecord | null = null;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(LAST_OPENED_BOOK_LS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<LastOpenedBookRecord>;
+        if (parsed && typeof parsed.bookId === 'string' && parsed.bookId) {
+          lsRecord = {
+            bookId: parsed.bookId,
+            openedAt: typeof parsed.openedAt === 'number' ? parsed.openedAt : Date.now(),
+            lastView:
+              parsed.lastView === 'reader' ||
+              parsed.lastView === 'audio-transcripts' ||
+              parsed.lastView === 'split-reader-note' ||
+              parsed.lastView === 'library'
+                ? parsed.lastView
+                : 'library',
+            bookTitle: typeof parsed.bookTitle === 'string' ? parsed.bookTitle : undefined,
+          };
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
+  let idbRecord: LastOpenedBookRecord | null = null;
+  try {
+    const stored = await get<LastOpenedBookRecord>(KEYS.LAST_OPENED_BOOK);
+    if (stored && typeof stored.bookId === 'string' && stored.bookId) {
+      idbRecord = stored;
+    }
+  } catch {
+    // Ignore IDB read errors
+  }
+
+  if (lsRecord && idbRecord) {
+    return lsRecord.openedAt >= idbRecord.openedAt ? lsRecord : idbRecord;
+  }
+  return lsRecord || idbRecord;
+}
+
+export async function saveLastOpenedBook(record: LastOpenedBookRecord): Promise<void> {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(LAST_OPENED_BOOK_LS_KEY, JSON.stringify(record));
+    } catch {
+      // Ignore quota / private browsing errors
+    }
+  }
+  try {
+    await set(KEYS.LAST_OPENED_BOOK, record);
+  } catch {
+    // Ignore IDB write errors
+  }
+}
+
+export async function clearLastOpenedBook(): Promise<void> {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(LAST_OPENED_BOOK_LS_KEY);
+    } catch {
+      // Ignore
+    }
+  }
+  try {
+    await del(KEYS.LAST_OPENED_BOOK);
+  } catch {
+    // Ignore
+  }
+}
+
 // Clear all (Clean Slate)
 export async function clearAllData(): Promise<void> {
   await set(KEYS.BOOKS_LIST, []);
@@ -376,4 +464,5 @@ export async function clearAllData(): Promise<void> {
   await set(KEYS.WRITING_ENTRIES, []);
   await set(KEYS.WRITING_PROFILE, createEmptyWritingProfile());
   await set(KEYS.WIP_DRAFTS, []);
+  await clearLastOpenedBook();
 }

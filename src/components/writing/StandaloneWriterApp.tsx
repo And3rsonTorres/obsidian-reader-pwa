@@ -417,7 +417,7 @@ export const StandaloneWriterApp: React.FC = () => {
           activeSettings.encryptionPassphrase
         );
         if (res.success) {
-          showToast('Synced with Lunaris Dark Moon Cloud');
+          showToast('☀️ Welcome back! Your desk is synced with Lunaris Cloud.');
         }
       }
     }
@@ -500,7 +500,7 @@ export const StandaloneWriterApp: React.FC = () => {
           )
         ]);
         setIsTursoConnected(true);
-        showToast('Solis draft synced to Lunaris Cloud!');
+        showToast('☀️ Beautiful work! Your Solis draft is backed up to Lunaris Cloud.');
       } catch (err) {
         console.warn('Auto-push after writing save failed:', err);
       }
@@ -678,9 +678,9 @@ export const StandaloneWriterApp: React.FC = () => {
   if (!isLoaded) {
     return (
       <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#fcfaf4] text-[#92400e] font-mono text-sm">
-        <div className="flex flex-col items-center gap-3">
+        <div className="flex flex-col items-center gap-3 text-center px-4">
           <SolisLogo className="w-12 h-12 animate-pulse" />
-          <span>Opening Solis — Sunlit Atelier...</span>
+          <span>Opening Solis — warming up your sunlit writing desk...</span>
         </div>
       </div>
     );
@@ -805,12 +805,12 @@ export const StandaloneWriterApp: React.FC = () => {
         </div>
       </header>
 
-      {/* Live Sync Toast */}
-      {syncToast && (
+      {/* Live Sync Toast (suppressed while modal dialogs are open) */}
+      {syncToast && !isDeviceSyncOpen && !isSettingsOpen && !isStreakModalOpen && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-14 right-3 sm:right-5 z-50 px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] border border-emerald-700/50 text-emerald-300 text-xs font-medium shadow-2xl flex items-center gap-2 animate-in fade-in"
+          className="fixed top-14 right-3 sm:right-5 z-50 px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] border border-emerald-700/50 text-emerald-300 text-xs font-medium shadow-2xl flex items-center gap-2 solis-milestone-pill"
         >
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
           <span>{syncToast}</span>

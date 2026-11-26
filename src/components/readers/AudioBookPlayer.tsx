@@ -29,9 +29,10 @@ import {
   X,
   AlertCircle
 } from 'lucide-react';
-import { Book } from '@/types/book';
+import { Book, BookQuoteSnippet } from '@/types/book';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { formatTime } from '@/lib/parsers/audioParser';
+import { extractMemorableQuotes } from '@/lib/readers/quoteExtractor';
 import {
   transcribeAudioProgressive,
   ProgressiveTranscribeProgress,
@@ -50,6 +51,7 @@ interface AudioBookPlayerProps {
   cloudDownloadPercent?: number | null;
   onExtractQuoteToNote: (quote: string, timestamp: number) => void;
   onUpdateProgress: (time: number, duration: number, forcePersist?: boolean) => void;
+  onCacheRecentQuotes?: (bookId: string, quotes: BookQuoteSnippet[]) => void;
   onAppendTranscriptCue?: (cue: TranscriptCue) => void;
   onMergeTranscriptCues?: (cues: TranscriptCue[], replaceAll?: boolean) => void;
   onOpenAskAi?: (selectedText?: string) => void;
@@ -69,6 +71,7 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   cloudDownloadPercent = null,
   onExtractQuoteToNote,
   onUpdateProgress,
+  onCacheRecentQuotes,
   onAppendTranscriptCue,
   onMergeTranscriptCues,
   onOpenAskAi,
@@ -298,6 +301,24 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
       }
     }
   }, [currentTime, transcript, activeCueId, autoFollow]);
+
+  // Capture spoiler-free memorable lines from recent transcript cues up to currentTime
+  const onCacheQuotesRef = useRef(onCacheRecentQuotes);
+  onCacheQuotesRef.current = onCacheRecentQuotes;
+  useEffect(() => {
+    if (!transcript?.cues?.length || !onCacheQuotesRef.current) return;
+    const timer = setTimeout(() => {
+      const readCues = transcript.cues.filter((c) => c.startTime <= Math.max(currentTime, 30)).slice(-12);
+      if (!readCues.length) return;
+      const anchor = readCues[readCues.length - 1];
+      const quotes = extractMemorableQuotes(
+        [{ text: readCues.map((c) => c.text).join(' '), locationLabel: `At ${formatTime(anchor.startTime)}` }],
+        3
+      );
+      if (quotes.length) onCacheQuotesRef.current?.(book.id, quotes);
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [book.id, transcript, activeCueId, currentTime]);
 
   // Sleep Timer countdown
   useEffect(() => {
