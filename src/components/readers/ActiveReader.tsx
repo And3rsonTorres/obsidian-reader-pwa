@@ -27,7 +27,7 @@ interface ActiveReaderProps {
   onDeleteHighlight?: (highlightId: string) => void;
   onToggleBookmark?: (bookmark: Omit<BookBookmark, 'id' | 'createdAt'>) => void;
   onDeleteBookmark?: (bookmarkId: string) => void;
-  onSaveQuoteToNote: (quote: string, location: any) => void;
+  onSaveQuoteToNote: (quote: string, location: string | number) => void;
   onUpdateProgress: (
     progress: number,
     pageOrTime?: number,
@@ -159,6 +159,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
   if (book.format === 'epub') {
     return (
       <EpubReader
+        key={book.id}
         book={book}
         parsedEpub={parsedEpub}
         highlights={highlights}
@@ -176,6 +177,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         whispersyncTime={whispersyncTime}
         isImmersiveMode={isImmersiveMode}
         onToggleImmersiveMode={onToggleImmersiveMode}
+        onBackToLibrary={onBackToLibrary}
         onReuploadEpub={onReuploadEpub}
         onOpenAskAi={onOpenAskAi}
       />
@@ -185,6 +187,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
   if (book.format === 'pdf') {
     return (
       <PdfReader
+        key={book.id}
         book={book}
         pdfBlobUrl={bookBlobUrl}
         isLoadingPdf={isLoadingBookContent}
@@ -196,7 +199,9 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         onToggleBookmark={onToggleBookmark}
         onDeleteBookmark={onDeleteBookmark}
         onSaveQuoteToNote={onSaveQuoteToNote}
-        onUpdateProgress={onUpdateProgress}
+        onUpdateProgress={(progress, page, totalPages) =>
+          onUpdateProgress(progress, page, totalPages)
+        }
         onCacheRecentQuotes={onCacheRecentQuotes}
         isImmersiveMode={isImmersiveMode}
         onToggleImmersiveMode={onToggleImmersiveMode}

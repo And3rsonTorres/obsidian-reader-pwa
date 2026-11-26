@@ -834,6 +834,15 @@ function ObsidianReaderWorkspace() {
             bookTitle: initialBook.title,
             resumeSpot: formatResumeSpot(initialBook)
           });
+          // Seed a Library base entry beneath the auto-resumed reader so OS/touch Back lands on Library instead of exiting
+          try {
+            if (!window.history.state?.lunarisReader) {
+              window.history.replaceState({ lunarisLibrary: true }, '');
+              window.history.pushState({ lunarisReader: true, bookId: initialBook.id }, '');
+            }
+          } catch {
+            // Ignore history restrictions in sandboxed iframes
+          }
         }
       }
 
@@ -1181,7 +1190,7 @@ function ObsidianReaderWorkspace() {
   activeViewRef.current = activeView;
 
   // Safe unified Home / Back to Library navigation (exits focus/fullscreen & remembers last book)
-  const handleGoHomeToLibrary = useCallback(() => {
+  const returnToLibrary = useCallback((fromPopState = false) => {
     setIsImmersiveReading(false);
     setResumeWelcomeNotice(null);
     if (typeof document !== 'undefined' && document.fullscreenElement) {
@@ -1205,23 +1214,46 @@ function ObsidianReaderWorkspace() {
         bookTitle: active.title
       });
     }
+    // Reconcile history state cleanly when returning via UI Home button (never push inside popstate)
+    if (!fromPopState && typeof window !== 'undefined' && window.history.state?.lunarisReader) {
+      try {
+        window.history.replaceState({ lunarisLibrary: true }, '');
+      } catch {
+        // Ignore history restrictions in sandboxed iframes
+      }
+    }
     if (typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches) {
       setIsLeftSidebarOpen(false);
       setIsRightSidebarOpen(false);
     }
   }, []);
 
+  const handleGoHomeToLibrary = useCallback(() => {
+    returnToLibrary(false);
+  }, [returnToLibrary]);
+
   // Intercept browser / mobile hardware Back button while reading so it returns cleanly to Library
   useEffect(() => {
     const onPopState = () => {
       const v = activeViewRef.current;
       if (v === 'reader' || v === 'split-reader-note' || v === 'audio-transcripts') {
-        handleGoHomeToLibrary();
+        returnToLibrary(true);
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [handleGoHomeToLibrary]);
+  }, [returnToLibrary]);
+
+  // Keep tab / history title in sync with active book vs Lunaris Home (per stack-drill-down guidance)
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const reading =
+      activeView === 'reader' || activeView === 'split-reader-note' || activeView === 'audio-transcripts';
+    document.title =
+      reading && selectedBook?.title
+        ? `${selectedBook.title} | Lunaris`
+        : 'Lunaris — Dark Moon Reader & Obsidian Vault';
+  }, [activeView, selectedBook?.title]);
 
   // Auto-hide the gentle welcome-back pill after auto-reopening the last book
   useEffect(() => {
@@ -1266,7 +1298,7 @@ function ObsidianReaderWorkspace() {
       setActiveView('reader');
     }
 
-    if (!wasReading && typeof window !== 'undefined') {
+    if (!wasReading && typeof window !== 'undefined' && !window.history.state?.lunarisReader) {
       try {
         window.history.pushState({ lunarisReader: true, bookId: touchedBook.id }, '');
       } catch {
@@ -1712,6 +1744,12 @@ function ObsidianReaderWorkspace() {
         current.format === 'epub'
           ? (pageOrTime ?? current.currentPage)
           : current.currentPage,
+      totalPages:
+        (current.format === 'pdf' || current.format === 'cbz' || current.format === 'cbr') &&
+        totalDuration &&
+        totalDuration > 0
+          ? Math.round(totalDuration)
+          : current.totalPages,
       currentCfi: cfi ?? current.currentCfi,
       currentAudioTime: current.format === 'audio' ? pageOrTime : current.currentAudioTime,
       totalAudioDuration:
@@ -2146,8 +2184,7 @@ function ObsidianReaderWorkspace() {
         setActiveView('graph');
       } else if ((e.ctrlKey || e.metaKey) && e.key === '1') {
         e.preventDefault();
-        setPrimaryHub('reader');
-        setActiveView('library');
+        handleGoHomeToLibrary();
       } else if ((e.ctrlKey || e.metaKey) && e.key === '2') {
         e.preventDefault();
         setPrimaryHub('vault');
@@ -2166,7 +2203,7 @@ function ObsidianReaderWorkspace() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleCreateNote, handleOpenWriterApp, isImmersiveReading, toggleImmersiveReading]);
+  }, [handleCreateNote, handleGoHomeToLibrary, handleOpenWriterApp, isImmersiveReading, toggleImmersiveReading]);
 
   // PWA Install availability (modern Web Install API + beforeinstallprompt fallback)
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
@@ -3777,7 +3814,13 @@ function ObsidianReaderWorkspace() {
             setNotes(updatedNotes);
             setHabitLogs(updatedHabits);
             if (updatedBooks.length > 0) {
-              setSelectedBook(updatedBooks[0]);
+              const preferredId = lastOpenedBookId || selectedBookRef.current?.id;
+              const preferred =
+                (preferredId ? updatedBooks.find(b => b.id === preferredId) : undefined) ||
+                [...updatedBooks].sort((a, b) => (b.lastReadAt || 0) - (a.lastReadAt || 0))[0] ||
+                updatedBooks[0];
+              setSelectedBook(preferred);
+              setLastOpenedBookId(preferred.id);
             }
           }}
           booksCount={books.length}
@@ -3948,8 +3991,11 @@ function ObsidianReaderWorkspace() {
             setCards(prev => [...newCards, ...prev]);
           }}
           onOpenReader={(b) => {
+            if (b.format === 'markdown') {
+              setActiveView('note-editor');
+              return;
+            }
             handleSelectBook(b);
-            setActiveView(b.format === 'markdown' ? 'note-editor' : 'reader');
           }}
         />
       )}

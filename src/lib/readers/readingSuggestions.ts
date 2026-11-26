@@ -56,7 +56,9 @@ export function formatResumeSpot(book: Book): string {
   }
   if (book.format === 'pdf' || book.format === 'cbz' || book.format === 'cbr') {
     const p = Math.max(1, book.currentPage || 1);
-    if (book.totalPages && book.totalPages > 1) return `Page ${p} of ${book.totalPages} · ${pct}%`;
+    if (book.totalPages && book.totalPages > 1 && book.totalPages >= p) {
+      return `Page ${p} of ${book.totalPages} · ${pct}%`;
+    }
     return p > 1 ? `Page ${p} · ${pct}%` : pct > 0 ? `${pct}% read` : 'Page 1 ready';
   }
   return pct > 0 ? `${pct}% read` : 'Saved in your library';
@@ -126,6 +128,15 @@ export function buildReadingSuggestions(params: {
     warmNote = isSeries
       ? 'Ready for the next chapter of the series, or want to revisit a favorite passage?'
       : 'Revisit your highlights anytime, or open another story from your shelf below.';
+  } else if (progressPct === 0) {
+    headline = isSeries
+      ? `Hey, ready to start ${primaryBook.seriesTitle}?`
+      : isStory
+      ? 'Hey, ready to dive into this story?'
+      : 'Hey, ready to dive into this book?';
+    warmNote = isStory
+      ? 'This story is queued right at the top for you — open page one whenever you’re ready.'
+      : 'Your last-selected book is waiting right here so you can start in one tap.';
   } else if (isNearlyDone) {
     headline = isStory ? 'Hey, you’re almost at the end of this story' : 'Hey, you’re in the home stretch of this book';
     warmNote = `Only ${Math.max(1, 100 - progressPct)}% left from ${resumeSpot} — a cozy few minutes could wrap it up!`;
@@ -138,11 +149,6 @@ export function buildReadingSuggestions(params: {
   } else if (phase === 'morning') {
     headline = 'Good morning — hey, you can continue with this book';
     warmNote = `Ease into the day from ${resumeSpot}. Even a few pages build a wonderful rhythm.`;
-  } else if (progressPct === 0) {
-    headline = 'Hey, ready to dive into this book?';
-    warmNote = isStory
-      ? 'This story is queued right at the top for you — open page one whenever you’re ready.'
-      : 'Your last-selected book is waiting right here so you can start in one tap.';
   } else if (isSeries) {
     headline = `Hey, you can continue ${primaryBook.seriesTitle}`;
     const part = primaryBook.episodeNumber

@@ -1069,6 +1069,13 @@ details.mwg-accordion[open] > summary .mwg-accordion-chevron {
   }
 }
 
+@supports not (position-area: block-end) {
+  .mwg-flow-popover {
+    inset: auto 0.75rem max(0.75rem, env(safe-area-inset-bottom, 0px)) auto;
+    margin: 0;
+  }
+}
+
 
 
 

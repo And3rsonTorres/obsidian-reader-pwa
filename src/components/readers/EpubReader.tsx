@@ -70,6 +70,7 @@ interface EpubReaderProps {
   whispersyncTime?: number;
   isImmersiveMode?: boolean;
   onToggleImmersiveMode?: () => void;
+  onBackToLibrary?: () => void;
   onReuploadEpub?: (file: File, buffer: ArrayBuffer) => void;
   onOpenAskAi?: (selectedText?: string) => void;
 }
@@ -113,6 +114,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   onToggleWhispersync,
   isImmersiveMode = false,
   onToggleImmersiveMode,
+  onBackToLibrary,
   onReuploadEpub,
   onOpenAskAi
 }) => {
@@ -670,6 +672,18 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   const renderToolbarControls = (inHud: boolean) => (
     <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
       <div className="flex items-center gap-1.5 min-w-0">
+        {inHud && onBackToLibrary && (
+          <button
+            type="button"
+            onClick={onBackToLibrary}
+            className="touch-target sm:min-w-0 sm:min-h-0 flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-normal)] hover:border-[var(--accent)] text-[11px] font-medium shrink-0 transition-colors"
+            aria-label="Back to Library"
+            title="Back to Library"
+          >
+            <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+            <span>Home</span>
+          </button>
+        )}
         {inHud ? (
           <span className="text-xs font-semibold truncate max-w-[160px] sm:max-w-[260px] text-[var(--text-normal)]">
             {book.title}

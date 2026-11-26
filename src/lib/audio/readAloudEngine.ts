@@ -699,12 +699,22 @@ export function useReadAloud(opts: UseReadAloudOptions): ReadAloudController {
     stopActiveAudio,
   ]);
 
-  // Cleanup on unmount
+  // Cleanup on unmount (also release lock-screen MediaSession handlers so leaving PDF/EPUB never invokes stale closures)
   useEffect(() => {
     return () => {
       stopActiveAudio();
       revokeCachedUrls();
       clearReadAloudHighlight(highlightContainerRef?.current);
+      if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.playbackState = 'none';
+          for (const action of ['play', 'pause', 'previoustrack', 'nexttrack', 'stop'] as const) {
+            navigator.mediaSession.setActionHandler(action, null);
+          }
+        } catch {
+          // Ignore MediaSession cleanup restrictions
+        }
+      }
     };
   }, [stopActiveAudio, revokeCachedUrls, highlightContainerRef]);
 

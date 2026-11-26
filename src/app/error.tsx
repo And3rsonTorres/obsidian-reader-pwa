@@ -1,14 +1,37 @@
 'use client';
 
 import React, { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { RotateCcw, Home } from 'lucide-react';
+import { getLastOpenedBook, saveLastOpenedBook } from '@/lib/storage/idb';
 
 export default function AppErrorBoundary({ error, retry }: { error: unknown; retry: () => void }) {
   const router = useRouter();
+  const pathname = usePathname();
+
   useEffect(() => {
     console.error('Lunaris/Solis client boundary caught error:', error);
   }, [error]);
+
+  const handleBackToHome = async () => {
+    try {
+      const remembered = await getLastOpenedBook();
+      if (remembered) {
+        await saveLastOpenedBook({
+          ...remembered,
+          lastView: 'library',
+          openedAt: Date.now()
+        });
+      }
+    } catch {
+      // Ignore storage fallback errors
+    }
+    if (pathname === '/') {
+      retry();
+    } else {
+      router.push('/');
+    }
+  };
 
   const message =
     error instanceof Error && error.message
@@ -33,7 +56,9 @@ export default function AppErrorBoundary({ error, retry }: { error: unknown; ret
           </button>
           <button
             type="button"
-            onClick={() => router.push('/')}
+            onClick={() => {
+              void handleBackToHome();
+            }}
             className="touch-target px-4 py-2 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-[var(--text-normal)] text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
           >
             <Home className="w-3.5 h-3.5" aria-hidden="true" />

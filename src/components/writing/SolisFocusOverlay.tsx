@@ -183,10 +183,10 @@ export const SolisFocusOverlay: React.FC<SolisFocusOverlayProps> = ({
               {String(Math.floor(sprintSecondsLeft / 60)).padStart(2, '0')}:{String(sprintSecondsLeft % 60).padStart(2, '0')}
             </span>
             <button type="button" onClick={onToggleSprint} aria-label={sprintRunning ? 'Pause sprint' : 'Start sprint'} className="p-1 rounded-lg bg-[var(--accent)] text-white">
-              {sprintRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+              {sprintRunning ? <Pause className="w-3 h-3" aria-hidden="true" /> : <Play className="w-3 h-3" aria-hidden="true" />}
             </button>
             <button type="button" onClick={onResetSprint} aria-label="Reset sprint timer" className="p-1 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)]">
-              <RotateCcw className="w-3 h-3" />
+              <RotateCcw className="w-3 h-3" aria-hidden="true" />
             </button>
           </div>
 
@@ -274,7 +274,9 @@ export const SolisFocusOverlay: React.FC<SolisFocusOverlayProps> = ({
           <button
             type="button"
             onClick={onOpenCitations}
-            className="px-2.5 py-1.5 rounded-xl bg-purple-950/50 border border-purple-700/40 text-purple-300 text-xs font-medium flex items-center gap-1.5"
+            aria-label="Open Lunaris Citations"
+            title="Lunaris Citations"
+            className="touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1.5 rounded-xl bg-purple-950/50 border border-purple-700/40 text-purple-300 text-xs font-medium flex items-center justify-center gap-1.5"
           >
             <Quote className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">Citations</span>
@@ -283,7 +285,9 @@ export const SolisFocusOverlay: React.FC<SolisFocusOverlayProps> = ({
           <button
             type="button"
             onClick={onRateAndSave}
-            className="px-3 py-1.5 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm"
+            aria-label="Rate and Save Draft"
+            title="Rate & Save"
+            className="touch-target sm:min-w-0 sm:min-h-0 px-3 py-1.5 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm"
           >
             <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">Rate &amp; Save</span>
@@ -292,7 +296,8 @@ export const SolisFocusOverlay: React.FC<SolisFocusOverlayProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-[var(--text-normal)] text-xs font-medium flex items-center gap-1"
+            aria-label="Exit Sunlit Focus Mode"
+            className="touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1.5 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-[var(--text-normal)] text-xs font-medium flex items-center justify-center gap-1"
             title="Exit Sunlit Focus Mode (Esc)"
           >
             <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />

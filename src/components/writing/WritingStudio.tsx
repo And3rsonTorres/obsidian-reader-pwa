@@ -218,11 +218,9 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
 
   // Critique Lens DOM ref for CSS Custom Highlight API
   const lensArticleRef = useRef<HTMLDivElement>(null);
-  const [supportsCustomHighlights, setSupportsCustomHighlights] = useState(false);
-
-  useEffect(() => {
-    setSupportsCustomHighlights(typeof CSS !== 'undefined' && 'highlights' in CSS);
-  }, []);
+  const [supportsCustomHighlights] = useState(
+    () => typeof CSS !== 'undefined' && 'highlights' in CSS
+  );
 
   // Derived Style Fingerprint & Daily Quests (automatically date-aware via temporalCtx.todayIso)
   const fingerprint = useMemo(() => buildStyleFingerprint(writingEntries), [writingEntries]);
@@ -371,10 +369,10 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
       wipDrafts,
       habitStats,
       writingProfile,
-      currentDraftText: draftText,
-      currentDraftTitle: draftTitle,
+      currentDraftText: saveStatus === 'saved' ? '' : draftText,
+      currentDraftTitle: saveStatus === 'saved' ? '' : draftTitle,
     }),
-    [temporalCtx, writingEntries, wipDrafts, habitStats, writingProfile, draftText, draftTitle]
+    [temporalCtx, writingEntries, wipDrafts, habitStats, writingProfile, draftText, draftTitle, saveStatus]
   );
   const liveWhisper = useMemo(() => buildLiveEncouragementWhisper(liveWordCount, wordGoal), [liveWordCount, wordGoal]);
 
@@ -418,33 +416,61 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
     requestAnimationFrame(() => editorTextareaRef.current?.focus());
   }, []);
 
+  const resetToFreshBlankCanvas = useCallback(() => {
+    setActiveDraftId(`wip-${Date.now()}`);
+    setDraftTitle('');
+    setDraftText('');
+    setRatedAnalysis(null);
+    setLastXpAward(null);
+    setLastCompletionPraise(null);
+    setLatestMilestone(null);
+    setPauseReturnWhisper(null);
+    setActiveQuest(null);
+    setIsWeeklyTrialMode(false);
+    setLastAutoSavedAt(null);
+    setSaveStatus('idle');
+    setEditorMode('write');
+  }, []);
+
   const handleStartWarmup = useCallback(() => {
+    if (saveStatus === 'saved') {
+      resetToFreshBlankCanvas();
+    }
     setWordGoal(50);
     focusEditor();
     showToast('☀️ 50-word warm-up set — zero pressure, just let a few honest lines land.');
-  }, [focusEditor, showToast]);
+  }, [focusEditor, resetToFreshBlankCanvas, saveStatus, showToast]);
 
   const handleStartGentleSprint = useCallback(() => {
+    if (saveStatus === 'saved') {
+      resetToFreshBlankCanvas();
+    }
     setSprintPresetMin(5);
     setSprintSecondsLeft(5 * 60);
     setSprintRunning(true);
     focusEditor();
     showToast('☀️ 5-minute gentle sprint started — write freely and let your inner editor rest.');
-  }, [focusEditor, showToast]);
+  }, [focusEditor, resetToFreshBlankCanvas, saveStatus, showToast]);
 
   // Cleaner, canvas-first workspace defaults (Quests collapsed everywhere; Scorecard collapsed on mobile, persisted locally)
-  const [questsOpen, setQuestsOpen] = useState(false);
-  const [showScorecard, setShowScorecard] = useState(false);
-  useEffect(() => {
+  const [questsOpen, setQuestsOpen] = useState(() => {
+    if (typeof window === 'undefined') return false;
     try {
       const saved = JSON.parse(localStorage.getItem('solis_workspace_layout_v1') || 'null');
-      if (saved && typeof saved.questsOpen === 'boolean') setQuestsOpen(saved.questsOpen);
-      if (saved && typeof saved.showScorecard === 'boolean') setShowScorecard(saved.showScorecard);
-      else setShowScorecard(window.innerWidth >= 768);
+      return typeof saved?.questsOpen === 'boolean' ? saved.questsOpen : false;
     } catch {
-      setShowScorecard(window.innerWidth >= 768);
+      return false;
     }
-  }, []);
+  });
+  const [showScorecard, setShowScorecard] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const saved = JSON.parse(localStorage.getItem('solis_workspace_layout_v1') || 'null');
+      return typeof saved?.showScorecard === 'boolean' ? saved.showScorecard : window.innerWidth >= 768;
+    } catch {
+      return window.innerWidth >= 768;
+    }
+  });
 
   const persistLayout = useCallback((nextQuests: boolean, nextScorecard: boolean) => {
     try {
@@ -973,6 +999,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
     setLastXpAward({ ...xpCalc, newlyUnlockedBadges });
     setLastCompletionPraise(praise);
     setShowScorecard(true);
+    setIsFocusMode(false);
     setPauseReturnWhisper(null);
     setSaveStatus('saved');
     setEditorMode('lens');
@@ -1070,11 +1097,11 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   );
 
   // Insert [[wikilink]] chip from Obsidian Vault right into draft
-  const handleInsertWikilink = (entityTitle: string) => {
+  const handleInsertWikilink = useCallback((entityTitle: string) => {
     setDraftText((prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}[[${entityTitle}]] `);
     lastKeystrokeRef.current = Date.now();
     setSaveStatus('editing');
-  };
+  }, []);
 
   const weakestPillarKey = activeAnalysis?.weakestPillar || fingerprint.growthAreas[0] || 'cadence';
   const matchedPrescription = CRAFT_PRESCRIPTIONS[weakestPillarKey];
@@ -1139,15 +1166,19 @@ Include 2 high-impact rewrites.`;
       }
 
       const cleaned = res.text.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-      const parsed = JSON.parse(cleaned);
+      const parsed = JSON.parse(cleaned) as {
+        verdict?: unknown;
+        strength?: unknown;
+        rewrites?: Array<{ before?: unknown; after?: unknown; why?: unknown }>;
+      };
       setAiCoachFeedback({
         verdict: String(parsed.verdict || 'Strong momentum — tighten your verbs and vary sentence rhythm.'),
         strength: String(parsed.strength || 'Clear personal voice.'),
         rewrites: Array.isArray(parsed.rewrites)
           ? parsed.rewrites
-              .filter((r: any) => r && r.before && r.after)
+              .filter((r) => Boolean(r && r.before && r.after))
               .slice(0, 3)
-              .map((r: any) => ({
+              .map((r) => ({
                 before: String(r.before),
                 after: String(r.after),
                 why: String(r.why || 'Sharper rhythm & clarity'),
@@ -1163,16 +1194,19 @@ Include 2 high-impact rewrites.`;
     }
   };
 
-  const handleApplyAiRewrite = (before: string, after: string) => {
-    if (!before || !draftText.includes(before)) {
-      showToast('Original sentence was already edited — copy rewrite manually if needed.');
-      return;
-    }
-    setDraftText((prev) => prev.replace(before, after));
-    lastKeystrokeRef.current = Date.now();
-    setSaveStatus('editing');
-    showToast('Applied Gemini rewrite to draft!');
-  };
+  const handleApplyAiRewrite = useCallback(
+    (before: string, after: string) => {
+      if (!before || !draftText.includes(before)) {
+        showToast('Original sentence was already edited — copy rewrite manually if needed.');
+        return;
+      }
+      setDraftText((prev) => prev.replace(before, after));
+      lastKeystrokeRef.current = Date.now();
+      setSaveStatus('editing');
+      showToast('Applied Gemini rewrite to draft!');
+    },
+    [draftText, showToast]
+  );
 
   return (
     <div className="h-full overflow-y-auto bg-[var(--surface-pane)] text-[var(--text-normal)] atelier-container atelier-prose">
@@ -1306,7 +1340,7 @@ Include 2 high-impact rewrites.`;
               nudge={welcomeNudge}
               spark={dailySpark}
               readingBridge={readingBridge}
-              hasDraftWords={liveWordCount > 0}
+              hasDraftWords={liveWordCount > 0 && saveStatus !== 'saved'}
               isDismissed={isEncourageDismissed}
               onDismiss={() => setIsEncourageDismissed(true)}
               onRestore={() => setIsEncourageDismissed(false)}

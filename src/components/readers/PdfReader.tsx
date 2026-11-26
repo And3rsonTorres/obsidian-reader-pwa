@@ -57,7 +57,7 @@ interface PdfReaderProps {
   onToggleBookmark?: (bookmark: Omit<BookBookmark, 'id' | 'createdAt'>) => void;
   onDeleteBookmark?: (bookmarkId: string) => void;
   onSaveQuoteToNote: (quote: string, pageNumber: number) => void;
-  onUpdateProgress: (progress: number, currentPage: number) => void;
+  onUpdateProgress: (progress: number, currentPage: number, totalPages?: number) => void;
   onCacheRecentQuotes?: (bookId: string, quotes: BookQuoteSnippet[]) => void;
   isImmersiveMode?: boolean;
   onToggleImmersiveMode?: () => void;
@@ -95,6 +95,25 @@ function cancelRenderTaskSafely(task: any): void {
   }
 }
 
+// Cancel an active render task AND wait for PDF.js to release its internal canvas lock before re-rendering
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function cancelAndAwaitRenderTaskSafely(task: any): Promise<void> {
+  if (!task) return;
+  cancelRenderTaskSafely(task);
+  if (task.promise && typeof task.promise.then === 'function') {
+    try {
+      await task.promise;
+    } catch {
+      // Expected RenderingCancelledException / teardown rejection
+    }
+  }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function isPdfDocDestroyed(doc: any): boolean {
+  return !doc || Boolean(doc.loadingTask?.destroyed) || Boolean(doc._transport?.destroyed);
+}
+
 // pdfjs-dist v6 moved destroy() from PDFDocumentProxy to PDFDocumentLoadingTask (doc.loadingTask.destroy()).
 // Guard all shapes so unmount or switching books can never throw synchronously or reject unhandled.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -124,7 +143,10 @@ function isExpectedPdfTeardownError(err: unknown): boolean {
   return (
     name === 'RenderingCancelledException' ||
     name === 'AbortError' ||
-    /worker was destroyed|transport destroyed|rendering cancelled|loading aborted/i.test(msg)
+    name === 'AbortException' ||
+    /worker was (destroyed|terminated)|transport destroyed|rendering cancelled|loading aborted|cannot use the same canvas/i.test(
+      msg
+    )
   );
 }
 
@@ -182,28 +204,25 @@ const PdfContinuousPageSlot: React.FC<PdfContinuousPageSlotProps> = React.memo(
     const canvasRef = useRef<HTMLCanvasElement>(null);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const renderTaskRef = useRef<any>(null);
-    const [aspectRatio, setAspectRatio] = useState(defaultAspectRatio);
+    const [measuredAspectRatio, setMeasuredAspectRatio] = useState<number | null>(null);
     const [isRendered, setIsRendered] = useState(false);
-
-    useEffect(() => {
-      setAspectRatio(defaultAspectRatio);
-    }, [defaultAspectRatio]);
+    const aspectRatio = measuredAspectRatio ?? defaultAspectRatio;
 
     useEffect(() => {
       const canvas = canvasRef.current;
-      if (!pdfDoc || pdfDoc.loadingTask?.destroyed || !canvas) return;
+      const activeTasks = activeRenderTasksRef.current;
+      if (isPdfDocDestroyed(pdfDoc) || !canvas) return;
 
       // Release off-screen canvas backing store to stay well below iOS Safari's GPU canvas memory ceiling
       if (!isNearViewport) {
         if (renderTaskRef.current) {
           cancelRenderTaskSafely(renderTaskRef.current);
-          activeRenderTasksRef.current.delete(renderTaskRef.current);
+          activeTasks.delete(renderTaskRef.current);
           renderTaskRef.current = null;
         }
         if (canvas.width > 0) {
           canvas.width = 0;
           canvas.height = 0;
-          setIsRendered(false);
         }
         return;
       }
@@ -212,27 +231,29 @@ const PdfContinuousPageSlot: React.FC<PdfContinuousPageSlotProps> = React.memo(
 
       async function renderSlot() {
         try {
-          if (pdfDoc.loadingTask?.destroyed) return;
+          if (isPdfDocDestroyed(pdfDoc)) return;
           const page = await pdfDoc.getPage(pageNumber);
-          if (cancelled || pdfDoc.loadingTask?.destroyed) return;
+          if (cancelled || isPdfDocDestroyed(pdfDoc)) return;
 
           const baseVp = page.getViewport({ scale: 1 });
           const ratio = baseVp.height / Math.max(1, baseVp.width);
-          setAspectRatio(ratio);
+          setMeasuredAspectRatio(ratio);
 
           const cssScale = Math.max(0.35, targetWidth / Math.max(1, baseVp.width));
           const viewport = page.getViewport({ scale: cssScale });
+
+          if (renderTaskRef.current) {
+            const prevTask = renderTaskRef.current;
+            renderTaskRef.current = null;
+            activeTasks.delete(prevTask);
+            await cancelAndAwaitRenderTaskSafely(prevTask);
+            if (cancelled || isPdfDocDestroyed(pdfDoc)) return;
+          }
 
           const targetCanvas = canvasRef.current;
           if (!targetCanvas || cancelled) return;
           const ctx = targetCanvas.getContext('2d', { alpha: false });
           if (!ctx) return;
-
-          if (renderTaskRef.current) {
-            cancelRenderTaskSafely(renderTaskRef.current);
-            activeRenderTasksRef.current.delete(renderTaskRef.current);
-            renderTaskRef.current = null;
-          }
 
           const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
           const pixelCapDpr = Math.sqrt(
@@ -252,19 +273,19 @@ const PdfContinuousPageSlot: React.FC<PdfContinuousPageSlotProps> = React.memo(
             outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
           const task = page.render({ canvas: targetCanvas, canvasContext: ctx, viewport, transform });
           renderTaskRef.current = task;
-          activeRenderTasksRef.current.add(task);
+          activeTasks.add(task);
           try {
             await task.promise;
           } finally {
-            activeRenderTasksRef.current.delete(task);
+            activeTasks.delete(task);
+            if (renderTaskRef.current === task) renderTaskRef.current = null;
           }
 
           if (!cancelled) {
-            if (renderTaskRef.current === task) renderTaskRef.current = null;
             setIsRendered(true);
           }
         } catch (err: unknown) {
-          if (!cancelled && !pdfDoc.loadingTask?.destroyed && !isExpectedPdfTeardownError(err)) {
+          if (!cancelled && !isPdfDocDestroyed(pdfDoc) && !isExpectedPdfTeardownError(err)) {
             console.error(`PDF continuous page ${pageNumber} render error:`, err);
           }
         }
@@ -275,9 +296,10 @@ const PdfContinuousPageSlot: React.FC<PdfContinuousPageSlotProps> = React.memo(
       return () => {
         cancelled = true;
         if (renderTaskRef.current) {
-          cancelRenderTaskSafely(renderTaskRef.current);
-          activeRenderTasksRef.current.delete(renderTaskRef.current);
+          const prevTask = renderTaskRef.current;
           renderTaskRef.current = null;
+          activeTasks.delete(prevTask);
+          cancelRenderTaskSafely(prevTask);
         }
       };
     }, [pdfDoc, pageNumber, targetWidth, isNearViewport, activeRenderTasksRef]);
@@ -294,6 +316,7 @@ const PdfContinuousPageSlot: React.FC<PdfContinuousPageSlotProps> = React.memo(
     }, []);
 
     const estHeight = Math.max(200, Math.round(targetWidth * aspectRatio));
+    const showCanvas = isNearViewport && isRendered;
 
     return (
       <div
@@ -305,11 +328,11 @@ const PdfContinuousPageSlot: React.FC<PdfContinuousPageSlotProps> = React.memo(
         <canvas
           ref={canvasRef}
           className={`block transition-opacity duration-150 ${
-            isRendered ? 'opacity-100' : 'opacity-0'
+            showCanvas ? 'opacity-100' : 'opacity-0'
           }`}
           style={nightPaper ? { filter: 'invert(0.92) hue-rotate(180deg)' } : undefined}
         />
-        {!isRendered && (
+        {!showCanvas && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-[var(--bg-secondary)]/85 text-[var(--text-faint)] text-[11px] font-mono gap-1.5">
             {isNearViewport && <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />}
             <span>Page {pageNumber}</span>
@@ -345,15 +368,28 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onOpenAskAi
 }) => {
   const onCacheRecentQuotesRef = useRef(onCacheRecentQuotes);
-  onCacheRecentQuotesRef.current = onCacheRecentQuotes;
   const [currentPage, setCurrentPage] = useState(Math.max(1, book.currentPage || 1));
-  const [totalPages, setTotalPages] = useState(Math.max(1, book.totalPages || 1));
-  const [pageInput, setPageInput] = useState(String(Math.max(1, book.currentPage || 1)));
+  const [totalPages, setTotalPages] = useState(
+    Math.max(1, book.totalPages || (book.id === 'demo-pdf-1' ? 48 : 1))
+  );
+  const [pageInputDraft, setPageInputDraft] = useState<string | null>(null);
+  const pageInput = pageInputDraft ?? String(currentPage);
   const [zoomLevel, setZoomLevel] = useState(1.0);
   const [viewMode, setViewMode] = useState<'canvas' | 'text'>('canvas');
-  const [layoutMode, setLayoutMode] = useState<'scroll' | 'single'>('scroll');
+  const [layoutMode, setLayoutMode] = useState<'scroll' | 'single'>(() => {
+    if (typeof window === 'undefined') return 'scroll';
+    try {
+      const saved = window.localStorage.getItem(PDF_LAYOUT_STORAGE_KEY);
+      if (saved === 'scroll' || saved === 'single') return saved;
+    } catch {
+      // Ignore storage restrictions
+    }
+    return window.innerWidth < 768 ? 'scroll' : 'single';
+  });
   const [nightPaper, setNightPaper] = useState(false);
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [pdfDoc, setPdfDoc] = useState<any>(null);
   const [isLoadingDoc, setIsLoadingDoc] = useState(false);
   const [isRenderingPage, setIsRenderingPage] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
@@ -378,8 +414,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [activeSearchTerm, setActiveSearchTerm] = useState('');
 
   // Focus Mode tap-to-reveal HUD
-  const [focusHudVisible, setFocusHudVisible] = useState(false);
+  const [focusHudOpen, setFocusHudOpen] = useState(false);
   const focusHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusHudVisible =
+    isImmersiveMode && (focusHudOpen || activeDrawer !== 'none' || showSearchBar);
 
   // Selection & Interactive Highlight Toolbars (Text Reflow view)
   const [selectedText, setSelectedText] = useState('');
@@ -397,7 +435,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   const [containerWidth, setContainerWidth] = useState<number>(0);
 
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const setSingleCanvasRef = useCallback((el: HTMLCanvasElement | null) => {
+    const prev = canvasRef.current;
+    if (!el && prev && prev.width > 0) {
+      prev.width = 0;
+      prev.height = 0;
+    }
+    canvasRef.current = el;
+  }, []);
   const containerRef = useRef<HTMLDivElement>(null);
   const textArticleRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -414,27 +460,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const pinchStartRef = useRef<{ distance: number; startZoom: number } | null>(null);
   const pointerTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
-  const initialScrollPendingRef = useRef<boolean>(false);
+  const initialScrollPendingRef = useRef<boolean>(true);
+  const currentPageRef = useRef(currentPage);
 
   const onUpdateProgressRef = useRef(onUpdateProgress);
-  onUpdateProgressRef.current = onUpdateProgress;
+  useEffect(() => {
+    onUpdateProgressRef.current = onUpdateProgress;
+    onCacheRecentQuotesRef.current = onCacheRecentQuotes;
+    currentPageRef.current = currentPage;
+  });
 
   const hasRenderablePdf = Boolean(pdfBlobUrl) || book.id === 'demo-pdf-1';
-
-  // Hydrate preferred layout mode: default to Continuous Scroll on mobile (<768px), Single Page on desktop
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const saved = window.localStorage.getItem(PDF_LAYOUT_STORAGE_KEY);
-      if (saved === 'scroll' || saved === 'single') {
-        setLayoutMode(saved);
-        return;
-      }
-    } catch {
-      // Ignore storage restrictions
-    }
-    setLayoutMode(window.innerWidth < 768 ? 'scroll' : 'single');
-  }, []);
 
   const handleSetLayoutMode = (mode: 'scroll' | 'single') => {
     setLayoutMode(mode);
@@ -447,32 +483,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       initialScrollPendingRef.current = true;
     }
   };
-
-  // Sync page state when switching books
-  useEffect(() => {
-    const startPage = Math.max(1, book.currentPage || 1);
-    setCurrentPage(startPage);
-    setPageInput(String(startPage));
-    setTotalPages(Math.max(1, book.totalPages || (book.id === 'demo-pdf-1' ? 48 : 1)));
-    setZoomLevel(1.0);
-    setPdfError(null);
-    setPageText('');
-    setOutlineItems([]);
-    setSearchQuery('');
-    setSearchHits([]);
-    setActiveSearchTerm('');
-    setShowSearchBar(false);
-    setActiveDrawer('none');
-    setActiveHighlight(null);
-    setActiveHighlightPos(null);
-    pageTextCacheRef.current.clear();
-    slotElsRef.current.clear();
-    initialScrollPendingRef.current = true;
-  }, [book.id]);
-
-  useEffect(() => {
-    setPageInput(String(currentPage));
-  }, [currentPage]);
 
   // Measure viewport width via ResizeObserver whenever container mounts or phone rotates
   useEffect(() => {
@@ -498,11 +508,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const revealFocusHud = useCallback(
     (sticky = false) => {
       if (!isImmersiveMode) return;
-      setFocusHudVisible(true);
+      setFocusHudOpen(true);
       if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
       if (!sticky) {
         focusHudTimerRef.current = setTimeout(() => {
-          setFocusHudVisible(false);
+          setFocusHudOpen(false);
         }, 4200);
       }
     },
@@ -511,22 +521,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   useEffect(() => {
     if (!isImmersiveMode) {
-      setFocusHudVisible(false);
       if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
       return;
     }
-    revealFocusHud(false);
+    const showTimer = setTimeout(() => revealFocusHud(false), 0);
     return () => {
+      clearTimeout(showTimer);
       if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
     };
   }, [isImmersiveMode, revealFocusHud]);
-
-  useEffect(() => {
-    if (!isImmersiveMode) return;
-    if (activeDrawer !== 'none' || showSearchBar) {
-      revealFocusHud(true);
-    }
-  }, [activeDrawer, showSearchBar, isImmersiveMode, revealFocusHud]);
 
   // Load PDF via mobile-safe pdfjs-dist legacy build + self-hosted /pdf.worker.min.mjs
   useEffect(() => {
@@ -557,6 +560,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         const prevTask = loadingTaskRef.current;
         pdfDocRef.current = null;
         loadingTaskRef.current = null;
+        setPdfDoc(null);
         if (prevTask || prevDoc) {
           await destroyPdfSafely(prevTask, prevDoc);
         }
@@ -599,6 +603,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
         pdfDocRef.current = loadedDoc;
         loadingTaskRef.current = loadingTask;
+        setPdfDoc(loadedDoc);
         pageTextCacheRef.current.clear();
 
         const numPages = Math.max(1, loadedDoc.numPages || 1);
@@ -703,28 +708,34 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, [pdfBlobUrl, retryNonce]);
 
-  // Persist reading progress whenever page changes (in single mode directly, in scroll mode via scrollend)
+  // Persist reading progress + true totalPages only once the PDF document has resolved its real page count
   useEffect(() => {
-    if (totalPages > 0) {
-      onUpdateProgressRef.current(Math.min(1, currentPage / totalPages), currentPage);
+    const canPersist =
+      book.id === 'demo-pdf-1' ? totalPages > 0 : docReadyVersion > 0 && totalPages > 0;
+    if (canPersist) {
+      onUpdateProgressRef.current(
+        Math.min(1, currentPage / totalPages),
+        currentPage,
+        totalPages
+      );
     }
-  }, [currentPage, totalPages, book.id]);
+  }, [currentPage, totalPages, docReadyVersion, book.id]);
 
   // Capture up to 3 spoiler-free quotes from the last 2–3 pages read (<= currentPage)
   useEffect(() => {
-    if (!pdfBlobUrl || !pdfDocRef.current || isLoadingPdf || isLoadingDoc || !onCacheRecentQuotesRef.current) return;
+    if (!pdfBlobUrl || !pdfDoc || isLoadingPdf || isLoadingDoc) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const pdfDoc = pdfDocRef.current;
-      if (!pdfDoc || pdfDoc.loadingTask?.destroyed || cancelled) return;
-      const endPage = Math.min(Math.max(1, currentPage), pdfDoc.numPages || 1);
+      const activeDoc = pdfDocRef.current;
+      if (isPdfDocDestroyed(activeDoc) || cancelled || !onCacheRecentQuotesRef.current) return;
+      const endPage = Math.min(Math.max(1, currentPage), activeDoc.numPages || 1);
       const startPage = Math.max(1, endPage - 2);
       const sources: Array<{ text: string; locationLabel: string }> = [];
       for (let p = startPage; p <= endPage; p += 1) {
-        if (cancelled || pdfDoc.loadingTask?.destroyed) return;
+        if (cancelled || isPdfDocDestroyed(activeDoc)) return;
         try {
-          const page = await pdfDoc.getPage(p);
-          if (cancelled || pdfDoc.loadingTask?.destroyed) return;
+          const page = await activeDoc.getPage(p);
+          if (cancelled || isPdfDocDestroyed(activeDoc)) return;
           const text = await extractPagePlainText(page);
           if (text) sources.push({ text, locationLabel: `Page ${p}` });
         } catch {
@@ -739,7 +750,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [pdfBlobUrl, docReadyVersion, currentPage, isLoadingPdf, isLoadingDoc, book.id]);
+  }, [pdfBlobUrl, pdfDoc, docReadyVersion, currentPage, isLoadingPdf, isLoadingDoc, book.id]);
 
   // Compute target CSS width for canvas rendering (shared between single & continuous scroll modes)
   const targetCanvasWidth = useMemo(() => {
@@ -752,13 +763,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   // Extract current page text (for Text Reflow View & Gemini Ask AI)
   useEffect(() => {
-    if (!pdfBlobUrl || !pdfDocRef.current || isLoadingPdf || isLoadingDoc) return;
+    if (!pdfBlobUrl || !pdfDoc || isLoadingPdf || isLoadingDoc) return;
     let cancelled = false;
 
     async function loadActivePageText() {
-      const pdfDoc = pdfDocRef.current;
-      if (!pdfDoc) return;
-      const safePage = Math.min(Math.max(1, currentPage), pdfDoc.numPages || 1);
+      const activeDoc = pdfDocRef.current;
+      if (isPdfDocDestroyed(activeDoc)) return;
+      const safePage = Math.min(Math.max(1, currentPage), activeDoc.numPages || 1);
 
       const cached = pageTextCacheRef.current.get(safePage);
       if (cached !== undefined) {
@@ -767,8 +778,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       }
 
       try {
-        const page = await pdfDoc.getPage(safePage);
-        if (cancelled) return;
+        const page = await activeDoc.getPage(safePage);
+        if (cancelled || isPdfDocDestroyed(activeDoc)) return;
         const extracted = await extractPagePlainText(page);
         if (!cancelled) {
           pageTextCacheRef.current.set(safePage, extracted);
@@ -783,14 +794,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pdfBlobUrl, docReadyVersion, currentPage, isLoadingPdf, isLoadingDoc]);
+  }, [pdfBlobUrl, pdfDoc, docReadyVersion, currentPage, isLoadingPdf, isLoadingDoc]);
 
   // Single-page Canvas renderer (active when viewMode === 'canvas' && layoutMode === 'single')
   useEffect(() => {
     if (
       !pdfBlobUrl ||
-      !pdfDocRef.current ||
-      pdfDocRef.current.loadingTask?.destroyed ||
+      isPdfDocDestroyed(pdfDoc) ||
       isLoadingPdf ||
       isLoadingDoc ||
       viewMode !== 'canvas' ||
@@ -801,24 +811,28 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     let cancelled = false;
 
     async function renderSinglePage() {
-      const pdfDoc = pdfDocRef.current;
+      const activeDoc = pdfDocRef.current;
       const canvas = canvasRef.current;
-      if (!pdfDoc || pdfDoc.loadingTask?.destroyed || !canvas) return;
+      if (isPdfDocDestroyed(activeDoc) || !canvas) return;
 
-      const safePageNum = Math.min(Math.max(1, currentPage), pdfDoc.numPages || 1);
+      const safePageNum = Math.min(Math.max(1, currentPage), activeDoc.numPages || 1);
       setIsRenderingPage(true);
 
       try {
-        const page = await pdfDoc.getPage(safePageNum);
-        if (cancelled || pdfDoc.loadingTask?.destroyed) return;
-
-        const ctx = canvas.getContext('2d', { alpha: false });
-        if (!ctx) return;
+        const page = await activeDoc.getPage(safePageNum);
+        if (cancelled || isPdfDocDestroyed(activeDoc)) return;
 
         if (renderTaskRef.current) {
-          cancelRenderTaskSafely(renderTaskRef.current);
+          const prevTask = renderTaskRef.current;
           renderTaskRef.current = null;
+          await cancelAndAwaitRenderTaskSafely(prevTask);
+          if (cancelled || isPdfDocDestroyed(activeDoc)) return;
         }
+
+        const targetCanvas = canvasRef.current;
+        if (!targetCanvas || cancelled) return;
+        const ctx = targetCanvas.getContext('2d', { alpha: false });
+        if (!ctx) return;
 
         const baseViewport = page.getViewport({ scale: 1 });
         const cssScale = Math.max(0.35, targetCanvasWidth / Math.max(1, baseViewport.width));
@@ -830,24 +844,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         );
         const outputScale = Math.max(1, Math.min(rawDpr, pixelCapDpr));
 
-        canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
-        canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
+        targetCanvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
+        targetCanvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
+        targetCanvas.style.width = `${Math.floor(viewport.width)}px`;
+        targetCanvas.style.height = `${Math.floor(viewport.height)}px`;
 
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
 
         const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
-        const renderTask = page.render({ canvas, canvasContext: ctx, viewport, transform });
+        const renderTask = page.render({ canvas: targetCanvas, canvasContext: ctx, viewport, transform });
         renderTaskRef.current = renderTask;
 
-        await renderTask.promise;
-        if (renderTaskRef.current === renderTask) {
-          renderTaskRef.current = null;
+        try {
+          await renderTask.promise;
+        } finally {
+          if (renderTaskRef.current === renderTask) {
+            renderTaskRef.current = null;
+          }
         }
       } catch (err: unknown) {
-        if (!cancelled && !pdfDoc.loadingTask?.destroyed && !isExpectedPdfTeardownError(err)) {
+        if (!cancelled && !isPdfDocDestroyed(activeDoc) && !isExpectedPdfTeardownError(err)) {
           console.error('PDF page render error:', err);
         }
       } finally {
@@ -862,12 +879,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     return () => {
       cancelled = true;
       if (renderTaskRef.current) {
-        cancelRenderTaskSafely(renderTaskRef.current);
+        const prevTask = renderTaskRef.current;
         renderTaskRef.current = null;
+        cancelRenderTaskSafely(prevTask);
       }
     };
   }, [
     pdfBlobUrl,
+    pdfDoc,
     docReadyVersion,
     currentPage,
     targetCanvasWidth,
@@ -876,17 +895,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     isLoadingPdf,
     isLoadingDoc
   ]);
-
-  // Free single-page canvas backing store cleanly on unmount
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    return () => {
-      if (canvas && canvas.width > 0) {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
-    };
-  }, []);
 
   // Continuous Vertical Scroll: IntersectionObserver for lazy page rendering + scrollend active-page tracking
   const registerSlotEl = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
@@ -897,7 +905,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   useEffect(() => {
     if (
       !pdfBlobUrl ||
-      !pdfDocRef.current ||
+      isPdfDocDestroyed(pdfDoc) ||
       viewMode !== 'canvas' ||
       layoutMode !== 'scroll' ||
       isLoadingPdf ||
@@ -909,12 +917,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const container = containerRef.current;
     if (!container) return;
 
+    const startPage = currentPageRef.current;
     // Jump once to saved resume page when opening or switching into Continuous Scroll
     let jumpRafId: number | null = null;
-    if (initialScrollPendingRef.current && currentPage > 1) {
+    if (initialScrollPendingRef.current && startPage > 1) {
       initialScrollPendingRef.current = false;
       jumpRafId = requestAnimationFrame(() => {
-        const el = slotElsRef.current.get(currentPage);
+        const el = slotElsRef.current.get(startPage);
         el?.scrollIntoView({ behavior: 'auto', block: 'start' });
       });
     } else {
@@ -923,11 +932,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
     // Track which pages are near the scroll viewport (render only nearby canvases, unload distant ones)
     const activeSet = new Set<number>([
-      Math.max(1, currentPage - 1),
-      currentPage,
-      Math.min(totalPages, currentPage + 1)
+      Math.max(1, startPage - 1),
+      startPage,
+      Math.min(totalPages, startPage + 1)
     ]);
-    setVisiblePages(new Set(activeSet));
 
     let io: IntersectionObserver | null = null;
     if (typeof IntersectionObserver !== 'undefined') {
@@ -965,7 +973,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const updateActivePageFromScroll = () => {
       const containerRect = container.getBoundingClientRect();
       const midY = containerRect.top + containerRect.height * 0.42;
-      let bestPage = currentPage;
+      let bestPage = currentPageRef.current;
       let bestDist = Infinity;
 
       for (const [pageNum, el] of slotElsRef.current.entries()) {
@@ -989,7 +997,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       io?.disconnect();
       detachScrollEnd();
     };
-  }, [pdfBlobUrl, docReadyVersion, viewMode, layoutMode, totalPages, isLoadingPdf, isLoadingDoc]);
+  }, [pdfBlobUrl, pdfDoc, docReadyVersion, viewMode, layoutMode, totalPages, isLoadingPdf, isLoadingDoc]);
 
   // Demo PDF fallback canvas ONLY for demo-pdf-1 when no raw blob exists
   useEffect(() => {
@@ -1092,28 +1100,26 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   // Async non-blocking In-PDF Search (caches page text and yields to main thread)
   useEffect(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!showSearchBar || q.length < 2 || !pdfDocRef.current) {
-      setSearchHits([]);
-      setIsSearchingPdf(false);
+    if (!showSearchBar || q.length < 2 || isPdfDocDestroyed(pdfDoc)) {
       return;
     }
 
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const pdfDoc = pdfDocRef.current;
-      if (!pdfDoc) return;
+      const activeDoc = pdfDocRef.current;
+      if (isPdfDocDestroyed(activeDoc)) return;
 
       setIsSearchingPdf(true);
       const found: PdfSearchHit[] = [];
-      const pagesCount = Math.min(pdfDoc.numPages || 0, 400);
+      const pagesCount = Math.min(activeDoc.numPages || 0, 400);
 
       for (let p = 1; p <= pagesCount; p++) {
-        if (cancelled) return;
+        if (cancelled || isPdfDocDestroyed(activeDoc)) return;
         let text = pageTextCacheRef.current.get(p);
         if (text === undefined) {
           try {
-            const page = await pdfDoc.getPage(p);
-            if (cancelled) return;
+            const page = await activeDoc.getPage(p);
+            if (cancelled || isPdfDocDestroyed(activeDoc)) return;
             text = await extractPagePlainText(page);
             pageTextCacheRef.current.set(p, text);
           } catch {
@@ -1151,7 +1157,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery, showSearchBar, docReadyVersion]);
+  }, [searchQuery, showSearchBar, pdfDoc, docReadyVersion]);
 
   // Unified page navigation helper (works identically in Scroll, Single, and Text views)
   const goToPage = useCallback(
@@ -1346,10 +1352,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   const handleCommitPageInput = () => {
     const parsed = parseInt(pageInput, 10);
+    setPageInputDraft(null);
     if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= totalPages) {
       goToPage(parsed);
-    } else {
-      setPageInput(String(currentPage));
     }
   };
 
@@ -1402,7 +1407,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       }
 
       if (focusHudVisible) {
-        setFocusHudVisible(false);
+        setFocusHudOpen(false);
         if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
       } else {
         revealFocusHud(false);
@@ -1762,8 +1767,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               type="search"
               value={searchQuery}
               onChange={e => {
-                setSearchQuery(e.target.value);
-                setActiveSearchTerm(e.target.value);
+                const nextVal = e.target.value;
+                setSearchQuery(nextVal);
+                setActiveSearchTerm(nextVal);
+                if (nextVal.trim().length < 2) {
+                  setSearchHits([]);
+                  setIsSearchingPdf(false);
+                }
               }}
               placeholder="Search text across PDF pages..."
               className="flex-1 bg-[var(--bg-primary)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1 text-base sm:text-xs text-[var(--text-normal)] focus:outline-none focus:border-[var(--accent)]"
@@ -2128,14 +2138,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           } ${readAloud.isOpen ? 'lunaris-read-aloud-scrollpad' : ''}`}
         >
           {viewMode === 'canvas' || !pdfBlobUrl ? (
-            layoutMode === 'scroll' && pdfBlobUrl && pdfDocRef.current && !pdfDocRef.current.loadingTask?.destroyed ? (
+            layoutMode === 'scroll' && pdfBlobUrl && !isPdfDocDestroyed(pdfDoc) ? (
               /* Continuous Vertical Scroll Stack (Lazy-rendered per visible viewport window) */
               <div className="min-h-full flex flex-col items-center gap-3 sm:gap-5 pb-12">
                 {pageNumbers.map(pageNum => (
                   <PdfContinuousPageSlot
                     key={`${book.id}-${docReadyVersion}-${pageNum}`}
                     pageNumber={pageNum}
-                    pdfDoc={pdfDocRef.current}
+                    pdfDoc={pdfDoc}
                     targetWidth={targetCanvasWidth}
                     defaultAspectRatio={defaultAspectRatio}
                     nightPaper={nightPaper}
@@ -2152,7 +2162,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               <div className="min-h-full flex flex-col items-center justify-start">
                 <div className="relative shadow-2xl rounded-lg border border-[var(--border-subtle)] bg-white overflow-hidden">
                   <canvas
-                    ref={canvasRef}
+                    ref={setSingleCanvasRef}
                     className={`block transition-opacity duration-150 ${
                       isRenderingPage ? 'opacity-60' : 'opacity-100'
                     }`}
@@ -2309,7 +2319,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 min={1}
                 max={totalPages}
                 value={pageInput}
-                onChange={e => setPageInput(e.target.value)}
+                onChange={e => setPageInputDraft(e.target.value)}
                 onBlur={handleCommitPageInput}
                 onKeyDown={e => {
                   if (e.key === 'Enter') handleCommitPageInput();
