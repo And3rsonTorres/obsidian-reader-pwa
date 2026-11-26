@@ -1076,7 +1076,54 @@ details.mwg-accordion[open] > summary .mwg-accordion-chevron {
   }
 }
 
+/* 19. Dynamic Library Book Sorting & Branded Select (modern-web-guidance: dynamic-sort, branded-select-styling) */
+.lunaris-sort-animatable {
+  view-transition-name: match-element;
+}
 
+/* Branded customizable <select> only on fine-pointer desktop devices so mobile keeps native OS pickers */
+@media (pointer: fine) {
+  @supports (appearance: base-select) {
+    .lunaris-sort-select,
+    .lunaris-sort-select::picker(select) {
+      appearance: base-select;
+    }
 
+    .lunaris-sort-select {
+      min-inline-size: 9.75rem;
+      align-items: center;
+    }
 
+    .lunaris-sort-select::picker(select) {
+      background: var(--bg-secondary);
+      color: var(--text-normal);
+      border: 1px solid var(--border-subtle);
+      border-radius: 0.75rem;
+      padding: 0.3rem;
+      margin-block-start: 0.25rem;
+      box-shadow: 0 18px 40px -10px rgba(0, 0, 0, 0.5);
+    }
 
+    .lunaris-sort-select::picker-icon {
+      color: var(--text-faint);
+      margin-inline-start: auto;
+      padding-inline-start: 0.35rem;
+    }
+
+    .lunaris-sort-select option {
+      padding: 0.45rem 0.65rem;
+      border-radius: 0.5rem;
+      color: var(--text-normal);
+      cursor: pointer;
+    }
+
+    .lunaris-sort-select option:hover,
+    .lunaris-sort-select option:focus-visible {
+      background: var(--bg-tertiary);
+    }
+
+    .lunaris-sort-select option::checkmark {
+      color: var(--accent);
+    }
+  }
+}

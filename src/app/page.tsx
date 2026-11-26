@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import dynamic from 'next/dynamic';
 import { 
   BookOpen, 
@@ -57,6 +58,16 @@ import { ensureModernWebPolyfills, getLocalTodayIso, getTemporalContext, TimeOfD
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 import { IS_WRITER_APP, buildCrossAppUrl } from '@/lib/appLinks';
 import { buildReadingSuggestions, findNextBookInSeries, formatResumeSpot } from '@/lib/readers/readingSuggestions';
+import {
+  BookSortDirection,
+  BookSortField,
+  compareSortableLibraryItems,
+  describeSortOrder,
+  getDefaultSortDirection,
+  loadBookSortPreference,
+  saveBookSortPreference,
+  sortBooks,
+} from '@/lib/readers/bookSort';
 
 // Storage, Crypto & Turso Database
 import { 
@@ -152,6 +163,7 @@ import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 import { LunarisLogo, SolisLogo } from '@/components/common/BrandMark';
 import { OverflowMenu, OverflowMenuItem } from '@/components/common/OverflowMenu';
 import { ContinueReadingBanner } from '@/components/readers/ContinueReadingBanner';
+import { LibrarySortControl } from '@/components/readers/LibrarySortControl';
 import { WarmNoticeStrip } from '@/components/common/WarmNoticeStrip';
 
 // Code-Split Heavy Views & On-Demand Modals (modern-web-guidance: dynamic imports for faster LCP/TTI)
@@ -225,6 +237,10 @@ function ObsidianReaderWorkspace() {
   const [activeView, setActiveView] = useState<ActiveView>('library');
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('books');
   const [libraryFilter, setLibraryFilter] = useState<'all' | 'epub' | 'pdf' | 'audio' | 'cbz' | 'series'>('all');
+  const [librarySortField, setLibrarySortField] = useState<BookSortField>('recent');
+  const [librarySortDir, setLibrarySortDir] = useState<BookSortDirection>('desc');
+  const [sortAnnouncement, setSortAnnouncement] = useState('');
+  const libraryGridRef = useRef<HTMLDivElement>(null);
 
   // Sidebar Toggles & Immersive Reading Mode
   const [isLeftSidebarOpen, setIsLeftSidebarOpen] = useState(true);
@@ -516,7 +532,24 @@ function ObsidianReaderWorkspace() {
         if (changed) {
           const updatedAll = connectSeriesEpisodes(
             booksRef.current.map(b => {
-              if (b.id === enriched.id) return { ...b, ...enriched };
+              if (b.id === enriched.id) {
+                return {
+                  ...b,
+                  seriesTitle: b.seriesTitle || enriched.seriesTitle,
+                  episodeNumber: b.episodeNumber ?? enriched.episodeNumber,
+                  seasonNumber: b.seasonNumber ?? enriched.seasonNumber,
+                  coverUrl: b.coverUrl && !b.coverUrl.startsWith('blob:') ? b.coverUrl : (enriched.coverUrl || b.coverUrl),
+                  author:
+                    (!b.author || ['Unknown Author', 'Audiobook', 'Document', 'Comic Artist'].includes(b.author)) && enriched.author
+                      ? enriched.author
+                      : b.author,
+                  description: b.description || enriched.description,
+                  publishYear: b.publishYear || enriched.publishYear,
+                  publisher: b.publisher || enriched.publisher,
+                  isbn: b.isbn || enriched.isbn,
+                  tags: Array.from(new Set([...(b.tags || []), ...(enriched.tags || [])])),
+                };
+              }
               // Share discovered cover & author across sibling parts of the same series immediately
               if (
                 enriched.seriesTitle &&
@@ -845,6 +878,10 @@ function ObsidianReaderWorkspace() {
           }
         }
       }
+
+      const savedSort = loadBookSortPreference();
+      setLibrarySortField(savedSort.field);
+      setLibrarySortDir(savedSort.direction);
 
       setIsLoaded(true);
 
@@ -2339,17 +2376,241 @@ function ObsidianReaderWorkspace() {
   // Build Graph Data
   const graphData = useMemo(() => buildGraphData(books, notes), [books, notes]);
 
-  // Keep the remembered last-opened book first, followed by most recently read
-  const orderedBooks = useMemo(() => {
-    if (books.length <= 1) return books;
-    return [...books].sort((a, b) => {
-      if (lastOpenedBookId) {
-        if (a.id === lastOpenedBookId && b.id !== lastOpenedBookId) return -1;
-        if (b.id === lastOpenedBookId && a.id !== lastOpenedBookId) return 1;
-      }
-      return (b.lastReadAt || b.addedAt || 0) - (a.lastReadAt || a.addedAt || 0);
+  // Sort books by user's selected Library sort preference (defaulting to remembered last-opened + most recently read)
+  const orderedBooks = useMemo(
+    () => sortBooks(books, librarySortField, librarySortDir, lastOpenedBookId),
+    [books, librarySortField, librarySortDir, lastOpenedBookId]
+  );
+
+  interface LibraryDisplayEntry {
+    key: string;
+    primaryBook: Book;
+    parts: Book[];
+    isGrouped: boolean;
+    isLastOpened: boolean;
+    displayTitle: string;
+    unifiedProgress: number;
+    totalDurationSec: number;
+    maxAddedAt: number;
+    maxLastReadAt: number;
+    isProcessingAny: boolean;
+    minUploadProgress: number;
+    cloudState: 'synced' | 'syncing' | 'local';
+  }
+
+  // Compute filtered + optionally grouped Library display cards and sort grouped cards consistently
+  const libraryDisplayEntries = useMemo<LibraryDisplayEntry[]>(() => {
+    const filtered = orderedBooks.filter((book) => {
+      if (libraryFilter === 'all') return true;
+      if (libraryFilter === 'series') return !!book.seriesTitle;
+      return book.format === libraryFilter;
     });
-  }, [books, lastOpenedBookId]);
+
+    const entries: LibraryDisplayEntry[] = [];
+
+    if (!groupSeriesInLibrary) {
+      for (const b of filtered) {
+        entries.push({
+          key: b.id,
+          primaryBook: b,
+          parts: [b],
+          isGrouped: false,
+          isLastOpened: Boolean(lastOpenedBookId && b.id === lastOpenedBookId),
+          displayTitle: b.title,
+          unifiedProgress: b.progress || 0,
+          totalDurationSec: b.totalAudioDuration || 0,
+          maxAddedAt: b.addedAt || 0,
+          maxLastReadAt: b.lastReadAt || b.addedAt || 0,
+          isProcessingAny: Boolean(b.isProcessing),
+          minUploadProgress: b.uploadProgress || 0,
+          cloudState:
+            b.cloudSyncStatus === 'synced'
+              ? 'synced'
+              : b.cloudSyncStatus === 'syncing'
+              ? 'syncing'
+              : 'local',
+        });
+      }
+      return entries;
+    }
+
+    const groupMap = new Map<string, Book[]>();
+    const seenKeys = new Set<string>();
+
+    for (const b of filtered) {
+      const gKey = b.seriesTitle
+        ? `${b.format}:${normalizeSeriesKey(b.seriesTitle)}`
+        : `single:${b.id}`;
+      const arr = groupMap.get(gKey) || [];
+      arr.push(b);
+      groupMap.set(gKey, arr);
+    }
+
+    for (const b of filtered) {
+      const gKey = b.seriesTitle
+        ? `${b.format}:${normalizeSeriesKey(b.seriesTitle)}`
+        : `single:${b.id}`;
+      if (seenKeys.has(gKey)) continue;
+      seenKeys.add(gKey);
+
+      const parts = [...(groupMap.get(gKey) || [b])].sort((a, c) => {
+        const sA = a.seasonNumber || 1;
+        const sC = c.seasonNumber || 1;
+        if (sA !== sC) return sA - sC;
+        const eA = a.episodeNumber ?? Number.MAX_SAFE_INTEGER;
+        const eC = c.episodeNumber ?? Number.MAX_SAFE_INTEGER;
+        if (eA !== eC) return eA - eC;
+        return compareNatural(a.originalFileName || a.title, c.originalFileName || c.title);
+      });
+
+      const isGrouped = parts.length > 1;
+      const rememberedPart = lastOpenedBookId
+        ? parts.find((p) => p.id === lastOpenedBookId)
+        : undefined;
+      // Prefer the remembered last-opened part, else most active unfinished part, else part #1
+      const activePart =
+        rememberedPart ||
+        parts.find((p) => (p.progress || 0) > 0.01 && (p.progress || 0) < 0.97) ||
+        parts.find((p) => (p.progress || 0) < 0.97) ||
+        parts[0];
+
+      let totalDur = 0;
+      let elapsedDur = 0;
+      let avgProg = 0;
+      if (activePart.format === 'audio') {
+        for (const p of parts) {
+          const d = p.totalAudioDuration || 300;
+          totalDur += d;
+          elapsedDur += Math.min(d, p.currentAudioTime || (p.progress || 0) * d);
+        }
+        avgProg = totalDur > 0 ? elapsedDur / totalDur : 0;
+      } else {
+        avgProg = parts.reduce((acc, p) => acc + (p.progress || 0), 0) / parts.length;
+      }
+
+      const isProcessingAny = parts.some((p) => p.isProcessing);
+      const minUploadProgress = isProcessingAny
+        ? Math.round(
+            parts.reduce((acc, p) => acc + (p.isProcessing ? p.uploadProgress || 0 : 100), 0) /
+              parts.length
+          )
+        : 100;
+
+      const allSynced = parts.every((p) => p.cloudSyncStatus === 'synced');
+      const anySyncing = parts.some((p) => p.cloudSyncStatus === 'syncing');
+      const maxAddedAt = parts.reduce((m, p) => Math.max(m, p.addedAt || 0), 0);
+      const maxLastReadAt = parts.reduce((m, p) => Math.max(m, p.lastReadAt || p.addedAt || 0), 0);
+
+      entries.push({
+        key: isGrouped ? `grp-${gKey}` : activePart.id,
+        primaryBook: activePart,
+        parts,
+        isGrouped,
+        isLastOpened: Boolean(rememberedPart),
+        displayTitle: isGrouped ? activePart.seriesTitle || activePart.title : activePart.title,
+        unifiedProgress: avgProg,
+        totalDurationSec: totalDur,
+        maxAddedAt,
+        maxLastReadAt,
+        isProcessingAny,
+        minUploadProgress,
+        cloudState: allSynced ? 'synced' : anySyncing ? 'syncing' : 'local',
+      });
+    }
+
+    if (entries.length > 1) {
+      entries.sort((a, b) =>
+        compareSortableLibraryItems(
+          {
+            id: a.primaryBook.id,
+            title: a.displayTitle,
+            author: a.primaryBook.author,
+            format: a.primaryBook.format,
+            addedAt: a.maxAddedAt,
+            lastReadAt: a.maxLastReadAt,
+            progress: a.unifiedProgress,
+            seriesTitle: a.primaryBook.seriesTitle,
+            seasonNumber: a.primaryBook.seasonNumber,
+            episodeNumber: a.primaryBook.episodeNumber,
+            isLastOpened: a.isLastOpened,
+          },
+          {
+            id: b.primaryBook.id,
+            title: b.displayTitle,
+            author: b.primaryBook.author,
+            format: b.primaryBook.format,
+            addedAt: b.maxAddedAt,
+            lastReadAt: b.maxLastReadAt,
+            progress: b.unifiedProgress,
+            seriesTitle: b.primaryBook.seriesTitle,
+            seasonNumber: b.primaryBook.seasonNumber,
+            episodeNumber: b.primaryBook.episodeNumber,
+            isLastOpened: b.isLastOpened,
+          },
+          librarySortField,
+          librarySortDir,
+          lastOpenedBookId
+        )
+      );
+    }
+
+    return entries;
+  }, [orderedBooks, libraryFilter, groupSeriesInLibrary, lastOpenedBookId, librarySortField, librarySortDir]);
+
+  // Apply dynamic Library sort with scoped/document View Transition fallback, reduced-motion check, and single SR announcement
+  const applyLibrarySortChange = useCallback(
+    (nextField: BookSortField, nextDir: BookSortDirection) => {
+      saveBookSortPreference(nextField, nextDir);
+
+      const updateOrder = () => {
+        flushSync(() => {
+          setLibrarySortField(nextField);
+          setLibrarySortDir(nextDir);
+        });
+      };
+
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const shouldAnimate =
+        activeView === 'library' &&
+        !prefersReducedMotion &&
+        libraryDisplayEntries.length > 1 &&
+        libraryDisplayEntries.length <= 120;
+
+      if (shouldAnimate && typeof document !== 'undefined') {
+        type ViewTransitionHost = { startViewTransition?: (cb: () => void) => unknown };
+        const gridHost = libraryGridRef.current as (HTMLDivElement & ViewTransitionHost) | null;
+        const docHost = document as Document & ViewTransitionHost;
+        if (typeof gridHost?.startViewTransition === 'function') {
+          gridHost.startViewTransition(updateOrder);
+        } else if (typeof docHost.startViewTransition === 'function') {
+          docHost.startViewTransition(updateOrder);
+        } else {
+          setLibrarySortField(nextField);
+          setLibrarySortDir(nextDir);
+        }
+      } else {
+        setLibrarySortField(nextField);
+        setLibrarySortDir(nextDir);
+      }
+
+      const itemCount = activeView === 'library' ? libraryDisplayEntries.length : books.length;
+      setSortAnnouncement(describeSortOrder(nextField, nextDir, itemCount));
+    },
+    [activeView, books.length, libraryDisplayEntries.length]
+  );
+
+  const handleChangeLibrarySortField = useCallback(
+    (nextField: BookSortField) => {
+      applyLibrarySortChange(nextField, getDefaultSortDirection(nextField));
+    },
+    [applyLibrarySortChange]
+  );
+
+  const handleToggleLibrarySortDir = useCallback(() => {
+    applyLibrarySortChange(librarySortField, librarySortDir === 'asc' ? 'desc' : 'asc');
+  }, [applyLibrarySortChange, librarySortField, librarySortDir]);
 
   const readingSuggestions = useMemo(
     () =>
@@ -2539,6 +2800,10 @@ function ObsidianReaderWorkspace() {
                   setIsImportModalOpen(true);
                 }}
                 onCloseMobile={() => setIsLeftSidebarOpen(false)}
+                sortField={librarySortField}
+                sortDirection={librarySortDir}
+                onChangeSortField={handleChangeLibrarySortField}
+                onToggleSortDirection={handleToggleLibrarySortDir}
               />
             </div>
           </div>
@@ -2933,154 +3198,49 @@ function ObsidianReaderWorkspace() {
                         ))}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setGroupSeriesInLibrary(prev => !prev)}
-                        className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 border ${
-                          groupSeriesInLibrary
-                            ? 'bg-amber-950/50 border-amber-700/50 text-amber-300'
-                            : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
-                        }`}
-                        title="Toggle collapsing multi-part audiobooks & series into a single card"
-                      >
-                        <Layers className="w-3.5 h-3.5" />
-                        <span>{groupSeriesInLibrary ? 'Grouped Series' : 'Show All Parts'}</span>
-                      </button>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <LibrarySortControl
+                          field={librarySortField}
+                          direction={librarySortDir}
+                          onChangeField={handleChangeLibrarySortField}
+                          onToggleDirection={handleToggleLibrarySortDir}
+                        />
+
+                        <button
+                          type="button"
+                          onClick={() => setGroupSeriesInLibrary(prev => !prev)}
+                          className={`touch-target sm:min-w-0 sm:min-h-0 px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 border ${
+                            groupSeriesInLibrary
+                              ? 'bg-amber-950/50 border-amber-700/50 text-amber-300'
+                              : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
+                          }`}
+                          title="Toggle collapsing multi-part audiobooks & series into a single card"
+                        >
+                          <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{groupSeriesInLibrary ? 'Grouped Series' : 'Show All Parts'}</span>
+                        </button>
+                      </div>
                     </div>
 
-                    {/* Book Grid (Supports Grouped Multi-Part Cards + Individual Parts Toggle) */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-                      {(() => {
-                        const filtered = orderedBooks.filter(book => {
-                          if (libraryFilter === 'all') return true;
-                          if (libraryFilter === 'series') return !!book.seriesTitle;
-                          return book.format === libraryFilter;
-                        });
+                    {/* Persistent single-announcement live region for screen readers on sort change (modern-web-guidance: dynamic-sort) */}
+                    <p role="status" className="sr-only">
+                      {sortAnnouncement}
+                    </p>
 
-                        interface DisplayEntry {
-                          key: string;
-                          primaryBook: Book;
-                          parts: Book[];
-                          isGrouped: boolean;
-                          isLastOpened: boolean;
-                          displayTitle: string;
-                          unifiedProgress: number;
-                          totalDurationSec: number;
-                          isProcessingAny: boolean;
-                          minUploadProgress: number;
-                          cloudState: 'synced' | 'syncing' | 'local';
-                        }
-
-                        const entries: DisplayEntry[] = [];
-
-                        if (!groupSeriesInLibrary) {
-                          for (const b of filtered) {
-                            entries.push({
-                              key: b.id,
-                              primaryBook: b,
-                              parts: [b],
-                              isGrouped: false,
-                              isLastOpened: Boolean(lastOpenedBookId && b.id === lastOpenedBookId),
-                              displayTitle: b.title,
-                              unifiedProgress: b.progress || 0,
-                              totalDurationSec: b.totalAudioDuration || 0,
-                              isProcessingAny: Boolean(b.isProcessing),
-                              minUploadProgress: b.uploadProgress || 0,
-                              cloudState:
-                                b.cloudSyncStatus === 'synced'
-                                  ? 'synced'
-                                  : b.cloudSyncStatus === 'syncing'
-                                  ? 'syncing'
-                                  : 'local'
-                            });
-                          }
-                        } else {
-                          const groupMap = new Map<string, Book[]>();
-                          const seenKeys = new Set<string>();
-
-                          for (const b of filtered) {
-                            const gKey = b.seriesTitle
-                              ? `${b.format}:${normalizeSeriesKey(b.seriesTitle)}`
-                              : `single:${b.id}`;
-                            const arr = groupMap.get(gKey) || [];
-                            arr.push(b);
-                            groupMap.set(gKey, arr);
-                          }
-
-                          for (const b of filtered) {
-                            const gKey = b.seriesTitle
-                              ? `${b.format}:${normalizeSeriesKey(b.seriesTitle)}`
-                              : `single:${b.id}`;
-                            if (seenKeys.has(gKey)) continue;
-                            seenKeys.add(gKey);
-
-                            const parts = [...(groupMap.get(gKey) || [b])].sort((a, c) => {
-                              const sA = a.seasonNumber || 1;
-                              const sC = c.seasonNumber || 1;
-                              if (sA !== sC) return sA - sC;
-                              const eA = a.episodeNumber ?? Number.MAX_SAFE_INTEGER;
-                              const eC = c.episodeNumber ?? Number.MAX_SAFE_INTEGER;
-                              if (eA !== eC) return eA - eC;
-                              return compareNatural(a.originalFileName || a.title, c.originalFileName || c.title);
-                            });
-
-                            const isGrouped = parts.length > 1;
-                            const rememberedPart = lastOpenedBookId
-                              ? parts.find(p => p.id === lastOpenedBookId)
-                              : undefined;
-                            // Prefer the remembered last-opened part, else most active unfinished part, else part #1
-                            const activePart =
-                              rememberedPart ||
-                              parts.find(p => (p.progress || 0) > 0.01 && (p.progress || 0) < 0.97) ||
-                              parts.find(p => (p.progress || 0) < 0.97) ||
-                              parts[0];
-
-                            let totalDur = 0;
-                            let elapsedDur = 0;
-                            let avgProg = 0;
-                            if (activePart.format === 'audio') {
-                              for (const p of parts) {
-                                const d = p.totalAudioDuration || 300;
-                                totalDur += d;
-                                elapsedDur += Math.min(d, p.currentAudioTime || (p.progress || 0) * d);
-                              }
-                              avgProg = totalDur > 0 ? elapsedDur / totalDur : 0;
-                            } else {
-                              avgProg = parts.reduce((acc, p) => acc + (p.progress || 0), 0) / parts.length;
-                            }
-
-                            const isProcessingAny = parts.some(p => p.isProcessing);
-                            const minUploadProgress = isProcessingAny
-                              ? Math.round(parts.reduce((acc, p) => acc + (p.isProcessing ? (p.uploadProgress || 0) : 100), 0) / parts.length)
-                              : 100;
-
-                            const allSynced = parts.every(p => p.cloudSyncStatus === 'synced');
-                            const anySyncing = parts.some(p => p.cloudSyncStatus === 'syncing');
-
-                            entries.push({
-                              key: isGrouped ? `grp-${gKey}` : activePart.id,
-                              primaryBook: activePart,
-                              parts,
-                              isGrouped,
-                              isLastOpened: Boolean(rememberedPart),
-                              displayTitle: isGrouped ? (activePart.seriesTitle || activePart.title) : activePart.title,
-                              unifiedProgress: avgProg,
-                              totalDurationSec: totalDur,
-                              isProcessingAny,
-                              minUploadProgress,
-                              cloudState: allSynced ? 'synced' : anySyncing ? 'syncing' : 'local'
-                            });
-                          }
-                        }
-
-                        return entries.map((entry, index) => {
+                    {/* Book Grid (Supports Dynamic Sorting, Grouped Multi-Part Cards + Individual Parts Toggle) */}
+                    <div ref={libraryGridRef} className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                      {libraryDisplayEntries.map((entry, index) => {
                           const book = entry.primaryBook;
                           const pct = Math.round(entry.unifiedProgress * 100);
+                          const animateReorder = libraryDisplayEntries.length <= 120;
+                          const deferOffscreen = libraryDisplayEntries.length > 24;
                           return (
                             <div
                               key={entry.key}
                               onClick={() => !entry.isProcessingAny && handleSelectBook(book)}
                               className={`p-4 rounded-xl bg-[var(--bg-secondary)] border transition-all flex flex-col justify-between group relative ${
+                                animateReorder ? 'lunaris-sort-animatable ' : ''
+                              }${deferOffscreen ? 'mwg-deferred-book-card ' : ''}${
                                 entry.isProcessingAny
                                   ? 'cursor-not-allowed opacity-80 border-purple-500/50'
                                   : entry.isLastOpened
@@ -3210,8 +3370,7 @@ function ObsidianReaderWorkspace() {
                               </div>
                             </div>
                           );
-                        });
-                      })()}
+                        })}
                     </div>
                   </div>
                 )}

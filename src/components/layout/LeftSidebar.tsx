@@ -22,6 +22,8 @@ import { VaultNote } from '@/types/vault';
 import { SidebarTab } from '@/types/workspace';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 import { ConfirmDeleteButton } from '@/components/common/ConfirmDeleteButton';
+import { LibrarySortControl } from '@/components/readers/LibrarySortControl';
+import { BookSortDirection, BookSortField } from '@/lib/readers/bookSort';
 
 interface LeftSidebarProps {
   books: Book[];
@@ -41,6 +43,10 @@ interface LeftSidebarProps {
   onSelectTocChapter?: (index: number) => void;
   onOpenImportModal?: () => void;
   onCloseMobile?: () => void;
+  sortField?: BookSortField;
+  sortDirection?: BookSortDirection;
+  onChangeSortField?: (field: BookSortField) => void;
+  onToggleSortDirection?: () => void;
 }
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
@@ -60,7 +66,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   currentBookToc,
   onSelectTocChapter,
   onOpenImportModal,
-  onCloseMobile
+  onCloseMobile,
+  sortField,
+  sortDirection,
+  onChangeSortField,
+  onToggleSortDirection
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -192,6 +202,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 </button>
               )}
             </div>
+
+            {books.length > 1 && sortField && sortDirection && onChangeSortField && onToggleSortDirection && (
+              <div className="px-1 pb-1.5">
+                <LibrarySortControl
+                  compact
+                  field={sortField}
+                  direction={sortDirection}
+                  onChangeField={onChangeSortField}
+                  onToggleDirection={onToggleSortDirection}
+                />
+              </div>
+            )}
 
             {filteredBooks.length === 0 ? (
               <div className="p-4 text-center text-[var(--text-muted)] space-y-2">
