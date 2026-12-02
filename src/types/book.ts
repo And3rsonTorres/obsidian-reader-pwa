@@ -34,6 +34,8 @@ export interface BookQuoteSnippet {
   capturedAt: number;
 }
 
+export type ReadingStatus = 'want-to-read' | 'reading' | 'finished';
+
 export interface Book {
   id: string;
   title: string;
@@ -44,6 +46,8 @@ export interface Book {
   addedAt: number;
   lastReadAt: number;
   progress: number; // 0.0 to 1.0
+  readingStatus?: ReadingStatus; // Optional manual override; auto-derived from progress when omitted
+  isFavorite?: boolean;
   currentPage?: number;
   totalPages?: number;
   currentCfi?: string;

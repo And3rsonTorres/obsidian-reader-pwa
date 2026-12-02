@@ -3,7 +3,6 @@ export type ActiveView =
   | 'reader' 
   | 'note-editor' 
   | 'split-reader-note' 
-  | 'graph' 
   | 'audio-transcripts' 
   | 'habits' 
   | 'flashcards' 

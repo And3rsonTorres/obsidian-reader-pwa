@@ -28,12 +28,15 @@ import {
   Square,
   Trash2,
   X,
-  Volume2
+  Volume2,
+  Feather
 } from 'lucide-react';
 import { Book, BookHighlight, BookBookmark, BookQuoteSnippet } from '@/types/book';
 import { yieldToMain } from '@/lib/storage/idb';
 import { segmentTextForReadAloud, useReadAloud } from '@/lib/audio/readAloudEngine';
 import { extractMemorableQuotes } from '@/lib/readers/quoteExtractor';
+import { SolisReflectionPayload } from '@/lib/appLinks';
+import { SolisLogo } from '@/components/common/BrandMark';
 import { ReadAloudBar } from './ReadAloudBar';
 import {
   HIGHLIGHT_COLORS,
@@ -64,6 +67,7 @@ interface PdfReaderProps {
   onBackToLibrary?: () => void;
   onReuploadPdf?: (file: File, buffer: ArrayBuffer) => void;
   onOpenAskAi?: (selectedText?: string) => void;
+  onReflectInSolis?: (payload: SolisReflectionPayload) => void;
 }
 
 interface PdfOutlineItem {
@@ -365,9 +369,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onToggleImmersiveMode,
   onBackToLibrary,
   onReuploadPdf,
-  onOpenAskAi
+  onOpenAskAi,
+  onReflectInSolis
 }) => {
   const onCacheRecentQuotesRef = useRef(onCacheRecentQuotes);
+  const [dismissedFinishReflect, setDismissedFinishReflect] = useState(false);
   const [currentPage, setCurrentPage] = useState(Math.max(1, book.currentPage || 1));
   const [totalPages, setTotalPages] = useState(
     Math.max(1, book.totalPages || (book.id === 'demo-pdf-1' ? 48 : 1))
@@ -2008,9 +2014,35 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             onClick={() => handleExportQuote(selectedText)}
             className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--accent)] text-white text-xs font-medium"
           >
-            <Plus className="w-3 h-3" />
+            <Plus className="w-3 h-3" aria-hidden="true" />
             <span>Quote</span>
           </button>
+          {onReflectInSolis && (
+            <button
+              type="button"
+              onClick={() => {
+                const text = selectedText.trim();
+                setSelectedText('');
+                setSelectionPos(null);
+                window.getSelection()?.removeAllRanges();
+                onReflectInSolis({
+                  bookId: book.id,
+                  bookTitle: book.title,
+                  bookAuthor: book.author,
+                  resumeSpot: `Page ${currentPage} of ${totalPages}`,
+                  progressPct: Math.round((currentPage / Math.max(1, totalPages)) * 100),
+                  quoteText: text,
+                  quoteLocation: `Page ${currentPage}`,
+                  source: 'selection',
+                });
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
+              title="Write your thoughts about this passage in Solis"
+            >
+              <Feather className="w-3 h-3" aria-hidden="true" />
+              <span>Solis</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -2051,7 +2083,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               }}
               className="flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium"
             >
-              <Sparkles className="w-3 h-3" />
+              <Sparkles className="w-3 h-3" aria-hidden="true" />
               <span>AI</span>
             </button>
           )}
@@ -2060,9 +2092,35 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             onClick={() => handleExportQuote(activeHighlight.text)}
             className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--accent)] text-white text-xs font-medium"
           >
-            <Plus className="w-3 h-3" />
+            <Plus className="w-3 h-3" aria-hidden="true" />
             <span>Quote</span>
           </button>
+          {onReflectInSolis && (
+            <button
+              type="button"
+              onClick={() => {
+                const quote = activeHighlight.text;
+                const pg = activeHighlight.pageNumber || currentPage;
+                setActiveHighlight(null);
+                setActiveHighlightPos(null);
+                onReflectInSolis({
+                  bookId: book.id,
+                  bookTitle: book.title,
+                  bookAuthor: book.author,
+                  resumeSpot: `Page ${pg} of ${totalPages}`,
+                  progressPct: Math.round((currentPage / Math.max(1, totalPages)) * 100),
+                  quoteText: quote,
+                  quoteLocation: `Page ${pg}`,
+                  source: 'selection',
+                });
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
+              title="Reflect on this highlight in Solis"
+            >
+              <Feather className="w-3 h-3" aria-hidden="true" />
+              <span>Solis</span>
+            </button>
+          )}
           {onDeleteHighlight && (
             <button
               type="button"
@@ -2278,6 +2336,48 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         sectionLabel={`Page ${currentPage} of ${totalPages}`}
         isImmersiveMode={isImmersiveMode}
       />
+
+      {/* Warm End-of-PDF Reflection Bar when reaching the last page */}
+      {onReflectInSolis && !dismissedFinishReflect && docReadyVersion > 0 && totalPages > 1 && currentPage >= totalPages && (
+        <div className="px-3 sm:px-5 py-2 border-t border-amber-600/40 bg-amber-950/35 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0 z-20">
+          <div className="flex items-center gap-2 min-w-0">
+            <Feather className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+            <span className="text-[var(--text-normal)] truncate">
+              Finished <strong>{book.title}</strong>? Want to write your thoughts in Solis?
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                onReflectInSolis({
+                  bookId: book.id,
+                  bookTitle: book.title,
+                  bookAuthor: book.author,
+                  resumeSpot: `Finished · ${totalPages} pages`,
+                  progressPct: 100,
+                  isFinished: true,
+                  quoteText: book.recentQuotes?.[0]?.text,
+                  quoteLocation: book.recentQuotes?.[0]?.locationLabel,
+                  source: 'finish',
+                })
+              }
+              className="touch-target sm:min-w-0 sm:min-h-0 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 active:scale-[0.97] text-white font-semibold flex items-center gap-1.5 transition-all"
+            >
+              <SolisLogo className="w-3.5 h-3.5 shrink-0" />
+              <span>Write in Solis</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedFinishReflect(true)}
+              aria-label="Dismiss finished PDF reflection prompt"
+              className="touch-target sm:min-w-0 sm:min-h-0 p-1 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)]"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Page Navigation Bar (Inline in Normal Mode, OR translucent HUD in Focus Mode) */}
       {hasRenderablePdf && !pdfError && (!isImmersiveMode || focusHudVisible) && (

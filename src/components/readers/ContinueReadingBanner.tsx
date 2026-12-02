@@ -1,22 +1,26 @@
 'use client';
 
-import React from 'react';
-import { BookOpen, Headphones, ArrowRight, Sparkles, Clock, Layers, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { BookOpen, Headphones, ArrowRight, Sparkles, Clock, Layers, X, Feather } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { BookCoverImage } from '@/components/common/BookCoverImage';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 import { BookQuoteBox } from '@/components/common/BookQuoteBox';
+import { SolisLogo } from '@/components/common/BrandMark';
 import { WarmNoticeStrip } from '@/components/common/WarmNoticeStrip';
 import { ReadingSuggestions, formatResumeSpot } from '@/lib/readers/readingSuggestions';
 import { resolveBookQuotes } from '@/lib/readers/quoteExtractor';
+import { SolisReflectionPayload } from '@/lib/appLinks';
 
 interface ContinueReadingBannerProps {
   suggestions: ReadingSuggestions;
   highlights?: BookHighlight[];
+  justReturnedFromBookId?: string | null;
   isDismissed: boolean;
   onDismiss: () => void;
   onRestore: () => void;
   onContinueBook: (book: Book) => void;
+  onReflectInSolis?: (payload: SolisReflectionPayload) => void;
 }
 
 const TOUCH_BTN = 'touch-target sm:min-w-0 sm:min-h-0 flex items-center justify-center transition-all';
@@ -24,11 +28,14 @@ const TOUCH_BTN = 'touch-target sm:min-w-0 sm:min-h-0 flex items-center justify-
 export const ContinueReadingBanner: React.FC<ContinueReadingBannerProps> = ({
   suggestions,
   highlights = [],
+  justReturnedFromBookId = null,
   isDismissed,
   onDismiss,
   onRestore,
   onContinueBook,
+  onReflectInSolis,
 }) => {
+  const [dismissedReflectBookId, setDismissedReflectBookId] = useState<string | null>(null);
   const { primary, nextInSeries, alsoInProgress } = suggestions;
   if (!primary) return null;
 
@@ -50,6 +57,27 @@ export const ContinueReadingBanner: React.FC<ContinueReadingBannerProps> = ({
   const promoteNext = Boolean(nextInSeries && (primary.isFinished || primary.isNearlyDone));
   const PrimaryIcon = primary.book.format === 'audio' ? Headphones : BookOpen;
   const quotes = resolveBookQuotes(primary.book, highlights);
+  const justReturned = Boolean(justReturnedFromBookId && justReturnedFromBookId === primary.book.id);
+  const showSolisReflectPrompt =
+    Boolean(onReflectInSolis) &&
+    dismissedReflectBookId !== primary.book.id &&
+    (justReturned || primary.progressPct > 0 || primary.isFinished);
+
+  const handleOpenSolisReflection = () => {
+    if (!onReflectInSolis) return;
+    const topQuote = quotes[0];
+    onReflectInSolis({
+      bookId: primary.book.id,
+      bookTitle: primary.book.title,
+      bookAuthor: primary.book.author,
+      resumeSpot: primary.resumeSpot,
+      progressPct: primary.progressPct,
+      isFinished: primary.isFinished,
+      quoteText: topQuote?.text,
+      quoteLocation: topQuote?.locationLabel,
+      source: primary.isFinished ? 'finish' : 'home',
+    });
+  };
 
   return (
     <section
@@ -129,7 +157,7 @@ export const ContinueReadingBanner: React.FC<ContinueReadingBannerProps> = ({
             <button
               type="button"
               onClick={() => onContinueBook(primary.book)}
-              className={`${TOUCH_BTN} px-4 py-2 rounded-xl bg-[var(--accent)] hover:opacity-95 text-white text-xs font-semibold gap-2 shadow-sm`}
+              className={`${TOUCH_BTN} px-4 py-2 rounded-xl bg-[var(--accent)] hover:opacity-95 active:scale-[0.97] text-white text-xs font-semibold gap-2 shadow-sm`}
             >
               <PrimaryIcon className="w-4 h-4" aria-hidden="true" />
               <span>{primary.ctaLabel}</span>
@@ -139,7 +167,7 @@ export const ContinueReadingBanner: React.FC<ContinueReadingBannerProps> = ({
               <button
                 type="button"
                 onClick={() => onContinueBook(nextInSeries.book)}
-                className={`${TOUCH_BTN} px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold gap-1.5 shadow-sm`}
+                className={`${TOUCH_BTN} px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 active:scale-[0.97] text-white text-xs font-semibold gap-1.5 shadow-sm`}
               >
                 <Layers className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Next in Series: {nextInSeries.nextLabel}</span>
@@ -149,6 +177,44 @@ export const ContinueReadingBanner: React.FC<ContinueReadingBannerProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Warm "Hey, you read this — want to write your thoughts about it in Solis?" invitation */}
+      {showSolisReflectPrompt && (
+        <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+          <div className="flex items-start sm:items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-700/40 text-amber-300 font-semibold text-[10px] shrink-0">
+              <Feather className="w-3 h-3" aria-hidden="true" />
+              <span>REFLECT IN SOLIS</span>
+            </span>
+            <p className="text-[var(--text-muted)] leading-snug">
+              {primary.isFinished
+                ? `Hey, you finished “${primary.book.title}” — want to write your thoughts about it in Solis?`
+                : justReturned
+                ? `Hey, you just read “${primary.book.title}” — want to write your thoughts about it in Solis?`
+                : `Hey, you've been reading “${primary.book.title}” — want to write your thoughts about it in Solis?`}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenSolisReflection}
+              className={`${TOUCH_BTN} px-3 py-1.5 rounded-lg bg-amber-950/60 hover:bg-amber-900/70 active:scale-[0.97] border border-amber-600/50 text-amber-200 font-semibold gap-1.5`}
+            >
+              <SolisLogo className="w-3.5 h-3.5 shrink-0" />
+              <span>Write in Solis</span>
+              <ArrowRight className="w-3.5 h-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedReflectBookId(primary.book.id)}
+              aria-label="Dismiss Solis reflection prompt"
+              className={`${TOUCH_BTN} p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]`}
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {nextInSeries && (
         <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">

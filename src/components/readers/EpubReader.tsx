@@ -17,12 +17,15 @@ import {
   Upload,
   Trash2,
   X,
-  Volume2
+  Volume2,
+  Feather
 } from 'lucide-react';
 import { Book, BookHighlight, BookBookmark, BookQuoteSnippet } from '@/types/book';
 import { ParsedEpub, EpubChapter } from '@/lib/parsers/epubParser';
 import { getDemoEpubKafka } from '@/lib/demoData';
 import { extractMemorableQuotes } from '@/lib/readers/quoteExtractor';
+import { SolisReflectionPayload } from '@/lib/appLinks';
+import { SolisLogo } from '@/components/common/BrandMark';
 import {
   extractTextFromHtml,
   segmentTextForReadAloud,
@@ -73,6 +76,7 @@ interface EpubReaderProps {
   onBackToLibrary?: () => void;
   onReuploadEpub?: (file: File, buffer: ArrayBuffer) => void;
   onOpenAskAi?: (selectedText?: string) => void;
+  onReflectInSolis?: (payload: SolisReflectionPayload) => void;
 }
 
 interface EpubSearchHit {
@@ -116,7 +120,8 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   onToggleImmersiveMode,
   onBackToLibrary,
   onReuploadEpub,
-  onOpenAskAi
+  onOpenAskAi,
+  onReflectInSolis
 }) => {
   // Fallback to Kafka demo chapters if demo-epub-1 without custom parsedEpub
   const effectiveEpub: ParsedEpub | null =
@@ -1269,9 +1274,36 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
             onClick={() => handleExportQuote(selectedText)}
             className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white text-xs font-medium"
           >
-            <Plus className="w-3 h-3" />
+            <Plus className="w-3 h-3" aria-hidden="true" />
             <span>Quote</span>
           </button>
+          {onReflectInSolis && (
+            <button
+              type="button"
+              onClick={() => {
+                const text = selectedText.trim();
+                const chLabel = currentChapter?.title || `Chapter ${currentChapterIndex + 1}`;
+                setSelectedText('');
+                setSelectionPos(null);
+                window.getSelection()?.removeAllRanges();
+                onReflectInSolis({
+                  bookId: book.id,
+                  bookTitle: book.title,
+                  bookAuthor: book.author,
+                  resumeSpot: `Chapter ${currentChapterIndex + 1}`,
+                  progressPct: Math.round(((currentChapterIndex + 1) / Math.max(1, chapters.length)) * 100),
+                  quoteText: text,
+                  quoteLocation: chLabel,
+                  source: 'selection',
+                });
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
+              title="Write your thoughts about this passage in Solis"
+            >
+              <Feather className="w-3 h-3" aria-hidden="true" />
+              <span>Solis</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -1312,7 +1344,7 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
               }}
               className="flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium"
             >
-              <Sparkles className="w-3 h-3" />
+              <Sparkles className="w-3 h-3" aria-hidden="true" />
               <span>AI</span>
             </button>
           )}
@@ -1321,9 +1353,35 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
             onClick={() => handleExportQuote(activeHighlight.text)}
             className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--accent)] text-white text-xs font-medium"
           >
-            <Plus className="w-3 h-3" />
+            <Plus className="w-3 h-3" aria-hidden="true" />
             <span>Quote</span>
           </button>
+          {onReflectInSolis && (
+            <button
+              type="button"
+              onClick={() => {
+                const quote = activeHighlight.text;
+                const chLabel = currentChapter?.title || `Chapter ${currentChapterIndex + 1}`;
+                setActiveHighlight(null);
+                setActiveHighlightPos(null);
+                onReflectInSolis({
+                  bookId: book.id,
+                  bookTitle: book.title,
+                  bookAuthor: book.author,
+                  resumeSpot: `Chapter ${currentChapterIndex + 1}`,
+                  progressPct: Math.round(((currentChapterIndex + 1) / Math.max(1, chapters.length)) * 100),
+                  quoteText: quote,
+                  quoteLocation: chLabel,
+                  source: 'selection',
+                });
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold"
+              title="Reflect on this highlight in Solis"
+            >
+              <Feather className="w-3 h-3" aria-hidden="true" />
+              <span>Solis</span>
+            </button>
+          )}
           {onDeleteHighlight && (
             <button
               type="button"
@@ -1376,6 +1434,44 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
                 style={{ color: activeTheme.text }}
                 dangerouslySetInnerHTML={{ __html: currentChapter.htmlContent }}
               />
+
+              {/* End-of-book warm reflection nudge on final chapter */}
+              {onReflectInSolis && chapters.length > 0 && currentChapterIndex === chapters.length - 1 && (
+                <div className="mt-12 pt-6 border-t border-[var(--border-subtle)] font-sans">
+                  <div className="rounded-2xl bg-[var(--bg-secondary)] border border-amber-500/40 p-5 space-y-3 text-left shadow-lg">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-950/60 border border-amber-700/40 text-amber-300 text-[11px] font-semibold">
+                      <Feather className="w-3 h-3" aria-hidden="true" />
+                      <span>Finished Reading</span>
+                    </div>
+                    <h3 className="text-base font-bold text-[var(--text-normal)] leading-snug">
+                      Hey, you finished &ldquo;{book.title}&rdquo; — want to write your thoughts about it in Solis?
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                      Capture what stayed with you while it&rsquo;s fresh. Solis will open a linked reflection draft automatically.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onReflectInSolis({
+                          bookId: book.id,
+                          bookTitle: book.title,
+                          bookAuthor: book.author,
+                          resumeSpot: `Finished · ${chapters.length} chapters`,
+                          progressPct: 100,
+                          isFinished: true,
+                          quoteText: book.recentQuotes?.[0]?.text,
+                          quoteLocation: book.recentQuotes?.[0]?.locationLabel,
+                          source: 'finish',
+                        })
+                      }
+                      className="touch-target sm:min-h-0 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 active:scale-[0.97] text-white text-xs font-semibold inline-flex items-center gap-2 shadow-sm transition-all"
+                    >
+                      <SolisLogo className="w-4 h-4 shrink-0" />
+                      <span>Write Thoughts in Solis</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="py-20 text-center font-sans space-y-4">

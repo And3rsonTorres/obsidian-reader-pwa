@@ -16,12 +16,13 @@ import {
   BrainCircuit, 
   FilePlus, 
   Flame, 
-  Share2, 
   RefreshCw,
   Clock,
-  Bookmark
+  Bookmark,
+  Star,
+  Feather
 } from 'lucide-react';
-import { Book, BookHighlight } from '@/types/book';
+import { Book, BookHighlight, ReadingStatus } from '@/types/book';
 import { generateBookSummary, BookSummaryResult } from '@/lib/ai/summaryService';
 import { generateLiteratureNote } from '@/lib/notes/literatureNoteGenerator';
 import { generateFlashcardsFromBook } from '@/lib/spacedRepetition/flashcardGenerator';
@@ -29,6 +30,10 @@ import { VaultNote } from '@/types/vault';
 import { Flashcard } from '@/types/flashcard';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 import { BookCoverImage } from '@/components/common/BookCoverImage';
+import { SolisLogo } from '@/components/common/BrandMark';
+import { getEffectiveReadingStatus, READING_STATUS_OPTIONS } from '@/lib/readers/bookStatus';
+import { formatResumeSpot } from '@/lib/readers/readingSuggestions';
+import { SolisReflectionPayload } from '@/lib/appLinks';
 
 interface BookDetailsDrawerProps {
   isOpen: boolean;
@@ -40,6 +45,7 @@ interface BookDetailsDrawerProps {
   onExportNote: (note: VaultNote) => void;
   onAddFlashcards: (cards: Flashcard[]) => void;
   onOpenReader: (book: Book) => void;
+  onReflectInSolis?: (payload: SolisReflectionPayload) => void;
 }
 
 export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
@@ -51,7 +57,8 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
   onSaveBook,
   onExportNote,
   onAddFlashcards,
-  onOpenReader
+  onOpenReader,
+  onReflectInSolis
 }) => {
   const [summaryResult, setSummaryResult] = useState<BookSummaryResult | null>(null);
   const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
@@ -217,6 +224,55 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
             </div>
           </div>
 
+          {/* Reading Status Override & Favorite Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-xs">
+            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Reading status">
+              {READING_STATUS_OPTIONS.map((opt) => {
+                const effective = getEffectiveReadingStatus(book);
+                const isActive = effective === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      const nextStatus: ReadingStatus | undefined =
+                        book.readingStatus === opt.id ? undefined : opt.id;
+                      void onSaveBook({ ...book, readingStatus: nextStatus });
+                    }}
+                    className={`touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                      isActive
+                        ? opt.badgeClass
+                        : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                    }`}
+                    title={
+                      book.readingStatus === opt.id
+                        ? 'Click again to reset to automatic progress status'
+                        : `Mark as ${opt.label}`
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              aria-pressed={Boolean(book.isFavorite)}
+              aria-label={`Favorite ${book.title}`}
+              onClick={() => void onSaveBook({ ...book, isFavorite: !book.isFavorite })}
+              className={`touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 transition-colors ${
+                book.isFavorite
+                  ? 'bg-amber-950/60 border-amber-600/50 text-amber-300'
+                  : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-amber-300'
+              }`}
+            >
+              <Star className={`w-3.5 h-3.5 ${book.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} aria-hidden="true" />
+              <span>Favorite</span>
+            </button>
+          </div>
+
           {/* Subview Tabs: Summary / Synopsis / Highlights */}
           <div className="flex items-center border-b border-[var(--border-subtle)] gap-2 text-xs">
             <button
@@ -351,7 +407,36 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
                       <p className="italic text-[var(--text-normal)]">"{h.text}"</p>
                       <div className="flex items-center justify-between text-[10px] text-[var(--text-faint)]">
                         <span>{h.pageNumber ? `Page ${h.pageNumber}` : (h.chapterIndex !== undefined ? `Chapter ${h.chapterIndex + 1}` : '')}</span>
-                        <span className="capitalize">{h.color}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="capitalize">{h.color}</span>
+                          {onReflectInSolis && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onReflectInSolis({
+                                  bookId: book.id,
+                                  bookTitle: book.title,
+                                  bookAuthor: book.author,
+                                  resumeSpot: formatResumeSpot(book),
+                                  progressPct: Math.round((book.progress || 0) * 100),
+                                  isFinished: getEffectiveReadingStatus(book) === 'finished',
+                                  quoteText: h.text,
+                                  quoteLocation: h.pageNumber
+                                    ? `Page ${h.pageNumber}`
+                                    : h.chapterIndex !== undefined
+                                    ? `Chapter ${h.chapterIndex + 1}`
+                                    : undefined,
+                                  source: 'details',
+                                });
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-amber-950/60 border border-amber-700/40 text-amber-300 hover:bg-amber-900/60 font-semibold flex items-center gap-1 transition-colors"
+                            >
+                              <Feather className="w-2.5 h-2.5" aria-hidden="true" />
+                              <span>Reflect in Solis</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -371,6 +456,7 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
           <div className="grid grid-cols-2 gap-2">
             {/* Export Obsidian Literature Note */}
             <button
+              type="button"
               onClick={handleExportLiteratureNote}
               className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all shadow-sm ${
                 hasExportedNote
@@ -378,12 +464,13 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
                   : 'bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] text-[var(--text-normal)] border border-[var(--border-subtle)]'
               }`}
             >
-              {hasExportedNote ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <FilePlus className="w-3.5 h-3.5 text-purple-400" />}
+              {hasExportedNote ? <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" /> : <FilePlus className="w-3.5 h-3.5 text-purple-400" aria-hidden="true" />}
               <span>{hasExportedNote ? 'Saved to Vault' : 'Export Literature Note'}</span>
             </button>
 
             {/* Generate Flashcards */}
             <button
+              type="button"
               onClick={handleGenerateCards}
               className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all shadow-sm ${
                 hasGeneratedCards
@@ -391,21 +478,59 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
                   : 'bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] text-[var(--text-normal)] border border-[var(--border-subtle)]'
               }`}
             >
-              {hasGeneratedCards ? <Check className="w-3.5 h-3.5 text-amber-400" /> : <Flame className="w-3.5 h-3.5 text-amber-400" />}
+              {hasGeneratedCards ? <Check className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" /> : <Flame className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />}
               <span>{hasGeneratedCards ? 'Cards Added to Deck' : 'Generate Flashcards'}</span>
             </button>
           </div>
 
+          {onReflectInSolis && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                const topHighlight = bookHighlights[0];
+                const topQuote = topHighlight
+                  ? {
+                      text: topHighlight.text,
+                      location: topHighlight.pageNumber
+                        ? `Page ${topHighlight.pageNumber}`
+                        : topHighlight.chapterIndex !== undefined
+                        ? `Chapter ${topHighlight.chapterIndex + 1}`
+                        : undefined,
+                    }
+                  : book.recentQuotes?.[0]
+                  ? { text: book.recentQuotes[0].text, location: book.recentQuotes[0].locationLabel }
+                  : undefined;
+                onReflectInSolis({
+                  bookId: book.id,
+                  bookTitle: book.title,
+                  bookAuthor: book.author,
+                  resumeSpot: formatResumeSpot(book),
+                  progressPct: Math.round((book.progress || 0) * 100),
+                  isFinished: getEffectiveReadingStatus(book) === 'finished',
+                  quoteText: topQuote?.text,
+                  quoteLocation: topQuote?.location,
+                  source: 'details',
+                });
+              }}
+              className="touch-target sm:min-h-0 w-full py-2 px-4 rounded-xl bg-amber-950/60 hover:bg-amber-900/70 active:scale-[0.98] border border-amber-600/50 text-amber-200 font-semibold text-xs flex items-center justify-center gap-2 transition-all"
+            >
+              <SolisLogo className="w-4 h-4 shrink-0" />
+              <span>Write Your Thoughts in Solis</span>
+            </button>
+          )}
+
           {/* Primary CTA: Open in Reader */}
           <button
+            type="button"
             onClick={() => {
               onClose();
               onOpenReader(book);
             }}
             className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-lg shadow-purple-950/40 transition-all"
           >
-            <BookOpen className="w-4 h-4" />
-            <span>Read "{book.title.slice(0, 30)}{book.title.length > 30 ? '...' : ''}" Now</span>
+            <BookOpen className="w-4 h-4" aria-hidden="true" />
+            <span>Read &ldquo;{book.title.slice(0, 30)}{book.title.length > 30 ? '...' : ''}&rdquo; Now</span>
           </button>
         </div>
       </div>

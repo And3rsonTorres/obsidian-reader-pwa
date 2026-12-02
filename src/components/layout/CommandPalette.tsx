@@ -5,7 +5,6 @@ import {
   Search, 
   BookOpen, 
   FileText, 
-  Share2, 
   Headphones, 
   Sparkles, 
   Settings, 
@@ -116,13 +115,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       category: 'Commands',
       icon: <Search className="w-4 h-4 text-purple-400" />,
       action: () => { onClose(); if (onOpenSpotlightSearch) onOpenSpotlightSearch(); }
-    },
-    {
-      id: 'cmd-graph',
-      title: 'Open Knowledge Graph View',
-      category: 'Commands',
-      icon: <Share2 className="w-4 h-4 text-purple-400" />,
-      action: () => { setActiveView('graph'); onClose(); }
     },
     {
       id: 'cmd-split',

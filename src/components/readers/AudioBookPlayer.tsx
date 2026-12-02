@@ -27,12 +27,14 @@ import {
   Lock,
   Unlock,
   X,
-  AlertCircle
+  AlertCircle,
+  Feather
 } from 'lucide-react';
 import { Book, BookQuoteSnippet } from '@/types/book';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { formatTime } from '@/lib/parsers/audioParser';
 import { extractMemorableQuotes } from '@/lib/readers/quoteExtractor';
+import { SolisReflectionPayload } from '@/lib/appLinks';
 import {
   transcribeAudioProgressive,
   ProgressiveTranscribeProgress,
@@ -55,6 +57,7 @@ interface AudioBookPlayerProps {
   onAppendTranscriptCue?: (cue: TranscriptCue) => void;
   onMergeTranscriptCues?: (cues: TranscriptCue[], replaceAll?: boolean) => void;
   onOpenAskAi?: (selectedText?: string) => void;
+  onReflectInSolis?: (payload: SolisReflectionPayload) => void;
   onNextEpisode?: () => void;
   onPrevEpisode?: () => void;
   onSelectPart?: (partBook: Book, autoPlay?: boolean) => void;
@@ -75,6 +78,7 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   onAppendTranscriptCue,
   onMergeTranscriptCues,
   onOpenAskAi,
+  onReflectInSolis,
   onNextEpisode,
   onPrevEpisode,
   onSelectPart,
@@ -1213,13 +1217,36 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
                                   <span>Saved</span>
                                 </>
                               ) : (
-                                <>
-                                  <Plus className="w-2.5 h-2.5" aria-hidden="true" />
-                                  <span>Quote</span>
-                                </>
+                                  <>
+                                    <Plus className="w-2.5 h-2.5" aria-hidden="true" />
+                                    <span>Quote</span>
+                                  </>
+                                )}
+                              </button>
+                              {onReflectInSolis && (
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    onReflectInSolis({
+                                      bookId: book.id,
+                                      bookTitle: book.title,
+                                      bookAuthor: book.author,
+                                      resumeSpot: formatTime(cue.startTime),
+                                      progressPct: duration > 0 ? Math.round((currentTime / duration) * 100) : undefined,
+                                      quoteText: cue.text,
+                                      quoteLocation: formatTime(cue.startTime),
+                                      source: 'selection',
+                                    });
+                                  }}
+                                  className="px-2 py-0.5 rounded-md bg-amber-950/60 hover:bg-amber-900/70 border border-amber-700/40 text-amber-300 text-[10px] font-semibold flex items-center gap-1 transition-colors"
+                                  title="Reflect on this spoken passage in Solis"
+                                >
+                                  <Feather className="w-2.5 h-2.5" aria-hidden="true" />
+                                  <span>Solis</span>
+                                </button>
                               )}
-                            </button>
-                          </div>
+                            </div>
                         </div>
 
                         <p

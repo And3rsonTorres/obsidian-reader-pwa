@@ -6,6 +6,7 @@ import { Book, BookHighlight, BookBookmark, BookQuoteSnippet } from '@/types/boo
 import { ParsedEpub } from '@/lib/parsers/epubParser';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { normalizeSeriesKey, compareNatural } from '@/lib/metadata/seriesDetector';
+import { SolisReflectionPayload } from '@/lib/appLinks';
 import { EpubReader } from './EpubReader';
 import { PdfReader } from './PdfReader';
 import { ComicReader } from './ComicReader';
@@ -46,6 +47,7 @@ interface ActiveReaderProps {
   onToggleWhispersync?: () => void;
   whispersyncTime?: number;
   onOpenAskAi?: (selectedText?: string) => void;
+  onReflectInSolis?: (payload: SolisReflectionPayload) => void;
   autoPlayAudio?: boolean;
   isLoadingBookContent?: boolean;
   cloudDownloadPercent?: number | null;
@@ -81,6 +83,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
   onToggleWhispersync,
   whispersyncTime = 0,
   onOpenAskAi,
+  onReflectInSolis,
   autoPlayAudio = false,
   isLoadingBookContent = false,
   cloudDownloadPercent = null,
@@ -180,6 +183,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         onBackToLibrary={onBackToLibrary}
         onReuploadEpub={onReuploadEpub}
         onOpenAskAi={onOpenAskAi}
+        onReflectInSolis={onReflectInSolis}
       />
     );
   }
@@ -208,6 +212,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         onBackToLibrary={onBackToLibrary}
         onReuploadPdf={onReuploadPdf}
         onOpenAskAi={onOpenAskAi}
+        onReflectInSolis={onReflectInSolis}
       />
     );
   }
@@ -238,6 +243,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         onAppendTranscriptCue={onAppendTranscriptCue || (() => {})}
         onMergeTranscriptCues={onMergeTranscriptCues}
         onOpenAskAi={onOpenAskAi}
+        onReflectInSolis={onReflectInSolis}
         onNextEpisode={handleNextEpisode}
         onPrevEpisode={handlePrevEpisode}
         onSelectPart={(part, autoPlay) => onSelectBook(part, autoPlay)}

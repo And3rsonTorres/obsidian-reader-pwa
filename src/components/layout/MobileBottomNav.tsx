@@ -53,7 +53,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         aria-current={primaryHub === 'vault' ? 'page' : undefined}
         onClick={() => {
           setPrimaryHub('vault');
-          if (activeView !== 'graph') setActiveView('note-editor');
+          setActiveView('note-editor');
         }}
         className={`touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
           primaryHub === 'vault'

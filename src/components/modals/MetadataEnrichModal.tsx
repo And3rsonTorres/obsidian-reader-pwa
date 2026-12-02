@@ -354,7 +354,7 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
             </div>
 
             <p className="text-[11px] text-[var(--text-muted)]">
-              Connect this item to other episodes or volumes. Content sharing the same Series Name connects in sequential order with auto-next transitions and Knowledge Graph edges.
+              Connect this item to other episodes or volumes. Content sharing the same Series Name connects in sequential order with auto-next transitions and Up Next in Series suggestions.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)]">

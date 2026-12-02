@@ -250,7 +250,7 @@ ${log?.writingEntries?.length ? log.writingEntries.map(w => `- [[${w}]]`).join('
 
 ## Notes & Reflections
 - [x] Maintained daily reading & writing ritual
-- Synthesized quotes and essays into [[Knowledge Graph]]
+- Synthesized quotes and reflections into [[Obsidian Vault]]
 
 Tags: #reading-log #writing-studio #habits #daily-notes
 `;

@@ -6,7 +6,7 @@ import dynamic from 'next/dynamic';
 import { 
   BookOpen, 
   FileText, 
-  Share2, 
+  Star,
   Headphones, 
   Upload, 
   Sparkles, 
@@ -43,8 +43,8 @@ import {
 } from 'lucide-react';
 
 // Types
-import { Book, BookHighlight, BookBookmark, BookQuoteSnippet } from '@/types/book';
-import { VaultNote, GraphNode } from '@/types/vault';
+import { Book, BookHighlight, BookBookmark, BookQuoteSnippet, ReadingStatus } from '@/types/book';
+import { VaultNote } from '@/types/vault';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { PrimaryHub, ActiveView, SidebarTab, WorkspaceSettings } from '@/types/workspace';
 import { HabitGoal, HabitStats, HabitDayLog } from '@/types/habit';
@@ -56,8 +56,20 @@ import { formatTime } from '@/lib/parsers/audioParser';
 import { mergeTranscriptCues } from '@/lib/audio/audioTranscriber';
 import { ensureModernWebPolyfills, getLocalTodayIso, getTemporalContext, TimeOfDayPhase, yieldToMain } from '@/lib/modernWeb';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
-import { IS_WRITER_APP, buildCrossAppUrl } from '@/lib/appLinks';
+import {
+  IS_WRITER_APP,
+  buildCrossAppUrl,
+  navigateToCompanionApp,
+  SolisReflectionPayload
+} from '@/lib/appLinks';
 import { buildReadingSuggestions, findNextBookInSeries, formatResumeSpot } from '@/lib/readers/readingSuggestions';
+import {
+  getEffectiveReadingStatus,
+  getGroupReadingStatus,
+  getReadingStatusMeta,
+  LibraryStatusFilter,
+  READING_STATUS_OPTIONS,
+} from '@/lib/readers/bookStatus';
 import {
   BookSortDirection,
   BookSortField,
@@ -110,7 +122,6 @@ import {
 import { deleteNoteEverywhere, deleteWritingEntryEverywhere } from '@/lib/vault/noteMutations';
 import { pickVaultDirectory, readMarkdownFilesFromDir, writeMarkdownFileToDir } from '@/lib/storage/fsa';
 import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT, getDemoEpubKafka } from '@/lib/demoData';
-import { buildGraphData } from '@/lib/graph/graphBuilder';
 import type { ParsedEpub } from '@/lib/parsers/epubParser';
 import { connectSeriesEpisodes, normalizeSeriesKey, compareNatural } from '@/lib/metadata/seriesDetector';
 import { autoEnrichBook } from '@/lib/metadata/metadataService';
@@ -181,7 +192,6 @@ const CommandPalette = dynamic(() => import('@/components/layout/CommandPalette'
 const GuidedTour = dynamic(() => import('@/components/layout/GuidedTour').then(m => m.GuidedTour), { ssr: false });
 const ActiveReader = dynamic(() => import('@/components/readers/ActiveReader').then(m => m.ActiveReader), { ssr: false, loading: ViewLoader });
 const MarkdownEditor = dynamic(() => import('@/components/notes/MarkdownEditor').then(m => m.MarkdownEditor), { ssr: false, loading: ViewLoader });
-const KnowledgeGraphView = dynamic(() => import('@/components/notes/KnowledgeGraphView').then(m => m.KnowledgeGraphView), { ssr: false, loading: ViewLoader });
 const WritingStudio = dynamic(() => import('@/components/writing/WritingStudio').then(m => m.WritingStudio), { ssr: false, loading: ViewLoader });
 const StandaloneWriterApp = dynamic(() => import('@/components/writing/StandaloneWriterApp').then(m => m.StandaloneWriterApp), { ssr: false, loading: ViewLoader });
 const HabitMeter = dynamic(() => import('@/components/habits/HabitMeter').then(m => m.HabitMeter), { ssr: false, loading: ViewLoader });
@@ -228,6 +238,7 @@ function ObsidianReaderWorkspace() {
   const [primaryHub, setPrimaryHub] = useState<PrimaryHub>('reader');
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
   const [lastOpenedBookId, setLastOpenedBookId] = useState<string | null>(null);
+  const [justReturnedFromBookId, setJustReturnedFromBookId] = useState<string | null>(null);
   const [isContinueBannerDismissed, setIsContinueBannerDismissed] = useState(false);
   const [resumeWelcomeNotice, setResumeWelcomeNotice] = useState<{ bookTitle: string; resumeSpot: string } | null>(null);
   const [dismissedSeriesNudgeBookId, setDismissedSeriesNudgeBookId] = useState<string | null>(null);
@@ -237,6 +248,7 @@ function ObsidianReaderWorkspace() {
   const [activeView, setActiveView] = useState<ActiveView>('library');
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('books');
   const [libraryFilter, setLibraryFilter] = useState<'all' | 'epub' | 'pdf' | 'audio' | 'cbz' | 'series'>('all');
+  const [libraryStatusFilter, setLibraryStatusFilter] = useState<LibraryStatusFilter>('all');
   const [librarySortField, setLibrarySortField] = useState<BookSortField>('recent');
   const [librarySortDir, setLibrarySortDir] = useState<BookSortDirection>('desc');
   const [sortAnnouncement, setSortAnnouncement] = useState('');
@@ -996,9 +1008,9 @@ function ObsidianReaderWorkspace() {
   useEffect(() => {
     if (activeView === 'library' || activeView === 'reader' || activeView === 'split-reader-note' || activeView === 'audio-transcripts') {
       setPrimaryHub('reader');
-    } else if (activeView === 'note-editor' || activeView === 'graph') {
+    } else if (activeView === 'note-editor') {
       setPrimaryHub('vault');
-      if (activeView === 'note-editor') setSidebarTab('explorer');
+      setSidebarTab('explorer');
     } else if (activeView === 'writing-studio') {
       setPrimaryHub('writing');
     } else if (activeView === 'habits' || activeView === 'flashcards' || activeView === 'inspirations') {
@@ -1244,6 +1256,7 @@ function ObsidianReaderWorkspace() {
     const active = selectedBookRef.current;
     if (active) {
       setLastOpenedBookId(active.id);
+      setJustReturnedFromBookId(active.id);
       void saveLastOpenedBook({
         bookId: active.id,
         openedAt: Date.now(),
@@ -1697,7 +1710,7 @@ function ObsidianReaderWorkspace() {
   }, [writingEntries, writingProfile, notes]);
 
   // Launch linked standalone Solis Writer PWA on Vercel with silent #handoff= sync
-  const handleOpenWriterApp = useCallback(() => {
+  const pushVaultSnapshotToTurso = useCallback(() => {
     const cfg = settingsRef.current;
     if (cfg.tursoUrl && cfg.tursoAuthToken && cfg.encryptionPassphrase) {
       const client = getTursoClient(cfg.tursoUrl, cfg.tursoAuthToken);
@@ -1717,12 +1730,54 @@ function ObsidianReaderWorkspace() {
         )
         .catch(() => {});
     }
-    const url = buildCrossAppUrl('writer', cfg, {
+  }, [notes, allHighlights, habitLogs, writingEntries, writingProfile]);
+
+  const handleOpenWriterApp = useCallback(() => {
+    pushVaultSnapshotToTurso();
+    const url = buildCrossAppUrl('writer', settingsRef.current, {
       booksCount: booksRef.current.length,
       notesCount: notes.length
     });
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }, [notes, allHighlights, habitLogs, writingEntries, writingProfile]);
+    navigateToCompanionApp(url);
+  }, [notes.length, pushVaultSnapshotToTurso]);
+
+  // Swap into Solis with a privacy-safe #reflect= book/passage payload (works even without Turso sync)
+  const handleReflectInSolis = useCallback((reflection: SolisReflectionPayload) => {
+    pushVaultSnapshotToTurso();
+    const url = buildCrossAppUrl('writer', settingsRef.current, {
+      booksCount: booksRef.current.length,
+      notesCount: notes.length,
+      reflection,
+    });
+    navigateToCompanionApp(url);
+  }, [notes.length, pushVaultSnapshotToTurso]);
+
+  // Toggle ★ Favorite flag cleanly on a single book or grouped series card
+  const handleToggleFavoriteBook = useCallback(async (targetBooks: Book[]) => {
+    if (!targetBooks.length) return;
+    const nextFav = !targetBooks.some((b) => Boolean(b.isFavorite));
+    const targetIds = new Set(targetBooks.map((b) => b.id));
+    const updatedBooks: Book[] = [];
+
+    setBooks((prev) =>
+      prev.map((b) => {
+        if (!targetIds.has(b.id)) return b;
+        const next: Book = { ...b, isFavorite: nextFav };
+        updatedBooks.push(next);
+        return next;
+      })
+    );
+
+    if (selectedBookRef.current && targetIds.has(selectedBookRef.current.id)) {
+      const updatedSel = { ...selectedBookRef.current, isFavorite: nextFav };
+      selectedBookRef.current = updatedSel;
+      setSelectedBook(updatedSel);
+    }
+
+    for (const b of updatedBooks) {
+      await saveBook(b);
+    }
+  }, []);
 
   // Save Spoken/Text Quote to Note
   const handleSaveQuoteToNote = useCallback(async (quote: string, locationRef: string | number) => {
@@ -1855,7 +1910,7 @@ function ObsidianReaderWorkspace() {
       path: `Daily Reading Log - ${todayKey}.md`,
       content: markdownContent,
       tags: ['reading-log', 'habits', 'daily-notes'],
-      links: ['Knowledge Graph', 'Habit Meter'],
+      links: ['Obsidian Vault', 'Habit Meter'],
       backlinks: [],
       createdAt: Date.now(),
       updatedAt: Date.now()
@@ -2215,10 +2270,6 @@ function ObsidianReaderWorkspace() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsCommandPaletteOpen(prev => !prev);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
-        e.preventDefault();
-        setPrimaryHub('vault');
-        setActiveView('graph');
       } else if ((e.ctrlKey || e.metaKey) && e.key === '1') {
         e.preventDefault();
         handleGoHomeToLibrary();
@@ -2373,9 +2424,6 @@ function ObsidianReaderWorkspace() {
     return items;
   }, [books, handleInstallPwa, handleLoadDemoData, hasVaultContent, isPwaInstallable, isTursoConnected, selectedBook]);
 
-  // Build Graph Data
-  const graphData = useMemo(() => buildGraphData(books, notes), [books, notes]);
-
   // Sort books by user's selected Library sort preference (defaulting to remembered last-opened + most recently read)
   const orderedBooks = useMemo(
     () => sortBooks(books, librarySortField, librarySortDir, lastOpenedBookId),
@@ -2390,6 +2438,8 @@ function ObsidianReaderWorkspace() {
     isLastOpened: boolean;
     displayTitle: string;
     unifiedProgress: number;
+    readingStatus: ReadingStatus;
+    isFavorite: boolean;
     totalDurationSec: number;
     maxAddedAt: number;
     maxLastReadAt: number;
@@ -2398,8 +2448,8 @@ function ObsidianReaderWorkspace() {
     cloudState: 'synced' | 'syncing' | 'local';
   }
 
-  // Compute filtered + optionally grouped Library display cards and sort grouped cards consistently
-  const libraryDisplayEntries = useMemo<LibraryDisplayEntry[]>(() => {
+  // Build format-filtered, optionally grouped + sorted Library entries before applying status/favorites pills
+  const libraryEntriesByFormat = useMemo<LibraryDisplayEntry[]>(() => {
     const filtered = orderedBooks.filter((book) => {
       if (libraryFilter === 'all') return true;
       if (libraryFilter === 'series') return !!book.seriesTitle;
@@ -2418,6 +2468,8 @@ function ObsidianReaderWorkspace() {
           isLastOpened: Boolean(lastOpenedBookId && b.id === lastOpenedBookId),
           displayTitle: b.title,
           unifiedProgress: b.progress || 0,
+          readingStatus: getEffectiveReadingStatus(b),
+          isFavorite: Boolean(b.isFavorite),
           totalDurationSec: b.totalAudioDuration || 0,
           maxAddedAt: b.addedAt || 0,
           maxLastReadAt: b.lastReadAt || b.addedAt || 0,
@@ -2509,6 +2561,8 @@ function ObsidianReaderWorkspace() {
         isLastOpened: Boolean(rememberedPart),
         displayTitle: isGrouped ? activePart.seriesTitle || activePart.title : activePart.title,
         unifiedProgress: avgProg,
+        readingStatus: getGroupReadingStatus(parts, avgProg),
+        isFavorite: parts.some((p) => Boolean(p.isFavorite)),
         totalDurationSec: totalDur,
         maxAddedAt,
         maxLastReadAt,
@@ -2556,6 +2610,23 @@ function ObsidianReaderWorkspace() {
 
     return entries;
   }, [orderedBooks, libraryFilter, groupSeriesInLibrary, lastOpenedBookId, librarySortField, librarySortDir]);
+
+  const libraryStatusCounts = useMemo(
+    () => ({
+      all: libraryEntriesByFormat.length,
+      reading: libraryEntriesByFormat.filter((e) => e.readingStatus === 'reading').length,
+      'want-to-read': libraryEntriesByFormat.filter((e) => e.readingStatus === 'want-to-read').length,
+      finished: libraryEntriesByFormat.filter((e) => e.readingStatus === 'finished').length,
+      favorites: libraryEntriesByFormat.filter((e) => e.isFavorite).length,
+    }),
+    [libraryEntriesByFormat]
+  );
+
+  const libraryDisplayEntries = useMemo(() => {
+    if (libraryStatusFilter === 'all') return libraryEntriesByFormat;
+    if (libraryStatusFilter === 'favorites') return libraryEntriesByFormat.filter((e) => e.isFavorite);
+    return libraryEntriesByFormat.filter((e) => e.readingStatus === libraryStatusFilter);
+  }, [libraryEntriesByFormat, libraryStatusFilter]);
 
   // Apply dynamic Library sort with scoped/document View Transition fallback, reduced-motion check, and single SR announcement
   const applyLibrarySortChange = useCallback(
@@ -2695,7 +2766,7 @@ function ObsidianReaderWorkspace() {
               aria-current={primaryHub === 'vault' ? 'page' : undefined}
               onClick={() => {
                 setPrimaryHub('vault');
-                if (activeView !== 'graph') setActiveView('note-editor');
+                setActiveView('note-editor');
               }}
               className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
                 primaryHub === 'vault'
@@ -2938,57 +3009,33 @@ function ObsidianReaderWorkspace() {
             </div>
           )}
 
-          {/* Contextual Slim Sub-Bar 2: Vault Sub-Tabs (Notes / Graph + Backlinks) */}
-          {!isImmersiveReading && primaryHub === 'vault' && (activeView === 'note-editor' || activeView === 'graph') && (
+          {/* Contextual Slim Sub-Bar 2: Vault Note Header & Backlinks Toggle */}
+          {!isImmersiveReading && primaryHub === 'vault' && activeView === 'note-editor' && (
             <div className="h-10 bg-[var(--bg-primary)]/90 border-b border-[var(--border-subtle)] px-3 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
-              <div className="flex items-center bg-[var(--bg-secondary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
-                <button
-                  type="button"
-                  onClick={() => setActiveView('note-editor')}
-                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
-                    activeView === 'note-editor'
-                      ? 'bg-purple-600 text-white'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-                  }`}
-                >
-                  <FileText className="w-3 h-3" aria-hidden="true" />
-                  <span className="max-w-[140px] sm:max-w-[200px] truncate">
-                    {selectedNote ? selectedNote.title : 'Notes'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveView('graph')}
-                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
-                    activeView === 'graph'
-                      ? 'bg-purple-600 text-white'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-                  }`}
-                >
-                  <Share2 className="w-3 h-3" aria-hidden="true" />
-                  <span>Graph</span>
-                </button>
+              <div className="flex items-center gap-1.5 text-[var(--text-normal)] font-medium min-w-0">
+                <FileText className="w-3.5 h-3.5 text-purple-400 shrink-0" aria-hidden="true" />
+                <span className="max-w-[200px] sm:max-w-[320px] truncate">
+                  {selectedNote ? selectedNote.title : 'Vault Notes'}
+                </span>
               </div>
 
-              {activeView === 'note-editor' && (
-                <button
-                  type="button"
-                  onClick={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
-                    isRightSidebarOpen
-                      ? 'text-purple-400 bg-purple-950/40'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
-                  }`}
-                  title={isRightSidebarOpen ? 'Hide Backlinks' : 'Show Backlinks'}
-                >
-                  {isRightSidebarOpen ? (
-                    <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
-                  ) : (
-                    <PanelRightOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span className="hidden sm:inline">Backlinks</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                  isRightSidebarOpen
+                    ? 'text-purple-400 bg-purple-950/40'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
+                }`}
+                title={isRightSidebarOpen ? 'Hide Backlinks' : 'Show Backlinks'}
+              >
+                {isRightSidebarOpen ? (
+                  <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <PanelRightOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">Backlinks</span>
+              </button>
             </div>
           )}
 
@@ -3158,23 +3205,80 @@ function ObsidianReaderWorkspace() {
                       </div>
                     </div>
 
-                    {/* Warm "Hey, you can continue with this book" & Series Next-Up Suggestion */}
+                    {/* Warm "Hey, you can continue with this book", Solis Reflection Prompt & Series Next-Up */}
                     {readingSuggestions.primary && (
                       <ContinueReadingBanner
                         suggestions={readingSuggestions}
                         highlights={allHighlights}
+                        justReturnedFromBookId={justReturnedFromBookId}
                         isDismissed={isContinueBannerDismissed}
                         onDismiss={() => setIsContinueBannerDismissed(true)}
                         onRestore={() => setIsContinueBannerDismissed(false)}
                         onContinueBook={(book) => handleSelectBook(book)}
+                        onReflectInSolis={handleReflectInSolis}
                       />
                     )}
 
-                    {/* Format & Series Filter Bar + Series Grouping Toggle */}
+                    {/* Reading Status & Favorites Shelf Pills (swipeable with native scroll-snap) */}
+                    <div
+                      role="group"
+                      aria-label="Filter library by reading status"
+                      className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full pb-0.5 text-xs snap-x snap-proximity"
+                    >
+                      {(
+                        [
+                          { id: 'all' as LibraryStatusFilter, label: 'All Books', count: libraryStatusCounts.all },
+                          ...READING_STATUS_OPTIONS.map((opt) => ({
+                            id: opt.id as LibraryStatusFilter,
+                            label: opt.label,
+                            count: libraryStatusCounts[opt.id],
+                          })),
+                          { id: 'favorites' as LibraryStatusFilter, label: 'Favorites', count: libraryStatusCounts.favorites, isStar: true },
+                        ] as Array<{ id: LibraryStatusFilter; label: string; count: number; isStar?: boolean }>
+                      ).map((pill) => {
+                        const active = libraryStatusFilter === pill.id;
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setLibraryStatusFilter(pill.id)}
+                            className={`snap-start touch-target sm:min-w-0 sm:min-h-0 px-3 py-1.5 rounded-xl font-semibold transition-all active:scale-[0.97] flex items-center gap-1.5 shrink-0 border ${
+                              active
+                                ? pill.isStar
+                                  ? 'bg-amber-600 border-amber-500 text-white shadow-sm'
+                                  : 'bg-[var(--accent)] border-[var(--accent)] text-white shadow-sm'
+                                : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:border-[var(--border-focus)]'
+                            }`}
+                          >
+                            {pill.isStar && (
+                              <Star
+                                className={`w-3.5 h-3.5 ${active ? 'fill-white text-white' : 'text-amber-400'}`}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>{pill.label}</span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                                active ? 'bg-white/20 text-white' : 'bg-[var(--bg-tertiary)] text-[var(--text-faint)]'
+                              }`}
+                            >
+                              {pill.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Format & Series Filter Bar + Sort Books + Series Grouping Toggle */}
                     <div className="flex items-center justify-between gap-2 flex-wrap pb-1 text-xs">
-                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
+                      <div
+                        role="group"
+                        aria-label="Filter library by format"
+                        className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full snap-x snap-proximity"
+                      >
                         {[
-                          { id: 'all', label: 'All Items', count: books.length },
+                          { id: 'all', label: 'All Formats', count: books.length },
                           { id: 'series', label: '⚡ Series & Parts', count: books.filter(b => !!b.seriesTitle).length },
                           { id: 'epub', label: 'EPUB', count: books.filter(b => b.format === 'epub').length },
                           { id: 'pdf', label: 'PDF', count: books.filter(b => b.format === 'pdf').length },
@@ -3183,15 +3287,17 @@ function ObsidianReaderWorkspace() {
                         ].map(tab => (
                           <button
                             key={tab.id}
+                            type="button"
+                            aria-pressed={libraryFilter === tab.id}
                             onClick={() => setLibraryFilter(tab.id as any)}
-                            className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 ${
+                            className={`snap-start touch-target sm:min-w-0 sm:min-h-0 px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 ${
                               libraryFilter === tab.id
-                                ? 'bg-[var(--accent)] text-white shadow-sm'
+                                ? 'bg-[var(--bg-tertiary)] border border-[var(--accent)] text-[var(--text-normal)] shadow-xs'
                                 : 'bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
                             }`}
                           >
                             <span>{tab.label}</span>
-                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${libraryFilter === tab.id ? 'bg-white/20' : 'bg-[var(--bg-tertiary)]'}`}>
+                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${libraryFilter === tab.id ? 'bg-[var(--accent)]/25 text-[var(--text-normal)]' : 'bg-[var(--bg-tertiary)]'}`}>
                               {tab.count}
                             </span>
                           </button>
@@ -3208,6 +3314,7 @@ function ObsidianReaderWorkspace() {
 
                         <button
                           type="button"
+                          aria-pressed={groupSeriesInLibrary}
                           onClick={() => setGroupSeriesInLibrary(prev => !prev)}
                           className={`touch-target sm:min-w-0 sm:min-h-0 px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 shrink-0 border ${
                             groupSeriesInLibrary
@@ -3227,13 +3334,37 @@ function ObsidianReaderWorkspace() {
                       {sortAnnouncement}
                     </p>
 
-                    {/* Book Grid (Supports Dynamic Sorting, Grouped Multi-Part Cards + Individual Parts Toggle) */}
+                    {libraryDisplayEntries.length === 0 && (
+                      <div className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-8 text-center space-y-2.5 text-xs">
+                        <p className="font-semibold text-[var(--text-normal)]">
+                          No books match this shelf filter yet
+                        </p>
+                        <p className="text-[var(--text-muted)]">
+                          {libraryStatusFilter === 'favorites'
+                            ? 'Tap the ★ star on any book card to add it to your Favorites shelf.'
+                            : 'Try switching back to All Books or All Formats to see your full library.'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLibraryStatusFilter('all');
+                            setLibraryFilter('all');
+                          }}
+                          className="touch-target sm:min-h-0 px-3.5 py-1.5 rounded-xl bg-[var(--accent)] hover:opacity-95 text-white font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <span>Show All Books</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Book Grid (Supports Dynamic Sorting, Status & Favorites, Grouped Multi-Part Cards) */}
                     <div ref={libraryGridRef} className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
                       {libraryDisplayEntries.map((entry, index) => {
                           const book = entry.primaryBook;
                           const pct = Math.round(entry.unifiedProgress * 100);
                           const animateReorder = libraryDisplayEntries.length <= 120;
                           const deferOffscreen = libraryDisplayEntries.length > 24;
+                          const statusMeta = getReadingStatusMeta(entry.readingStatus);
                           return (
                             <div
                               key={entry.key}
@@ -3275,12 +3406,19 @@ function ObsidianReaderWorkspace() {
                                         Last opened
                                       </span>
                                     )}
+                                    {!entry.isLastOpened && entry.readingStatus === 'finished' && (
+                                      <span
+                                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border shrink-0 ${statusMeta.badgeClass}`}
+                                      >
+                                        Finished
+                                      </span>
+                                    )}
                                     {entry.cloudState === 'synced' && (
                                       <span
                                         className="text-emerald-400"
                                         title="Encrypted (AES-256-GCM) & backed up in Turso Cloud"
                                       >
-                                        <ShieldCheck className="w-3.5 h-3.5" />
+                                        <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
                                       </span>
                                     )}
                                     {entry.cloudState === 'syncing' && (
@@ -3288,7 +3426,7 @@ function ObsidianReaderWorkspace() {
                                         className="text-cyan-400 animate-pulse"
                                         title={`Encrypting to Turso (${book.cloudSyncProgress || 0}%)`}
                                       >
-                                        <CloudUpload className="w-3.5 h-3.5" />
+                                        <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
                                       </span>
                                     )}
                                     {book.publishYear && (
@@ -3297,31 +3435,55 @@ function ObsidianReaderWorkspace() {
                                       </span>
                                     )}
                                   </div>
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    <span className="text-[11px] font-mono text-[var(--accent)]">
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    <span className="text-[11px] font-mono text-[var(--accent)] mr-0.5">
                                       {pct}%
                                     </span>
                                     <button
+                                      type="button"
+                                      aria-pressed={entry.isFavorite}
+                                      aria-label={`Favorite ${entry.displayTitle}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleToggleFavoriteBook(entry.parts);
+                                      }}
+                                      className={`touch-target sm:min-w-0 sm:min-h-0 p-1 rounded flex items-center justify-center transition-all active:scale-95 ${
+                                        entry.isFavorite
+                                          ? 'text-amber-400 hover:bg-amber-950/40'
+                                          : 'text-[var(--text-faint)] hover:text-amber-300 hover:bg-amber-950/40'
+                                      }`}
+                                      title="Toggle Favorite"
+                                    >
+                                      <Star
+                                        className={`w-3.5 h-3.5 ${entry.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`}
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Details and insights for ${entry.displayTitle}`}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         setDrawerBook(book);
                                         setIsDetailsDrawerOpen(true);
                                       }}
-                                      className="p-1 rounded text-amber-400/90 hover:text-amber-300 hover:bg-amber-950/40 transition-colors ml-1"
-                                      title="View Synopsis & Executive Takeaways"
+                                      className="touch-target sm:min-w-0 sm:min-h-0 p-1 rounded text-amber-400/90 hover:text-amber-300 hover:bg-amber-950/40 flex items-center justify-center transition-colors"
+                                      title="View Synopsis, Status & Solis Reflection"
                                     >
-                                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                                      <Sparkles className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
                                     </button>
                                     <button
+                                      type="button"
+                                      aria-label={`Edit metadata for ${entry.displayTitle}`}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         setMetadataTargetBook(book);
                                         setIsMetadataModalOpen(true);
                                       }}
-                                      className="p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 transition-colors"
+                                      className="touch-target sm:min-w-0 sm:min-h-0 p-1 rounded text-[var(--text-faint)] hover:text-purple-300 hover:bg-purple-950/40 flex items-center justify-center transition-colors"
                                       title="Edit Metadata, Cover & Series Parts"
                                     >
-                                      <Palette className="w-3.5 h-3.5" />
+                                      <Palette className="w-3.5 h-3.5" aria-hidden="true" />
                                     </button>
                                   </div>
                                 </div>
@@ -3411,6 +3573,7 @@ function ObsidianReaderWorkspace() {
                       setAskBookSelectedText(txt || '');
                       setIsAskBookOpen(true);
                     },
+                    onReflectInSolis: handleReflectInSolis,
                     autoPlayAudio: autoPlayNextAudio,
                     isLoadingBookContent,
                     cloudDownloadPercent,
@@ -3612,25 +3775,7 @@ function ObsidianReaderWorkspace() {
               return null;
             })()}
 
-            {/* 5. KNOWLEDGE GRAPH VIEW */}
-            {activeView === 'graph' && (
-              <div className="h-full">
-                <KnowledgeGraphView
-                  graphData={graphData}
-                  onSelectNode={(node) => {
-                    if (node.type === 'book') {
-                      const book = books.find(b => b.id === node.dataRef);
-                      if (book) handleSelectBook(book);
-                    } else if (node.type === 'note') {
-                      const note = notes.find(n => n.id === node.dataRef || n.title === node.label);
-                      if (note) handleSelectNote(note);
-                    }
-                  }}
-                />
-              </div>
-            )}
-
-            {/* 6. AUDIOBOOK & SYNCED TRANSCRIPTS VIEW */}
+            {/* 5. AUDIOBOOK & SYNCED TRANSCRIPTS VIEW */}
             {activeView === 'audio-transcripts' && (
               <div className="h-full">
                 {selectedBook && selectedBook.format === 'audio' ? (
@@ -3645,6 +3790,7 @@ function ObsidianReaderWorkspace() {
                     onSaveQuoteToNote={handleSaveQuoteToNote}
                     onUpdateProgress={handleUpdateBookProgress}
                     onSelectBook={handleSelectBook}
+                    onReflectInSolis={handleReflectInSolis}
                     onAudioPlaybackUpdate={(time: number, dur: number) => {
                       setAudioPlayback(prev => ({ ...prev, currentTime: time, duration: dur }));
                     }}
@@ -4134,6 +4280,7 @@ function ObsidianReaderWorkspace() {
           onSaveBook={async (updated) => {
             await saveBook(updated);
             setBooks(prev => prev.map(b => b.id === updated.id ? updated : b));
+            setDrawerBook(prev => (prev && prev.id === updated.id ? updated : prev));
             if (selectedBook?.id === updated.id) {
               setSelectedBook(updated);
             }
@@ -4156,6 +4303,7 @@ function ObsidianReaderWorkspace() {
             }
             handleSelectBook(b);
           }}
+          onReflectInSolis={handleReflectInSolis}
         />
       )}
 

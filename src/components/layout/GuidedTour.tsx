@@ -5,7 +5,6 @@ import {
   Sparkles, 
   BookOpen, 
   Headphones, 
-  Share2, 
   FileText, 
   Feather,
   ArrowRight, 
@@ -44,7 +43,7 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
           <ul className="list-disc list-inside text-[var(--text-muted)] space-y-1">
             <li><strong>Multi-Format:</strong> EPUB, PDF, Audiobooks, Comics (CBZ/CBR), and Markdown.</li>
             <li><strong>Local-First:</strong> Works 100% offline via Service Worker, with direct File System Access to your local computer folder or browser storage.</li>
-            <li><strong>Obsidian Integration:</strong> Markdown notes, bi-directional <code className="text-purple-300">[[wikilinks]]</code>, and Knowledge Graph.</li>
+            <li><strong>Obsidian Integration:</strong> Markdown notes, bi-directional <code className="text-purple-300">[[wikilinks]]</code>, and seamless Solis reflections.</li>
           </ul>
         </div>
       )
@@ -116,40 +115,7 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
       )
     },
     {
-      title: "Interactive Knowledge Graph",
-      badge: "Knowledge Graph",
-      icon: <Share2 className="w-5 h-5 text-purple-400" />,
-      content: (
-        <div className="space-y-2">
-          <p>
-            Visualize how your library and literature notes connect:
-          </p>
-          <div className="p-3 rounded-lg bg-[var(--bg-tertiary)] border border-purple-500/20 text-xs flex items-center justify-around text-center">
-            <div>
-              <span className="w-3 h-3 rounded-full bg-sky-400 inline-block mb-1"></span>
-              <div className="text-[10px] text-[var(--text-faint)]">Books</div>
-            </div>
-            <div>
-              <span className="w-3 h-3 rounded-full bg-purple-500 inline-block mb-1"></span>
-              <div className="text-[10px] text-[var(--text-faint)]">Notes</div>
-            </div>
-            <div>
-              <span className="w-3 h-3 rounded-full bg-emerald-500 inline-block mb-1"></span>
-              <div className="text-[10px] text-[var(--text-faint)]">Tags</div>
-            </div>
-            <div>
-              <span className="w-3 h-3 rounded-full bg-amber-400 inline-block mb-1"></span>
-              <div className="text-[10px] text-[var(--text-faint)]">Highlights</div>
-            </div>
-          </div>
-          <p className="text-xs text-[var(--text-muted)]">
-            Drag nodes, zoom in and out, and hover over any concept to illuminate its web of connections.
-          </p>
-        </div>
-      )
-    },
-    {
-      title: "Atelier Writing Studio & RPG Quests",
+      title: "Solis Writing Studio & Reflections",
       badge: "Writing Coach",
       icon: <Feather className="w-5 h-5 text-amber-400" />,
       content: (
@@ -158,9 +124,9 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
             Turn everything you read into sharper writing—100% offline and time/date aware:
           </p>
           <ul className="list-disc list-inside text-[var(--text-muted)] space-y-1">
-            <li><strong>Hybrid Daily Quests &amp; Oracle:</strong> Auto-generates prompts from your Obsidian books, highlights, and local time of day—or click <strong>Ask Oracle</strong> for a 2-click mood &amp; format idea.</li>
+            <li><strong>1-Tap Book Reflections:</strong> Swap straight from any book or highlighted passage in Lunaris into a ready-to-write Solis reflection draft.</li>
             <li><strong>RPG Levels &amp; 4 Craft Pillars:</strong> Earn XP to climb from Novice Scribe to Grand Laureate while leveling Clarity, Cadence, Voice, and Volume individually.</li>
-            <li><strong>Vault &amp; Graph Sync:</strong> Rated drafts save as Markdown with YAML frontmatter, link into your Knowledge Graph via <code className="text-purple-300">[[wikilinks]]</code>, and feed your unified Reading + Writing streak.</li>
+            <li><strong>Vault Sync:</strong> Rated drafts save as Markdown with YAML frontmatter, link to your books via <code className="text-purple-300">[[wikilinks]]</code>, and feed your unified Reading + Writing streak.</li>
           </ul>
         </div>
       )

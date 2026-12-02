@@ -171,17 +171,15 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
           )}
         </button>
 
-        {/* 2. VAULT HUB (Markdown Notes & Knowledge Graph) */}
+        {/* 2. VAULT HUB (Markdown Notes & Wikilinks) */}
         <button
           type="button"
           id="tour-ribbon-vault-hub"
           onClick={() => {
             setPrimaryHub('vault');
-            if (activeView !== 'graph') {
-              setActiveView('note-editor');
-            }
+            setActiveView('note-editor');
           }}
-          title="Knowledge Vault Hub: Notes & Graph (Ctrl+2)"
+          title="Knowledge Vault Hub: Markdown Notes (Ctrl+2)"
           className={`p-2.5 rounded-md transition-colors relative ${
             primaryHub === 'vault'
               ? 'bg-purple-600 text-white shadow-sm'

@@ -363,13 +363,13 @@ export function generateDailyQuests(params: {
         ? nonEmptyNotes[(seed + 1) % nonEmptyNotes.length].title
         : books.length >= 2
         ? books[(seed + 1) % books.length].title
-        : books[0]?.title || 'Knowledge Graph';
+        : books[0]?.title || 'Evergreen Notes';
     vaultQuest = {
       id: `quest-vault-${dateKey}`,
       title: `Bridge [[${itemA}]] & [[${itemB}]]`,
       category: 'vault-synthesis',
       targetPillar: 'volume',
-      prompt: `Your Obsidian Knowledge Graph loves unexpected bridges. Write a short synthesis note linking [[${itemA}]] and [[${itemB}]]: what shared tension, metaphor, or mental model connects them?`,
+      prompt: `Your Obsidian vault thrives on unexpected bridges. Write a short synthesis note linking [[${itemA}]] and [[${itemB}]]: what shared tension, metaphor, or mental model connects them?`,
       xpReward: 125,
       minWords: 120,
       sourceNoteTitle: itemA,
@@ -399,7 +399,7 @@ export function generateDailyQuests(params: {
       title: 'Seed Your First Evergreen Concept',
       category: 'vault-synthesis',
       targetPillar: 'volume',
-      prompt: 'Your vault is a clean slate—start your Knowledge Graph by writing a 120-word evergreen note on a principle you live by. Add two [[wikilinks]] to future ideas you want to explore.',
+      prompt: 'Your vault is a clean slate—begin your Obsidian notes by writing a 120-word evergreen note on a principle you live by. Add two [[wikilinks]] to future ideas you want to explore.',
       xpReward: 110,
       minWords: 100,
       wikilinks: ['Mental Models', 'Craft'],

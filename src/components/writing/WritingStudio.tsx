@@ -35,7 +35,8 @@ import {
   FileCode2,
   Search,
   Sun,
-  Heart
+  Heart,
+  ArrowLeft
 } from 'lucide-react';
 import { Book, BookHighlight, BookQuoteSnippet } from '@/types/book';
 import { VaultNote } from '@/types/vault';
@@ -46,6 +47,7 @@ import { ConfirmDeleteButton } from '@/components/common/ConfirmDeleteButton';
 import { SolisEncouragementCard } from '@/components/writing/SolisEncouragementCard';
 import { SolisFocusOverlay } from '@/components/writing/SolisFocusOverlay';
 import { pickReadingQuoteForSolis } from '@/lib/readers/quoteExtractor';
+import { SolisReflectionPayload } from '@/lib/appLinks';
 import {
   getWipDrafts,
   saveWipDraft,
@@ -117,6 +119,9 @@ interface WritingStudioProps {
   writingProfile: WritingProfile;
   habitStats: HabitStats;
   geminiApiKey?: string;
+  incomingReflection?: SolisReflectionPayload | null;
+  onConsumeIncomingReflection?: () => void;
+  onBackToLunaris?: () => void;
   onSaveWritingDraft: (params: {
     entry: WritingEntry;
     updatedProfile: WritingProfile;
@@ -165,6 +170,9 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   writingProfile,
   habitStats,
   geminiApiKey,
+  incomingReflection,
+  onConsumeIncomingReflection,
+  onBackToLunaris,
   onSaveWritingDraft,
   onOpenVaultNote,
   onToggleStarEntry,
@@ -481,6 +489,92 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   // Reading-to-Writing Bridge: pull the latest cached Lunaris quote (or highlight fallback)
   const readingBridge = useMemo(() => pickReadingQuoteForSolis(books, highlights), [books, highlights]);
 
+  // Incoming Lunaris -> Solis book reflection banner & 1-tap starter prompts
+  const [activeReflectionBanner, setActiveReflectionBanner] = useState<SolisReflectionPayload | null>(null);
+  const processedReflectionKeyRef = useRef<string | null>(null);
+
+  const reflectionStarterPrompts = useMemo(() => {
+    if (!activeReflectionBanner) return [];
+    if (activeReflectionBanner.quoteText) {
+      return [
+        { label: 'Why this line stood out', snippet: 'What caught my attention in this passage is ' },
+        { label: 'Connect to my life', snippet: 'This reminds me of a moment in my own life: ' },
+        { label: 'Push back / question', snippet: 'One question or tension this raises for me is ' },
+      ];
+    }
+    if (activeReflectionBanner.isFinished) {
+      return [
+        { label: 'What stayed with me', snippet: 'The idea or moment that stayed with me most is ' },
+        { label: 'One takeaway worth keeping', snippet: 'If I carry one thing forward from this book, it is ' },
+        { label: 'My honest verdict', snippet: 'Looking back after finishing, this book made me feel ' },
+      ];
+    }
+    return [
+      { label: 'What surprised me', snippet: 'So far, what surprised me most is ' },
+      { label: 'One idea worth keeping', snippet: 'One idea worth holding onto from this section: ' },
+      { label: 'Where I think it is going', snippet: 'Right now, I keep thinking about ' },
+    ];
+  }, [activeReflectionBanner]);
+
+  const handleInsertReflectionStarter = useCallback((snippet: string) => {
+    setDraftText((prev) => {
+      const sep = prev && !prev.endsWith('\n') ? '\n\n' : '';
+      return `${prev}${sep}${snippet}`;
+    });
+    setSaveStatus('editing');
+    setEditorMode('write');
+    lastKeystrokeRef.current = Date.now();
+    requestAnimationFrame(() => {
+      const ta = editorTextareaRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    });
+  }, []);
+
+  // Consume incoming reflection from Lunaris cleanly (preserves any existing WIP draft, never overwrites)
+  useEffect(() => {
+    if (!incomingReflection) return;
+    const key = `${incomingReflection.bookTitle}|${incomingReflection.quoteText || ''}|${incomingReflection.resumeSpot || ''}|${incomingReflection.source || ''}`;
+    if (processedReflectionKeyRef.current === key) return;
+    processedReflectionKeyRef.current = key;
+    wipRestoredRef.current = true;
+
+    const locationPart = incomingReflection.quoteLocation || incomingReflection.resumeSpot;
+    const starter = incomingReflection.quoteText
+      ? `> "${incomingReflection.quoteText}"\n— [[${incomingReflection.bookTitle}]]${locationPart ? ` (${locationPart})` : ''}\n\n`
+      : `Reflecting on [[${incomingReflection.bookTitle}]]${incomingReflection.bookAuthor ? ` by ${incomingReflection.bookAuthor}` : ''}${locationPart ? ` — ${locationPart}` : ''}.\n\n`;
+
+    const timer = setTimeout(() => {
+      setStudioTab('studio');
+      setActiveDraftId(`wip-${Date.now()}`);
+      setRatedAnalysis(null);
+      setLastXpAward(null);
+      setLastCompletionPraise(null);
+      setLatestMilestone(null);
+      setActiveQuest(null);
+      setIsWeeklyTrialMode(false);
+      setDraftTitle(`Reflection on ${incomingReflection.bookTitle}`);
+      setDraftText(starter);
+      setSaveStatus('editing');
+      setEditorMode('write');
+      setActiveReflectionBanner(incomingReflection);
+      lastKeystrokeRef.current = Date.now();
+      onConsumeIncomingReflection?.();
+      requestAnimationFrame(() => {
+        const ta = editorTextareaRef.current;
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(starter.length, starter.length);
+        }
+      });
+      showToast(`☀️ Ready to write your thoughts on [[${incomingReflection.bookTitle}]]`);
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [incomingReflection, onConsumeIncomingReflection, showToast]);
+
   // Smart insert: seed empty editor directly, or open a fresh WIP draft so existing writing is never overwritten
   const handleRespondToReadingQuote = useCallback((book: Book, quote: BookQuoteSnippet) => {
     const starter = `> "${quote.text}"\n— [[${book.title}]] (${quote.locationLabel})\n\n`;
@@ -498,6 +592,14 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
     setDraftText(starter);
     setSaveStatus('editing');
     setEditorMode('write');
+    setActiveReflectionBanner({
+      bookId: book.id,
+      bookTitle: book.title,
+      bookAuthor: book.author,
+      quoteText: quote.text,
+      quoteLocation: quote.locationLabel,
+      source: 'selection',
+    });
     lastKeystrokeRef.current = Date.now();
     requestAnimationFrame(() => {
       const ta = editorTextareaRef.current;
@@ -506,7 +608,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
         ta.setSelectionRange(starter.length, starter.length);
       }
     });
-    showToast(`☀️ Started reflection from [[${book.title}]] (+15 XP graph link)`);
+    showToast(`☀️ Started reflection from [[${book.title}]] (+15 XP vault link)`);
   }, [draftText, draftTitle, showToast]);
 
   // Load saved WIP drafts from IndexedDB and auto-restore latest unsaved draft on boot
@@ -1336,6 +1438,86 @@ Include 2 high-impact rewrites.`;
         {/* =============================================================== */}
         {studioTab === 'studio' && (
           <div className="space-y-4">
+            {activeReflectionBanner && (
+              <section
+                aria-labelledby="solis-reflection-heading"
+                className="rounded-2xl bg-[var(--bg-secondary)] border border-amber-500/50 shadow-md p-4 space-y-3 relative overflow-hidden"
+              >
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-purple-400/80 via-amber-400/90 to-emerald-400/80"
+                />
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-950/60 text-amber-300 border border-amber-700/40">
+                        <BookOpen className="w-3 h-3" aria-hidden="true" />
+                        <span>
+                          {activeReflectionBanner.isFinished
+                            ? 'Finished Reading · Reflection Ready'
+                            : activeReflectionBanner.quoteText
+                            ? 'Passage Reflection'
+                            : 'Book Reflection'}
+                        </span>
+                      </span>
+                      {activeReflectionBanner.resumeSpot && (
+                        <span className="text-[11px] text-[var(--text-faint)]">
+                          {activeReflectionBanner.resumeSpot}
+                        </span>
+                      )}
+                    </div>
+                    <h2
+                      id="solis-reflection-heading"
+                      className="text-sm sm:text-base font-bold text-[var(--text-normal)] leading-snug"
+                    >
+                      Reflecting on “{activeReflectionBanner.bookTitle}”
+                      {activeReflectionBanner.bookAuthor ? ` by ${activeReflectionBanner.bookAuthor}` : ''}
+                    </h2>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Your draft is pre-linked with <code className="text-amber-300">[[{activeReflectionBanner.bookTitle}]]</code>. Tap a starter below or write freely — any previous draft stays safe in your WIP bar.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onBackToLunaris && (
+                      <button
+                        type="button"
+                        onClick={onBackToLunaris}
+                        className="touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1.5 rounded-lg bg-purple-950/50 border border-purple-700/40 hover:border-purple-500 text-purple-200 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Back to Lunaris</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveReflectionBanner(null)}
+                      aria-label="Dismiss book reflection banner"
+                      className="touch-target sm:min-w-0 sm:min-h-0 p-1.5 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] flex items-center justify-center transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                {reflectionStarterPrompts.length > 0 && (
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 snap-x snap-proximity">
+                    {reflectionStarterPrompts.map((starter) => (
+                      <button
+                        key={starter.label}
+                        type="button"
+                        onClick={() => handleInsertReflectionStarter(starter.snippet)}
+                        className="snap-start touch-target sm:min-w-0 sm:min-h-0 px-3 py-1.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] hover:border-amber-500/60 active:scale-[0.97] text-[var(--text-normal)] text-xs font-medium flex items-center gap-1.5 shrink-0 transition-all"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                        <span>{starter.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
             <SolisEncouragementCard
               nudge={welcomeNudge}
               spark={dailySpark}
@@ -2385,7 +2567,7 @@ Include 2 high-impact rewrites.`;
                 <Feather className="w-10 h-10 text-amber-400/70 mx-auto" />
                 <h2 className="text-base font-bold text-[var(--text-normal)]">Clean Slate Archive</h2>
                 <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
-                  Every draft you rate in Atelier automatically saves as an Obsidian Markdown note with YAML frontmatter and appears in your Knowledge Graph.
+                  Every draft you rate in Solis automatically saves as an Obsidian Markdown note with YAML frontmatter and stays linked to your books via [[wikilinks]].
                 </p>
                 <button
                   type="button"

@@ -5,7 +5,6 @@ import JSZip from 'jszip';
 import {
   Feather,
   Flame,
-  Share2,
   BookOpen,
   Smartphone,
   Settings,
@@ -73,11 +72,15 @@ import {
   checkManagedTursoAvailable
 } from '@/lib/turso/tursoClient';
 import { connectSeriesEpisodes } from '@/lib/metadata/seriesDetector';
-import { buildGraphData } from '@/lib/graph/graphBuilder';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 import { ensureModernWebPolyfills, getLocalTodayIso } from '@/lib/modernWeb';
 import { workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
-import { buildCrossAppUrl } from '@/lib/appLinks';
+import {
+  buildCrossAppUrl,
+  decodeReflectionPayload,
+  navigateToCompanionApp,
+  SolisReflectionPayload
+} from '@/lib/appLinks';
 import { deleteWritingEntryEverywhere } from '@/lib/vault/noteMutations';
 
 import { SolisLogo, LunarisLogo } from '@/components/common/BrandMark';
@@ -85,11 +88,10 @@ import { OverflowMenu, OverflowMenuItem } from '@/components/common/OverflowMenu
 import { WritingStudio } from '@/components/writing/WritingStudio';
 import { HabitMeter } from '@/components/habits/HabitMeter';
 import { StreakInfographicCard } from '@/components/habits/StreakInfographicCard';
-import { KnowledgeGraphView } from '@/components/notes/KnowledgeGraphView';
 import { DeviceSyncModal } from '@/components/modals/DeviceSyncModal';
 import { SettingsModal } from '@/components/modals/SettingsModal';
 
-type WriterView = 'studio' | 'habits' | 'graph';
+type WriterView = 'studio' | 'habits';
 
 function applyThemeToDocument(theme: WorkspaceTheme) {
   if (typeof document === 'undefined') return;
@@ -113,6 +115,7 @@ export const StandaloneWriterApp: React.FC = () => {
   const [habitGoal, setHabitGoal] = useState<HabitGoal>(defaultGoal);
   const [writingEntries, setWritingEntries] = useState<WritingEntry[]>([]);
   const [writingProfile, setWritingProfile] = useState<WritingProfile>(() => createEmptyWritingProfile());
+  const [incomingReflection, setIncomingReflection] = useState<SolisReflectionPayload | null>(null);
   const [settings, setSettings] = useState<WorkspaceSettings>({
     ...defaultSettings,
     theme: 'solis-light'
@@ -364,8 +367,21 @@ export const StandaloneWriterApp: React.FC = () => {
         const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
 
         const tabParam = urlParams.get('tab');
-        if (tabParam === 'habits' || tabParam === 'graph' || tabParam === 'studio') {
+        if (tabParam === 'habits' || tabParam === 'studio') {
           setActiveView(tabParam);
+        }
+
+        let shouldScrubHash = false;
+
+        // 0. Incoming book/passage reflection handoff from Lunaris (#reflect=SOLREF1_...)
+        const reflectToken = hashParams.get('reflect');
+        if (reflectToken) {
+          const decodedReflect = decodeReflectionPayload(reflectToken);
+          if (decodedReflect) {
+            setIncomingReflection(decodedReflect);
+            setActiveView('studio');
+          }
+          shouldScrubHash = true;
         }
 
         // 1. Silent 1-tap handoff from linked Lunaris Reader (#handoff=OBSYNC1_...)
@@ -382,7 +398,7 @@ export const StandaloneWriterApp: React.FC = () => {
             await dbSaveSettings(activeSettings);
             autoPullAfterBoot = true;
           }
-          window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
+          shouldScrubHash = true;
         } else {
           // 2. Explicit Device Sync QR / Magic Link (#sync=... or ?sync=...)
           const syncCode =
@@ -397,7 +413,12 @@ export const StandaloneWriterApp: React.FC = () => {
             urlParams.delete('code');
             const cleanQuery = urlParams.toString();
             window.history.replaceState({}, '', `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}`);
+            shouldScrubHash = false;
           }
+        }
+
+        if (shouldScrubHash) {
+          window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
         }
       }
 
@@ -446,8 +467,6 @@ export const StandaloneWriterApp: React.FC = () => {
     }
     return computeHabitStats(habitLogs, habitGoal);
   }, [habitLogs, habitGoal, isLoaded]);
-
-  const graphData = useMemo(() => buildGraphData(books, notes), [books, notes]);
 
   // Save rated writing draft locally AND auto-push to shared Turso DB so Lunaris gets it immediately
   const handleSaveWritingDraft = useCallback(async ({
@@ -553,7 +572,7 @@ export const StandaloneWriterApp: React.FC = () => {
       booksCount: booksRef.current.length,
       notesCount: notesRef.current.length
     });
-    window.open(url, '_blank', 'noopener,noreferrer');
+    navigateToCompanionApp(url);
   }, []);
 
   const handleManualSyncNow = useCallback(async () => {
@@ -657,7 +676,7 @@ export const StandaloneWriterApp: React.FC = () => {
       path: `Daily Reading Log - ${todayKey}.md`,
       content: generateDailyReadingMarkdownNote(habitStats, habitGoal),
       tags: ['reading-log', 'writing-studio', 'habits', 'daily-notes'],
-      links: ['Knowledge Graph', 'Habit Meter'],
+      links: ['Obsidian Vault', 'Habit Meter'],
       backlinks: [],
       createdAt: Date.now(),
       updatedAt: Date.now()
@@ -757,19 +776,6 @@ export const StandaloneWriterApp: React.FC = () => {
             <Flame className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Habits</span>
           </button>
-          <button
-            type="button"
-            aria-current={activeView === 'graph' ? 'page' : undefined}
-            onClick={() => setActiveView('graph')}
-            className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
-              activeView === 'graph'
-                ? 'bg-[var(--bg-secondary)] text-purple-400 shadow-xs'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-            }`}
-          >
-            <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Graph</span>
-          </button>
         </nav>
 
         {/* Right: 4 Calm Controls (Sun/Moon + Sync + ⋯ OverflowMenu + Lunaris ↗ on desktop) */}
@@ -846,6 +852,9 @@ export const StandaloneWriterApp: React.FC = () => {
             writingProfile={writingProfile}
             habitStats={habitStats}
             geminiApiKey={settings.geminiApiKey}
+            incomingReflection={incomingReflection}
+            onConsumeIncomingReflection={() => setIncomingReflection(null)}
+            onBackToLunaris={() => handleOpenInLunaris()}
             onSaveWritingDraft={handleSaveWritingDraft}
             onOpenVaultNote={(noteId) => handleOpenInLunaris(noteId)}
             onToggleStarEntry={handleToggleStarEntry}
@@ -873,28 +882,12 @@ export const StandaloneWriterApp: React.FC = () => {
             />
           </div>
         )}
-
-        {activeView === 'graph' && (
-          <div className="h-full">
-            <KnowledgeGraphView
-              graphData={graphData}
-              onSelectNode={(node) => {
-                if (node.type === 'note') {
-                  const note = notes.find(n => n.id === node.dataRef || n.title === node.label);
-                  if (note) handleOpenInLunaris(note.id);
-                } else if (node.type === 'book') {
-                  handleOpenInLunaris();
-                }
-              }}
-            />
-          </div>
-        )}
       </main>
 
-      {/* Calm 4-Tab Mobile Bottom Navigation Bar (< md, exact twin of Lunaris) */}
+      {/* Calm 3-Tab Mobile Bottom Navigation Bar (< md) */}
       <nav
         aria-label="Solis Mobile Navigation"
-        className="md:hidden bg-[var(--bg-secondary)]/95 backdrop-blur-md border-t border-[var(--border-subtle)] px-2 pt-1 safe-bottom grid grid-cols-4 gap-1 shrink-0 z-30 select-none"
+        className="md:hidden bg-[var(--bg-secondary)]/95 backdrop-blur-md border-t border-[var(--border-subtle)] px-2 pt-1 safe-bottom grid grid-cols-3 gap-1 shrink-0 z-30 select-none"
       >
         <button
           type="button"
@@ -922,23 +915,11 @@ export const StandaloneWriterApp: React.FC = () => {
 
         <button
           type="button"
-          aria-current={activeView === 'graph' ? 'page' : undefined}
-          onClick={() => setActiveView('graph')}
-          className={`touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium ${
-            activeView === 'graph' ? 'text-purple-400 bg-purple-950/40 font-semibold' : 'text-[var(--text-muted)]'
-          }`}
-        >
-          <Share2 className="w-5 h-5 mb-0.5" aria-hidden="true" />
-          <span>Graph</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => handleOpenInLunaris()}
           className="touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-semibold text-purple-300 bg-purple-950/30"
         >
           <LunarisLogo className="w-5 h-5 mb-0.5" />
-          <span>Lunaris ↗</span>
+          <span>Lunaris</span>
         </button>
       </nav>
 

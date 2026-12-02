@@ -212,7 +212,7 @@ function synthesizeHeuristicTakeaways(
     } else if (takeaways.length === 1) {
       takeaways.push('Deliberate Practice: Translate conceptual reading into daily habits and structured note-taking.');
     } else {
-      takeaways.push('Reflective Synthesis: Capture memorable quotes in your Obsidian vault to generate connected knowledge graphs.');
+      takeaways.push('Reflective Synthesis: Capture memorable quotes in your Obsidian vault and reflect on them in Solis.');
     }
   }
 
