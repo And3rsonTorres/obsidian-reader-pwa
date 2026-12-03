@@ -1,6 +1,7 @@
 /**
- * Client-side helper for the server-secured /api/gemini proxy.
- * Keeps GEMINI_API_KEY strictly on the server while supporting optional user key overrides.
+ * Client-side helper for the BYOK /api/gemini proxy.
+ * Pure BYOK mode: cloud AI calls require the user's own Google Gemini API key
+ * configured in Settings (no server-side shared API key is ever consumed).
  */
 
 export interface GeminiProxyRequest {
@@ -19,23 +20,9 @@ export interface GeminiProxyResponse {
   engineUsed: 'gemini';
 }
 
-let cachedServerGeminiAvailable: boolean | null = null;
-
 export async function checkServerGeminiAvailable(): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
-  if (cachedServerGeminiAvailable !== null) return cachedServerGeminiAvailable;
-  try {
-    const res = await fetch('/api/gemini', { method: 'GET', cache: 'no-store' });
-    if (!res.ok) {
-      cachedServerGeminiAvailable = false;
-      return false;
-    }
-    const data = await res.json();
-    cachedServerGeminiAvailable = Boolean(data?.configured);
-    return cachedServerGeminiAvailable;
-  } catch {
-    return false;
-  }
+  // Pure BYOK mode: server never exposes a shared Gemini key
+  return false;
 }
 
 export async function callGeminiProxy(
@@ -43,15 +30,17 @@ export async function callGeminiProxy(
 ): Promise<GeminiProxyResponse | null> {
   if (typeof window === 'undefined') return null;
 
-  const hasUserKey = Boolean(req.userApiKey && req.userApiKey.trim().length > 10);
-  const hasServerKey = hasUserKey ? true : await checkServerGeminiAvailable();
-  if (!hasServerKey) return null;
+  const trimmedKey = req.userApiKey?.trim() || '';
+  if (trimmedKey.length < 20) return null;
 
   try {
     const res = await fetch('/api/gemini', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
+      body: JSON.stringify({
+        ...req,
+        userApiKey: trimmedKey,
+      }),
     });
 
     if (!res.ok) {

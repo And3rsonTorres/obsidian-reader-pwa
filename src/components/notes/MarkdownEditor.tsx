@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   Bold, 
   Italic, 
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { VaultNote } from '@/types/vault';
 import { renderMarkdownToHtml, extractWikilinks, extractTags } from '@/lib/parsers/markdown';
+import { safeSetHTML } from '@/lib/security/htmlSanitizer';
 import { ConfirmDeleteButton } from '@/components/common/ConfirmDeleteButton';
 
 interface MarkdownEditorProps {
@@ -47,6 +48,21 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  const previewContentRef = useRef<HTMLDivElement>(null);
+
+  // Sanitize and render Markdown preview via native Sanitizer API (setHTML) + lazy DOMPurify fallback
+  useEffect(() => {
+    const container = previewContentRef.current;
+    if (!container || (mode !== 'preview' && mode !== 'split')) return;
+    let cancelled = false;
+    const html = renderMarkdownToHtml(content);
+    void safeSetHTML(container, html, 'markdown').catch(() => {
+      if (!cancelled) container.textContent = content;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [content, mode]);
 
   // Auto-save on content or title change
   const handleContentChange = (newContent: string) => {
@@ -120,11 +136,16 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 
   // Handle clicks inside rendered preview
   const handlePreviewClick = (e: React.MouseEvent) => {
-    const target = e.target as HTMLElement;
-    const wikilink = target.getAttribute('data-wikilink');
-    if (wikilink) {
+    const target = (e.target as HTMLElement)?.closest('a');
+    if (!target) return;
+    const href = target.getAttribute('href') || '';
+    if (href.startsWith('#wikilink:')) {
       e.preventDefault();
-      onNavigateWikilink(wikilink);
+      try {
+        onNavigateWikilink(decodeURIComponent(href.slice('#wikilink:'.length)));
+      } catch {
+        onNavigateWikilink(href.slice('#wikilink:'.length));
+      }
     }
   };
 
@@ -282,8 +303,8 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             className={`h-full ${mode === 'split' ? 'w-1/2' : 'w-full'} p-8 overflow-y-auto select-text font-sans`}
           >
             <div 
+              ref={previewContentRef}
               className="prose-reader max-w-2xl mx-auto"
-              dangerouslySetInnerHTML={{ __html: renderMarkdownToHtml(content) }}
             />
           </div>
         )}

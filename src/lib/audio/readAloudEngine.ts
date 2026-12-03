@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { getSettings } from '@/lib/storage/idb';
 
 export type ReadAloudEngineMode = 'gemini' | 'device';
 
@@ -427,11 +428,16 @@ export function useReadAloud(opts: UseReadAloudOptions): ReadAloudController {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 15_000);
       try {
+        const currentSettings = await getSettings().catch(() => null);
+        const userApiKey = currentSettings?.geminiApiKey?.trim() || '';
+        if (userApiKey.length < 20) {
+          throw new Error('BYOK Gemini key not configured; switching to Device Voice.');
+        }
         const res = await fetch('/api/gemini/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
-          body: JSON.stringify({ text, voice }),
+          body: JSON.stringify({ text, voice, userApiKey }),
         });
         if (!res.ok) {
           let msg = `HTTP ${res.status}`;

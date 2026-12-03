@@ -48,6 +48,7 @@ import { SolisEncouragementCard } from '@/components/writing/SolisEncouragementC
 import { SolisFocusOverlay } from '@/components/writing/SolisFocusOverlay';
 import { pickReadingQuoteForSolis } from '@/lib/readers/quoteExtractor';
 import { SolisReflectionPayload } from '@/lib/appLinks';
+import { escapeHtml } from '@/lib/security/htmlSanitizer';
 import {
   getWipDrafts,
   saveWipDraft,
@@ -748,10 +749,9 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   const handleExportHtml = useCallback(() => {
     const titleStr = draftTitle.trim() || `Solis Draft (${temporalCtx.todayIso})`;
     const safeFile = titleStr.replace(/[\\/:*?"<>|]/g, '-');
-    const escapedHtml = draftText
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
+    const escapedTitle = escapeHtml(titleStr);
+    const escapedDate = escapeHtml(temporalCtx.formattedDate);
+    const escapedHtml = escapeHtml(draftText)
       .split(/\n{2,}/)
       .map((p) => `<p>${p.replace(/\n/g, '<br/>')}</p>`)
       .join('\n');
@@ -760,7 +760,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${titleStr}</title>
+<title>${escapedTitle}</title>
 <style>
   body { background:#fcfaf4; color:#292118; font-family:Georgia, 'Iowan Old Style', serif; line-height:1.85; max-width:68ch; margin:3rem auto; padding:0 1.5rem; }
   h1 { font-size:2rem; line-height:1.25; margin-bottom:0.4rem; color:#1f1810; }
@@ -769,8 +769,8 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
 </style>
 </head>
 <body>
-  <h1>${titleStr}</h1>
-  <div class="meta">Written in Solis Atelier • ${temporalCtx.formattedDate} • ${liveWordCount} words</div>
+  <h1>${escapedTitle}</h1>
+  <div class="meta">Written in Solis Atelier • ${escapedDate} • ${liveWordCount} words</div>
   ${escapedHtml}
 </body>
 </html>`;
@@ -786,25 +786,36 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
 
   const handlePrintPdf = useCallback(() => {
     const titleStr = draftTitle.trim() || `Solis Draft (${temporalCtx.todayIso})`;
-    const escapedHtml = draftText
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .split(/\n{2,}/)
-      .map((p) => `<p>${p.replace(/\n/g, '<br/>')}</p>`)
-      .join('\n');
     const win = window.open('', '_blank', 'width=820,height=900');
     if (!win) {
       showToast('Allow popups to open the Print / Save as PDF view.');
       return;
     }
-    win.document.write(`<!doctype html><html><head><title>${titleStr}</title><style>
-      body { font-family: Georgia, serif; color: #1a1510; max-width: 65ch; margin: 2.5rem auto; line-height: 1.8; padding: 0 1.5rem; }
-      h1 { font-size: 1.85rem; margin-bottom: 0.35rem; }
-      .meta { font-family: system-ui, sans-serif; font-size: 0.82rem; color: #666; border-bottom: 1px solid #ddd; padding-bottom: 0.6rem; margin-bottom: 1.8rem; }
-      p { margin-bottom: 1.1rem; }
-    </style></head><body><h1>${titleStr}</h1><div class="meta">Solis Sunlit Atelier • ${temporalCtx.formattedDate} • ${liveWordCount} words</div>${escapedHtml}</body></html>`);
-    win.document.close();
+    const doc = win.document;
+    doc.title = titleStr;
+    doc.head.textContent = '';
+    const style = doc.createElement('style');
+    style.textContent =
+      'body { font-family: Georgia, serif; color: #1a1510; max-width: 65ch; margin: 2.5rem auto; line-height: 1.8; padding: 0 1.5rem; } ' +
+      'h1 { font-size: 1.85rem; margin-bottom: 0.35rem; } ' +
+      '.meta { font-family: system-ui, sans-serif; font-size: 0.82rem; color: #666; border-bottom: 1px solid #ddd; padding-bottom: 0.6rem; margin-bottom: 1.8rem; } ' +
+      'p { margin-bottom: 1.1rem; white-space: pre-wrap; }';
+    doc.head.appendChild(style);
+
+    doc.body.textContent = '';
+    const h1 = doc.createElement('h1');
+    h1.textContent = titleStr;
+    const meta = doc.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = `Solis Sunlit Atelier • ${temporalCtx.formattedDate} • ${liveWordCount} words`;
+    doc.body.append(h1, meta);
+
+    for (const para of draftText.split(/\n{2,}/)) {
+      const p = doc.createElement('p');
+      p.textContent = para;
+      doc.body.appendChild(p);
+    }
+
     win.focus();
     setTimeout(() => win.print(), 250);
   }, [draftTitle, draftText, liveWordCount, temporalCtx.todayIso, temporalCtx.formattedDate, showToast]);

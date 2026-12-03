@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { promises as fs } from 'node:fs';
-import { createClient, Client } from '@libsql/client/web';
+import {
+  applyApiSecurityHeaders,
+  checkRateLimit,
+  enforceFetchMetadata,
+  getClientIp,
+} from '@/lib/security/apiGuard';
 
 interface StoredEncryptedSession {
   code: string;
@@ -14,36 +19,11 @@ interface StoredEncryptedSession {
 
 const SESSION_FILE = '/tmp/obsidian_device_sync_sessions.json';
 const MAX_SESSIONS = 200;
+const SESSION_TTL_MS = 10 * 60 * 1000; // 10 min TTL
+const CODE_PATTERN = /^[A-Z0-9-]{8,32}$/;
 
-// Warm-instance in-memory store mirrored to /tmp + Turso edge DB for cold-start-proof 15-min pairing relay
+// Ephemeral zero-knowledge relay store (in-memory + /tmp only — Pure BYOK: no server DB credentials)
 const memoryStore = new Map<string, StoredEncryptedSession>();
-let cachedTursoClient: Client | null = null;
-let tursoTableInitialized = false;
-
-function getServerTursoClient(): Client | null {
-  const url = (process.env.TURSO_DATABASE_URL || process.env.NEXT_PUBLIC_TURSO_DATABASE_URL || '').trim();
-  const authToken = (process.env.TURSO_AUTH_TOKEN || process.env.NEXT_PUBLIC_TURSO_AUTH_TOKEN || '').trim();
-  if (!url || !authToken) return null;
-  if (!cachedTursoClient) {
-    cachedTursoClient = createClient({ url, authToken });
-  }
-  return cachedTursoClient;
-}
-
-async function ensureRelayTable(client: Client) {
-  if (tursoTableInitialized) return;
-  await client.execute(`
-    CREATE TABLE IF NOT EXISTS device_sync_sessions (
-      code TEXT PRIMARY KEY,
-      encrypted_payload TEXT NOT NULL,
-      iv TEXT NOT NULL,
-      salt TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL
-    )
-  `);
-  tursoTableInitialized = true;
-}
 
 async function hydrateFromDisk() {
   try {
@@ -71,13 +51,27 @@ async function persistToDisk() {
     }
   }
   try {
-    await fs.writeFile(SESSION_FILE, JSON.stringify(obj), 'utf-8');
+    await fs.writeFile(SESSION_FILE, JSON.stringify(obj), { encoding: 'utf-8', mode: 0o600 });
   } catch {
-    // Read-only fallback: in-memory + Turso still work
+    // Read-only filesystem fallback: in-memory map still works
   }
 }
 
 export async function POST(request: NextRequest) {
+  const blocked = enforceFetchMetadata(request);
+  if (blocked) return blocked;
+
+  const ip = getClientIp(request);
+  const limit = checkRateLimit('device-sync-post', ip, 15, 15 * 60 * 1000);
+  if (!limit.allowed) {
+    const res = NextResponse.json(
+      { error: 'Too many pairing requests. Please try again shortly.' },
+      { status: 429 }
+    );
+    res.headers.set('Retry-After', String(limit.retryAfterSec));
+    return applyApiSecurityHeaders(res);
+  }
+
   try {
     const body = await request.json();
     const code = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : '';
@@ -85,147 +79,128 @@ export async function POST(request: NextRequest) {
     const iv = typeof body?.iv === 'string' ? body.iv : '';
     const salt = typeof body?.salt === 'string' ? body.salt : '';
 
-    if (!code || code.length < 4 || code.length > 24 || !ciphertext || !iv || !salt) {
-      return NextResponse.json({ error: 'Invalid encrypted sync session payload' }, { status: 400 });
+    if (!CODE_PATTERN.test(code) || !ciphertext || !iv || !salt) {
+      return applyApiSecurityHeaders(
+        NextResponse.json(
+          { error: 'Invalid encrypted sync session payload (code must be 8–32 alphanumeric characters).' },
+          { status: 400 }
+        )
+      );
     }
 
-    if (ciphertext.length > 32_000) {
-      return NextResponse.json({ error: 'Sync session payload exceeds 32KB limit' }, { status: 413 });
+    if (ciphertext.length > 32_000 || iv.length > 64 || salt.length > 64) {
+      return applyApiSecurityHeaders(
+        NextResponse.json({ error: 'Sync session payload exceeds allowed size limits.' }, { status: 413 })
+      );
     }
 
     await hydrateFromDisk();
+    const now = Date.now();
+
+    // Prevent overwriting an active unexpired session owned by another client
+    const existing = memoryStore.get(code);
+    if (existing && existing.expiresAt > now) {
+      return applyApiSecurityHeaders(
+        NextResponse.json(
+          { error: 'Pairing code collision — please generate a fresh pairing code.' },
+          { status: 409 }
+        )
+      );
+    }
 
     if (memoryStore.size >= MAX_SESSIONS) {
       const oldestKey = memoryStore.keys().next().value;
       if (oldestKey) memoryStore.delete(oldestKey);
     }
 
-    const now = Date.now();
     const session: StoredEncryptedSession = {
       code,
       ciphertext,
       iv,
       salt,
-      version: Number(body?.version) || 1,
+      version: Number(body?.version) || 2,
       createdAt: now,
-      expiresAt: now + 15 * 60 * 1000 // 15 min TTL
+      expiresAt: now + SESSION_TTL_MS,
     };
 
     memoryStore.set(code, session);
     await persistToDisk();
 
-    // Persist encrypted opaque ciphertext in Turso so 6-char codes survive serverless cold starts across regions
-    let persistedInTurso = false;
-    const turso = getServerTursoClient();
-    if (turso) {
-      try {
-        await ensureRelayTable(turso);
-        // Opportunistically clean expired sessions
-        await turso.execute({
-          sql: 'DELETE FROM device_sync_sessions WHERE expires_at <= ?',
-          args: [now]
-        });
-        await turso.execute({
-          sql: `
-            INSERT INTO device_sync_sessions (code, encrypted_payload, iv, salt, created_at, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(code) DO UPDATE SET
-              encrypted_payload = excluded.encrypted_payload,
-              iv = excluded.iv,
-              salt = excluded.salt,
-              created_at = excluded.created_at,
-              expires_at = excluded.expires_at
-          `,
-          args: [
-            session.code,
-            session.ciphertext,
-            session.iv,
-            session.salt,
-            session.createdAt,
-            session.expiresAt
-          ]
-        });
-        persistedInTurso = true;
-      } catch (err) {
-        console.warn('Relay Turso persistence fallback to memory/tmp:', err);
-      }
-    }
-
-    return NextResponse.json({
-      ok: true,
-      code,
-      expiresAt: session.expiresAt,
-      storage: persistedInTurso ? 'turso-edge' : 'memory'
-    });
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message || 'Failed to store sync session' }, { status: 500 });
+    return applyApiSecurityHeaders(
+      NextResponse.json({
+        ok: true,
+        code,
+        expiresAt: session.expiresAt,
+        storage: 'ephemeral-relay',
+      })
+    );
+  } catch (err) {
+    console.error('/api/device-sync POST error:', err);
+    return applyApiSecurityHeaders(
+      NextResponse.json({ error: 'Failed to store encrypted sync session.' }, { status: 500 })
+    );
   }
 }
 
 export async function GET(request: NextRequest) {
+  const blocked = enforceFetchMetadata(request);
+  if (blocked) return blocked;
+
+  const ip = getClientIp(request);
+  const limit = checkRateLimit('device-sync-get', ip, 20, 15 * 60 * 1000);
+  if (!limit.allowed) {
+    const res = NextResponse.json(
+      { error: 'Too many pairing lookup attempts. Please try again shortly.' },
+      { status: 429 }
+    );
+    res.headers.set('Retry-After', String(limit.retryAfterSec));
+    return applyApiSecurityHeaders(res);
+  }
+
   try {
     const { searchParams } = new URL(request.url);
     const code = (searchParams.get('code') || '').trim().toUpperCase();
 
-    if (!code) {
-      return NextResponse.json({ error: 'Missing sync code parameter' }, { status: 400 });
+    if (!CODE_PATTERN.test(code)) {
+      return applyApiSecurityHeaders(
+        NextResponse.json({ error: 'Invalid sync code format.' }, { status: 400 })
+      );
     }
 
     const now = Date.now();
     await hydrateFromDisk();
 
-    // 1. Fast path: local warm instance cache
-    let session = memoryStore.get(code);
-    if (session && session.expiresAt <= now) {
-      memoryStore.delete(code);
-      await persistToDisk();
-      session = undefined;
-    }
-
-    // 2. Cold-start-proof persistent path: Turso Edge DB
-    if (!session) {
-      const turso = getServerTursoClient();
-      if (turso) {
-        try {
-          await ensureRelayTable(turso);
-          const res = await turso.execute({
-            sql: 'SELECT code, encrypted_payload, iv, salt, created_at, expires_at FROM device_sync_sessions WHERE code = ? AND expires_at > ?',
-            args: [code, now]
-          });
-          if (res.rows.length > 0) {
-            const row = res.rows[0];
-            session = {
-              code: String(row.code),
-              ciphertext: String(row.encrypted_payload),
-              iv: String(row.iv),
-              salt: String(row.salt),
-              version: 1,
-              createdAt: Number(row.created_at),
-              expiresAt: Number(row.expires_at)
-            };
-            memoryStore.set(code, session);
-          }
-        } catch (err) {
-          console.warn('Relay Turso lookup error:', err);
-        }
+    const session = memoryStore.get(code);
+    if (!session || session.expiresAt <= now) {
+      if (session) {
+        memoryStore.delete(code);
+        await persistToDisk();
       }
+      return applyApiSecurityHeaders(
+        NextResponse.json({ found: false, error: 'Sync code not found or expired.' }, { status: 404 })
+      );
     }
 
-    if (!session) {
-      return NextResponse.json({ found: false, error: 'Sync code not found or expired' }, { status: 404 });
-    }
+    // Burn-after-read: delete immediately upon retrieval so each pairing code is strictly single-use
+    memoryStore.delete(code);
+    await persistToDisk();
 
-    return NextResponse.json({
-      found: true,
-      session: {
-        ciphertext: session.ciphertext,
-        iv: session.iv,
-        salt: session.salt,
-        version: session.version,
-        expiresAt: session.expiresAt
-      }
-    });
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message || 'Failed to read sync session' }, { status: 500 });
+    return applyApiSecurityHeaders(
+      NextResponse.json({
+        found: true,
+        session: {
+          ciphertext: session.ciphertext,
+          iv: session.iv,
+          salt: session.salt,
+          version: session.version,
+          expiresAt: session.expiresAt,
+        },
+      })
+    );
+  } catch (err) {
+    console.error('/api/device-sync GET error:', err);
+    return applyApiSecurityHeaders(
+      NextResponse.json({ error: 'Failed to read encrypted sync session.' }, { status: 500 })
+    );
   }
 }

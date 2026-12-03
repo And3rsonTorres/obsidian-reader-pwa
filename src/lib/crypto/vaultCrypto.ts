@@ -12,9 +12,12 @@ export interface EncryptedBinaryChunk {
 }
 
 const ALGORITHM = 'AES-GCM';
-const PBKDF2_ITERATIONS = 100000;
+// OWASP 2023+ recommendation for PBKDF2-HMAC-SHA256 (v2), while keeping v1 (100k) for backward decryption
+const PBKDF2_ITERATIONS_V1 = 100_000;
+const PBKDF2_ITERATIONS_V2 = 600_000;
+const CURRENT_PAYLOAD_VERSION = 2;
 
-// Session key cache keyed by passphrase + base64(salt) so multi-chunk files derive PBKDF2 once
+// Session key cache keyed by SHA-256(iterations + passphrase + salt) — never stores raw passphrase strings as Map keys
 const derivedKeyCache = new Map<string, CryptoKey>();
 
 export function bufferToBase64(buffer: ArrayBuffer | Uint8Array): string {
@@ -37,8 +40,26 @@ export function base64ToBuffer(base64: string): Uint8Array {
   return bytes;
 }
 
-export async function deriveAesKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
-  const cacheKey = `${passphrase.length}:${passphrase}:${bufferToBase64(salt)}`;
+async function computeHashedCacheKey(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number
+): Promise<string> {
+  const enc = new TextEncoder();
+  const prefixBytes = enc.encode(`${iterations}:${passphrase.length}:${passphrase}:`);
+  const combined = new Uint8Array(prefixBytes.length + salt.length);
+  combined.set(prefixBytes, 0);
+  combined.set(salt, prefixBytes.length);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', combined);
+  return bufferToBase64(digest);
+}
+
+export async function deriveAesKey(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number = PBKDF2_ITERATIONS_V1
+): Promise<CryptoKey> {
+  const cacheKey = await computeHashedCacheKey(passphrase, salt, iterations);
   const cached = derivedKeyCache.get(cacheKey);
   if (cached) return cached;
 
@@ -56,7 +77,7 @@ export async function deriveAesKey(passphrase: string, salt: Uint8Array): Promis
     {
       name: 'PBKDF2',
       salt: salt as BufferSource,
-      iterations: PBKDF2_ITERATIONS,
+      iterations,
       hash: 'SHA-256'
     },
     keyMaterial,
@@ -65,7 +86,6 @@ export async function deriveAesKey(passphrase: string, salt: Uint8Array): Promis
     ['encrypt', 'decrypt']
   );
 
-  // Cap cache size to avoid unbounded growth
   if (derivedKeyCache.size > 64) {
     const firstKey = derivedKeyCache.keys().next().value;
     if (firstKey) derivedKeyCache.delete(firstKey);
@@ -74,14 +94,14 @@ export async function deriveAesKey(passphrase: string, salt: Uint8Array): Promis
   return key;
 }
 
-export async function encryptData(data: any, passphrase: string): Promise<EncryptedPayload> {
+export async function encryptData(data: unknown, passphrase: string): Promise<EncryptedPayload> {
   if (!passphrase) {
     throw new Error('Encryption passphrase is required');
   }
 
   const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveAesKey(passphrase, salt);
+  const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS_V2);
 
   const jsonString = typeof data === 'string' ? data : JSON.stringify(data);
   const encoded = new TextEncoder().encode(jsonString);
@@ -96,11 +116,11 @@ export async function encryptData(data: any, passphrase: string): Promise<Encryp
     ciphertext: bufferToBase64(encryptedBuffer),
     iv: bufferToBase64(iv),
     salt: bufferToBase64(salt),
-    version: 1
+    version: CURRENT_PAYLOAD_VERSION
   };
 }
 
-export async function decryptData<T = any>(payload: EncryptedPayload, passphrase: string): Promise<T> {
+export async function decryptData<T = unknown>(payload: EncryptedPayload, passphrase: string): Promise<T> {
   if (!passphrase) {
     throw new Error('Decryption passphrase is required');
   }
@@ -108,8 +128,9 @@ export async function decryptData<T = any>(payload: EncryptedPayload, passphrase
   const salt = base64ToBuffer(payload.salt);
   const iv = base64ToBuffer(payload.iv);
   const ciphertext = base64ToBuffer(payload.ciphertext);
+  const iterations = (payload.version || 1) >= 2 ? PBKDF2_ITERATIONS_V2 : PBKDF2_ITERATIONS_V1;
 
-  const key = await deriveAesKey(passphrase, salt);
+  const key = await deriveAesKey(passphrase, salt, iterations);
 
   const decryptedBuffer = await globalThis.crypto.subtle.decrypt(
     { name: ALGORITHM, iv: iv as BufferSource },
@@ -138,9 +159,8 @@ export async function encryptBinaryChunk(
   if (!passphrase) {
     throw new Error('Encryption passphrase is required');
   }
-  // Always generate a fresh 12-byte (96-bit) IV per chunk — never reuse (iv, key)
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveAesKey(passphrase, salt);
+  const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS_V1);
   const additionalData = new TextEncoder().encode(aadString);
 
   const encrypted = await globalThis.crypto.subtle.encrypt(
@@ -174,7 +194,7 @@ export async function decryptBinaryChunk(
   if (!passphrase) {
     throw new Error('Decryption passphrase is required');
   }
-  const key = await deriveAesKey(passphrase, salt);
+  const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS_V1);
   const additionalData = new TextEncoder().encode(aadString);
 
   return await globalThis.crypto.subtle.decrypt(

@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { yieldToMain } from '@/lib/storage/idb';
+import { sanitizeEpubHtmlDocument } from '@/lib/security/htmlSanitizer';
 
 export interface EpubChapter {
   id: string;
@@ -128,27 +129,47 @@ export async function peekEpubMetadata(source: Blob | ArrayBuffer): Promise<Epub
   };
 }
 
+const MAX_EPUB_ENTRIES = 1500;
+const MAX_EPUB_EXTRACTED_BYTES = 250 * 1024 * 1024; // 250 MB safety cap against ZIP bombs
+const MAX_EPUB_CHAPTER_CHARS = 5_000_000;
+
 /**
  * Full EPUB parser invoked only when opening the book to read.
- * Yields to the main thread every 50ms (break-up-long-tasks) and uses single-pass image rewriting.
+ * Yields to the main thread every 50ms (break-up-long-tasks), bounds archive size against ZIP bombs,
+ * uses single-pass image rewriting, and sanitizes chapter XHTML at parse time.
  */
 export async function parseEpub(source: Blob | ArrayBuffer): Promise<ParsedEpub> {
   const zip = await JSZip.loadAsync(source);
+
+  let entryCount = 0;
+  zip.forEach(() => {
+    entryCount++;
+  });
+  if (entryCount > MAX_EPUB_ENTRIES) {
+    throw new Error(`EPUB archive exceeds maximum safe file limit (${MAX_EPUB_ENTRIES} entries).`);
+  }
+
   const { parser, opfDoc, opfDir, title, author, manifestItems, coverBlobUrl } = await extractOpfContext(zip);
 
   const spineItemRefs = opfDoc.querySelectorAll('spine > itemref');
   const chapters: EpubChapter[] = [];
 
-  // Cache images into object URLs with periodic yields to keep UI responsive
+  // Cache images into object URLs with periodic yields and cumulative byte cap
   const assetBlobMap = new Map<string, string>();
+  let cumulativeBytes = 0;
   let deadline = performance.now() + 50;
 
   for (const [, item] of Object.entries(manifestItems)) {
-    if (item.mediaType.startsWith('image/')) {
+    if (item.mediaType.startsWith('image/') && !item.mediaType.includes('svg')) {
       const fullPath = opfDir + item.href;
       const file = zip.file(fullPath) || zip.file(item.href);
       if (file) {
         const blob = await file.async('blob');
+        cumulativeBytes += blob.size;
+        if (cumulativeBytes > MAX_EPUB_EXTRACTED_BYTES) {
+          assetBlobMap.forEach((url) => URL.revokeObjectURL(url));
+          throw new Error('EPUB archive exceeds maximum safe uncompressed size (250 MB).');
+        }
         const url = URL.createObjectURL(blob);
         assetBlobMap.set(item.href, url);
         const fileName = item.href.split('/').pop();
@@ -174,6 +195,11 @@ export async function parseEpub(source: Blob | ArrayBuffer): Promise<ParsedEpub>
     if (!chapterFile) continue;
 
     let htmlText = await chapterFile.async('text');
+    cumulativeBytes += htmlText.length;
+    if (htmlText.length > MAX_EPUB_CHAPTER_CHARS || cumulativeBytes > MAX_EPUB_EXTRACTED_BYTES) {
+      assetBlobMap.forEach((url) => URL.revokeObjectURL(url));
+      throw new Error('EPUB chapter exceeds safe size limit.');
+    }
 
     // Single-pass O(n) image src rewriter instead of O(chapters * images) regex loops
     if (assetBlobMap.size > 0) {
@@ -197,7 +223,8 @@ export async function parseEpub(source: Blob | ArrayBuffer): Promise<ParsedEpub>
       chapterDoc.querySelector('h1, h2, h3, title')?.textContent?.trim() ||
       `Chapter ${order + 1}`;
 
-    const bodyContent = chapterDoc.body?.innerHTML || htmlText;
+    // Parse-time defense-in-depth HTML sanitization (rendered via native Sanitizer API / DOMPurify)
+    const bodyContent = sanitizeEpubHtmlDocument(chapterDoc.body?.innerHTML || htmlText);
 
     chapters.push({
       id: idref,

@@ -49,6 +49,18 @@ interface DeviceSyncModalProps {
   initialCode?: string;
 }
 
+const PAIRING_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // 32 chars (power of 2 -> zero modulo bias)
+
+function generateCryptoToken(length: number): string {
+  const bytes = new Uint8Array(length);
+  globalThis.crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += PAIRING_ALPHABET[bytes[i] & 31];
+  }
+  return out;
+}
+
 export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
   isOpen,
   onClose,
@@ -64,11 +76,12 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'share' | 'receive'>(initialCode ? 'receive' : 'share');
   const [generatedCode, setGeneratedCode] = useState<string>('');
+  const [generatedPin, setGeneratedPin] = useState<string>('');
   const [directSyncToken, setDirectSyncToken] = useState<string>('');
   const [magicLinkUrl, setMagicLinkUrl] = useState<string>('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [expiresIn, setExpiresIn] = useState<number>(15 * 60);
-  const [copiedField, setCopiedField] = useState<'code' | 'link' | 'token' | null>(null);
+  const [expiresIn, setExpiresIn] = useState<number>(10 * 60);
+  const [copiedField, setCopiedField] = useState<'code' | 'pin' | 'link' | 'token' | null>(null);
 
   // Inline Quick Turso Config state
   const [showTursoConfig, setShowTursoConfig] = useState<boolean>(false);
@@ -219,14 +232,11 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
         }
       }
 
-      setStatusMessage({ type: 'info', message: 'Generating zero-knowledge pairing code & QR...' });
+      setStatusMessage({ type: 'info', message: 'Generating zero-knowledge pairing code, secret PIN & QR...' });
 
-      const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-      let randomPart = '';
-      for (let i = 0; i < 4; i++) {
-        randomPart += chars.charAt(Math.floor(Math.random() * chars.length));
-      }
-      const code = `VLT-${randomPart}`;
+      // Generate independent CSPRNG lookup code (40-bit) and out-of-band decryption PIN (30-bit)
+      const code = `VLT-${generateCryptoToken(4)}-${generateCryptoToken(4)}`;
+      const pairingPin = generateCryptoToken(6);
 
       const payload: SyncCodePayload = {
         version: 1,
@@ -234,7 +244,7 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
         tursoAuthToken: activeToken,
         encryptionPassphrase: activePass,
         createdAt: Date.now(),
-        expiresAt: Date.now() + 15 * 60 * 1000,
+        expiresAt: Date.now() + 10 * 60 * 1000,
         librarySummary: {
           booksCount,
           notesCount,
@@ -242,15 +252,15 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
         }
       };
 
-      // 2. Store encrypted session in BOTH Next.js zero-knowledge relay AND Turso edge DB
+      // 2. Store AES-256-GCM ciphertext encrypted with pairingPin (NEVER with the lookup code)
       const [relayOk, tursoOk] = await Promise.allSettled([
-        registerRelaySyncSession(code, payload, code),
-        createDeviceSyncSession(getTursoClient(activeUrl, activeToken), code, payload, code)
+        registerRelaySyncSession(code, payload, pairingPin),
+        createDeviceSyncSession(getTursoClient(activeUrl, activeToken), code, payload, pairingPin)
       ]);
 
-      // 3. Build self-contained hash Magic Link (#sync=...) — never hits HTTP logs & immune to cold starts
+      // 3. Build self-contained hash Magic Link (#sync=...) — expires strictly in 10 minutes
       const directToken = encodeDirectSyncCode(payload);
-      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://obsidian-reader-pwa.vercel.app';
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://lunaris-reader.vercel.app';
       const link = `${origin}/#sync=${directToken}`;
 
       // 4. Generate offline scannable QR code SVG/DataURL
@@ -265,10 +275,11 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
       });
 
       setGeneratedCode(code);
+      setGeneratedPin(pairingPin);
       setDirectSyncToken(directToken);
       setMagicLinkUrl(link);
       setQrDataUrl(qr);
-      setExpiresIn(15 * 60);
+      setExpiresIn(10 * 60);
 
       const relayRegistered = relayOk.status === 'fulfilled' && relayOk.value;
       const tursoRegistered = tursoOk.status === 'fulfilled';
@@ -276,7 +287,7 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
       setStatusMessage({
         type: 'success',
         message: relayRegistered || tursoRegistered
-          ? 'Library pushed & pairing ready! Scan the QR code with your phone camera, copy the Magic Link, or type the 6-character code.'
+          ? 'Library pushed & pairing ready! Scan the QR code, share the Magic Link, or enter both the Sync Code and Pairing PIN.'
           : 'Magic Link & QR Code ready! Scan with your phone camera or copy the Magic Link to pair instantly.'
       });
     } catch (err: any) {
@@ -290,7 +301,7 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
     }
   };
 
-  const copyValue = async (value: string, field: 'code' | 'link' | 'token') => {
+  const copyValue = async (value: string, field: 'code' | 'pin' | 'link' | 'token') => {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedField(field);
@@ -304,8 +315,8 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
     if (!magicLinkUrl || typeof navigator === 'undefined' || !navigator.share) return;
     try {
       await navigator.share({
-        title: 'Obsidian Reader — Device Sync Link',
-        text: `Open this private link on your other device to sync your encrypted Obsidian Reader library (Code: ${generatedCode}):`,
+        title: 'Lunaris — Private Device Sync Link',
+        text: 'Open this private link on your other device within 10 minutes to pair your encrypted vault:',
         url: magicLinkUrl
       });
     } catch {
@@ -318,7 +329,7 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
     if (!rawTrimmed) {
       setStatusMessage({
         type: 'error',
-        message: 'Paste a Magic Link, a Direct Sync Key, or enter a 6-character code (e.g. VLT-8K2P).'
+        message: 'Paste a Magic Link, a Direct Sync Key, or enter a Sync Code + Pairing PIN.'
       });
       return;
     }
@@ -330,33 +341,34 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
       const extractedToken = extractSyncTokenFromInput(rawTrimmed);
       let resolvedPayload: SyncCodePayload | null = null;
 
-      // 1. First: Try direct self-contained Magic Link / OBSYNC1_ token (works 100% offline/cold-start proof!)
+      // 1. First: Try direct self-contained Magic Link / OBSYNC1_ token (checks expiresAt strictly)
       resolvedPayload = decodeDirectSyncCode(extractedToken);
 
-      // 2. Second: Try zero-knowledge /api/device-sync relay for 6-character codes (works on brand-new phones!)
+      // 2. Second: Try burn-after-read /api/device-sync relay using separate Pairing PIN
       if (!resolvedPayload) {
         const shortCode = extractedToken.toUpperCase();
-        const pinCandidate = customPassphrase.trim() || shortCode;
+        const pairingSecret = customPassphrase.trim().toUpperCase();
+        if (!pairingSecret) {
+          throw new Error('Enter the 6-character Pairing PIN shown on your other device to decrypt this sync code.');
+        }
         try {
-          resolvedPayload = await redeemRelaySyncSession(shortCode, pinCandidate);
+          resolvedPayload = await redeemRelaySyncSession(shortCode, pairingSecret);
         } catch {
-          // If passphrase didn't match, try shortCode itself as PIN
-          if (customPassphrase.trim()) {
-            try {
-              resolvedPayload = await redeemRelaySyncSession(shortCode, shortCode);
-            } catch {}
-          }
+          // Try exact-case passphrase in case user entered vault passphrase
+          try {
+            resolvedPayload = await redeemRelaySyncSession(shortCode, customPassphrase.trim());
+          } catch {}
         }
       }
 
-      // 3. Third: Try Turso device_sync_sessions if Turso credentials already exist on this device
+      // 3. Third: Try user's personal Turso device_sync_sessions if Turso credentials already exist on this device
       if (!resolvedPayload) {
-        const activeTursoUrl = settings.tursoUrl || process.env.NEXT_PUBLIC_TURSO_DATABASE_URL;
-        const activeTursoToken = settings.tursoAuthToken || process.env.NEXT_PUBLIC_TURSO_AUTH_TOKEN;
-        if (activeTursoUrl && activeTursoToken) {
+        const activeTursoUrl = settings.tursoUrl;
+        const activeTursoToken = settings.tursoAuthToken;
+        if (activeTursoUrl && activeTursoToken && customPassphrase.trim()) {
           const shortCode = extractedToken.toUpperCase();
           const client = getTursoClient(activeTursoUrl, activeTursoToken);
-          resolvedPayload = await redeemDeviceSyncSession(client, shortCode, customPassphrase.trim() || shortCode);
+          resolvedPayload = await redeemDeviceSyncSession(client, shortCode, customPassphrase.trim().toUpperCase());
         }
       }
 
@@ -692,24 +704,41 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
 
                     <div className="flex-1 text-center sm:text-left space-y-2 min-w-0">
                       <div className="text-[10px] font-mono uppercase tracking-widest text-purple-300">
-                        Scan QR or Enter Code
+                        Scan QR or Enter Sync Code + PIN
                       </div>
                       <div className="flex items-center justify-center sm:justify-start gap-2">
-                        <span className="font-mono text-2xl sm:text-3xl font-bold tracking-widest text-white select-all">
+                        <span className="font-mono text-lg sm:text-xl font-bold tracking-wider text-white select-all">
                           {generatedCode}
                         </span>
                         <button
                           type="button"
                           onClick={() => copyValue(generatedCode, 'code')}
-                          className="p-2 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-purple-300 border border-purple-500/30"
-                          title="Copy 6-character code"
-                          aria-label="Copy 6-character code"
+                          className="p-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-purple-300 border border-purple-500/30"
+                          title="Copy sync code"
+                          aria-label="Copy sync code"
                         >
-                          {copiedField === 'code' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                          {copiedField === 'code' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                         </button>
                       </div>
+                      {generatedPin && (
+                        <div className="flex items-center justify-center sm:justify-start gap-2">
+                          <span className="text-[10px] font-mono uppercase text-amber-300/90">Secret PIN:</span>
+                          <span className="font-mono text-base font-bold tracking-widest text-amber-200 bg-amber-950/50 border border-amber-600/40 px-2 py-0.5 rounded-md select-all">
+                            {generatedPin}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyValue(generatedPin, 'pin')}
+                            className="p-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-amber-300 border border-amber-500/30"
+                            title="Copy secret pairing PIN"
+                            aria-label="Copy secret pairing PIN"
+                          >
+                            {copiedField === 'pin' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      )}
                       <div className="text-[11px] font-mono text-amber-300/90">
-                        Code expires in {formatMinutes(expiresIn)} • Magic Link works anytime
+                        Single-use • Expires in {formatMinutes(expiresIn)} (PIN never sent to relay)
                       </div>
                     </div>
                   </div>
@@ -762,7 +791,7 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
                   rows={2}
                   value={inputCode}
                   onChange={(e) => setInputCode(e.target.value)}
-                  placeholder="Enter VLT-8K2P, or paste the Magic Link / OBSYNC1_... key"
+                  placeholder="Enter VLT-XXXX-XXXX, or paste the Magic Link / OBSYNC1_... key"
                   autoCapitalize="off"
                   autoCorrect="off"
                   spellCheck={false}
@@ -776,14 +805,14 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
               <div className="space-y-1">
                 <label htmlFor="sync-passphrase-input" className="text-[10px] font-semibold text-[var(--text-faint)] uppercase flex items-center gap-1">
                   <Lock className="w-3 h-3 text-purple-400" />
-                  <span>Vault Passphrase Override (Optional)</span>
+                  <span>Secret Pairing PIN (Required for Sync Code; optional for Magic Link)</span>
                 </label>
                 <input
                   id="sync-passphrase-input"
                   type="password"
                   value={customPassphrase}
                   onChange={(e) => setCustomPassphrase(e.target.value)}
-                  placeholder="Leave empty — included inside your Magic Link or Code"
+                  placeholder="Enter 6-character PIN shown on source device"
                   className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-2 font-mono text-base sm:text-xs focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>

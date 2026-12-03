@@ -1,4 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  applyApiSecurityHeaders,
+  checkRateLimit,
+  enforceFetchMetadata,
+  getClientIp,
+  validateByokGeminiKey,
+} from '@/lib/security/apiGuard';
 
 type GatewayKind = 'ai-studio' | 'vertex-express';
 
@@ -10,8 +17,6 @@ const MODEL_CANDIDATES = [
   'gemini-2.5-flash',
 ] as const;
 
-let cachedServerRoute: { gateway: GatewayKind; model: string } | null = null;
-
 function buildEndpointUrl(gateway: GatewayKind, model: string): string {
   if (gateway === 'vertex-express') {
     return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
@@ -19,20 +24,50 @@ function buildEndpointUrl(gateway: GatewayKind, model: string): string {
   return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 }
 
-export async function GET() {
-  const configured = Boolean(process.env.GEMINI_API_KEY?.trim());
-  return NextResponse.json({
-    configured,
-    model: cachedServerRoute?.model || MODEL_CANDIDATES[0],
-  });
+export async function GET(request: NextRequest) {
+  const blocked = enforceFetchMetadata(request);
+  if (blocked) return blocked;
+
+  // Pure BYOK mode: never expose or consume a server-held GEMINI_API_KEY
+  return applyApiSecurityHeaders(
+    NextResponse.json({
+      configured: false,
+      mode: 'byok',
+      model: MODEL_CANDIDATES[0],
+    })
+  );
 }
 
 export async function POST(request: NextRequest) {
+  const blocked = enforceFetchMetadata(request);
+  if (blocked) return blocked;
+
+  const ip = getClientIp(request);
+  const limit = checkRateLimit('gemini-text', ip, 30, 60 * 1000);
+  if (!limit.allowed) {
+    const res = NextResponse.json(
+      { error: 'Rate limit exceeded. Please wait a moment and try again.' },
+      { status: 429 }
+    );
+    res.headers.set('Retry-After', String(limit.retryAfterSec));
+    return applyApiSecurityHeaders(res);
+  }
+
   try {
     const body = await request.json();
+    const activeKey = validateByokGeminiKey(body?.userApiKey);
+    if (!activeKey) {
+      return applyApiSecurityHeaders(
+        NextResponse.json(
+          { error: 'BYOK mode: Add your personal Google Gemini API key in Settings to use cloud AI features.' },
+          { status: 401 }
+        )
+      );
+    }
+
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
     const systemInstruction =
-      typeof body?.systemInstruction === 'string' ? body.systemInstruction.trim() : '';
+      typeof body?.systemInstruction === 'string' ? body.systemInstruction.trim().slice(0, 8_000) : '';
     const responseMimeType =
       body?.responseMimeType === 'application/json' ? 'application/json' : undefined;
     const temperature =
@@ -45,21 +80,13 @@ export async function POST(request: NextRequest) {
         : 1600;
 
     if (!prompt) {
-      return NextResponse.json({ error: 'Prompt is required.' }, { status: 400 });
+      return applyApiSecurityHeaders(
+        NextResponse.json({ error: 'Prompt is required.' }, { status: 400 })
+      );
     }
     if (prompt.length > 40_000) {
-      return NextResponse.json({ error: 'Prompt exceeds 40,000 character limit.' }, { status: 413 });
-    }
-
-    const userKey = typeof body?.userApiKey === 'string' ? body.userApiKey.trim() : '';
-    const serverKey = (process.env.GEMINI_API_KEY || '').trim();
-    const activeKey = userKey.length > 10 ? userKey : serverKey;
-    const usingServerKey = activeKey === serverKey && serverKey.length > 10;
-
-    if (!activeKey) {
-      return NextResponse.json(
-        { error: 'Gemini API key is not configured on this server.' },
-        { status: 503 }
+      return applyApiSecurityHeaders(
+        NextResponse.json({ error: 'Prompt exceeds 40,000 character limit.' }, { status: 413 })
       );
     }
 
@@ -83,22 +110,14 @@ export async function POST(request: NextRequest) {
       };
     }
 
-    // Build ordered (gateway, model) candidates: try cached winning route first when using server key
     const candidates: Array<{ gateway: GatewayKind; model: string }> = [];
-    if (usingServerKey && cachedServerRoute) {
-      candidates.push(cachedServerRoute);
-    }
     for (const gateway of ['ai-studio', 'vertex-express'] as const) {
       for (const model of MODEL_CANDIDATES) {
-        if (!candidates.some((c) => c.gateway === gateway && c.model === model)) {
-          candidates.push({ gateway, model });
-        }
+        candidates.push({ gateway, model });
       }
     }
 
     let lastStatus = 502;
-    let lastError = 'Gemini upstream request failed.';
-    let aiStudioError: string | null = null;
     let skipAiStudio = false;
 
     for (const candidate of candidates) {
@@ -126,30 +145,18 @@ export async function POST(request: NextRequest) {
               .trim()
           : '';
         if (text) {
-          if (usingServerKey) {
-            cachedServerRoute = candidate;
-          }
-          return NextResponse.json({
-            text,
-            model: candidate.model,
-            gateway: candidate.gateway,
-            engineUsed: 'gemini',
-          });
+          return applyApiSecurityHeaders(
+            NextResponse.json({
+              text,
+              model: candidate.model,
+              gateway: candidate.gateway,
+              engineUsed: 'gemini',
+            })
+          );
         }
       }
 
       lastStatus = res.status;
-      try {
-        const errJson = await res.json();
-        lastError = errJson?.error?.message || `HTTP ${res.status}`;
-      } catch {
-        lastError = `HTTP ${res.status}`;
-      }
-
-      if (candidate.gateway === 'ai-studio' && !aiStudioError) {
-        aiStudioError = `${candidate.model} (${res.status}): ${lastError}`;
-      }
-      // If AI Studio explicitly blocks the key (401/403), skip remaining AI Studio models and try Vertex Express
       if (candidate.gateway === 'ai-studio' && (res.status === 401 || res.status === 403)) {
         skipAiStudio = true;
       }
@@ -158,12 +165,24 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    return NextResponse.json(
-      { error: aiStudioError || lastError },
-      { status: lastStatus >= 400 && lastStatus < 600 ? lastStatus : 502 }
+    const clientStatus = lastStatus === 401 || lastStatus === 403 || lastStatus === 429 ? lastStatus : 502;
+    return applyApiSecurityHeaders(
+      NextResponse.json(
+        {
+          error:
+            clientStatus === 401 || clientStatus === 403
+              ? 'Your Gemini API key was rejected upstream. Verify the key in Settings.'
+              : clientStatus === 429
+              ? 'Gemini API quota exceeded for your key.'
+              : 'Gemini upstream request failed.',
+        },
+        { status: clientStatus }
+      )
     );
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unexpected Gemini proxy error';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch (err) {
+    console.error('/api/gemini POST error:', err);
+    return applyApiSecurityHeaders(
+      NextResponse.json({ error: 'Unexpected AI request error.' }, { status: 500 })
+    );
   }
 }

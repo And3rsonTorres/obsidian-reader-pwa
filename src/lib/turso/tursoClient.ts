@@ -31,14 +31,8 @@ export function isManagedTursoUrl(url?: string): boolean {
 }
 
 export async function checkManagedTursoAvailable(): Promise<boolean> {
-  try {
-    const res = await fetch('/api/vault-sync', { method: 'GET', cache: 'no-store' });
-    if (!res.ok) return false;
-    const data = await res.json();
-    return Boolean(data?.configured);
-  } catch {
-    return false;
-  }
+  // Pure BYOK mode: server-managed Turso proxy is disabled
+  return false;
 }
 
 async function callManagedVault<T = any>(
@@ -1047,7 +1041,18 @@ export function decodeDirectSyncCode(rawInput: string): SyncCodePayload | null {
     }
 
     const parsed = JSON.parse(jsonStr) as SyncCodePayload;
-    if (parsed && parsed.version && (parsed.tursoUrl || parsed.tursoAuthToken || parsed.encryptionPassphrase)) {
+    if (
+      parsed &&
+      parsed.version &&
+      (parsed.tursoUrl || parsed.tursoAuthToken || parsed.encryptionPassphrase)
+    ) {
+      // Strictly enforce expiration so leaked links/QR codes cannot be replayed indefinitely
+      if (typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) && Date.now() > parsed.expiresAt) {
+        return null;
+      }
+      if (parsed.tursoUrl?.trim() === MANAGED_TURSO_URL) {
+        return null;
+      }
       return parsed;
     }
     return null;

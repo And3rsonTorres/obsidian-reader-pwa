@@ -57,9 +57,10 @@ Two local-first, offline-capable Progressive Web Apps designed as a calm reading
 - **Stylometric Coaching & Critique Lens:** Real-time **Clarity**, **Cadence**, and **Voice** scoring, surgical rewrite hints, and non-mutating CSS Custom Highlight API overlays (`::highlight`) for passive voice, hedges, and crutch words.
 - **Multi-Draft Auto-Save & Exports:** 600ms debounced IndexedDB WIP auto-save across multiple drafts, Linked Lunaris Citations Drawer, Daily Writing Quests, RPG craft leveling (`Lv.1`–`Lv.10`), and 1-click `.md`, `.html`, and `Print / PDF` export.
 
-### 🔒 6. Encrypted Turso Edge Vault & Cross-Device Pairing
-- **Client-Side AES-256-GCM Encryption:** Notes, book metadata, chunked binary book files (512 KB chunks with per-chunk random IVs and AAD authentication), highlights, habit logs, and Solis writing state are encrypted in Web Workers using Web Crypto `AES-256-GCM` + `PBKDF2-SHA256`.
-- **Flexible Sync & Backups:** Sync via your own Turso (`libsql://`) database or a server-managed `/api/vault-sync` instance, pair devices with QR codes / `#sync=` magic links / short codes, or transfer encrypted `.vaultsync` files completely offline.
+### 🔒 6. Pure BYOK Security, Encrypted Turso Vault & Hardened Pairing
+- **Pure BYOK (Zero Shared Server Keys):** All cloud sync and optional Gemini AI features run strictly with your own personal Turso URL/token and Gemini API key entered in Settings—server-side fallback keys are disabled so no unauthenticated visitor can access a shared database or consume server AI quota.
+- **Client-Side AES-256-GCM Encryption:** Notes, book metadata, chunked binary book files (512 KB chunks with per-chunk random IVs and AAD authentication), highlights, habit logs, and Solis writing state are encrypted in Web Workers using Web Crypto `AES-256-GCM` + `PBKDF2-SHA256` (`600,000` iterations for v2 payloads, backward-compatible with v1).
+- **Hardened Cross-Device Pairing & Sanitized Rendering:** Burn-after-read pairing codes generated via `crypto.getRandomValues()` with an independent out-of-band Secret PIN (never sent to the relay), expiring `#sync=` / `#handoff=` tokens, native Sanitizer API (`setHTML`) + lazy DOMPurify fallback for EPUB/Markdown rendering, ZIP-bomb guards, Fetch Metadata isolation, and strict CSP/COOP/CORP/Permissions-Policy headers.
 
 ---
 
@@ -69,10 +70,11 @@ Two local-first, offline-capable Progressive Web Apps designed as a calm reading
 | --- | --- |
 | Framework | Next.js `16.4.6` (App Router, Turbopack, Cache Components) & React `19.3` |
 | Styling | Tailwind CSS `4`, CSS custom properties (`lunaris-dark`, `solis-light`, and 6 additional themes) |
-| Local Storage & Offline | IndexedDB (`idb-keyval`), Service Worker (`public/sw.js` — `lunaris-solis-v13`), Web App Manifests |
+| Local Storage & Offline | IndexedDB (`idb-keyval`), Service Worker (`public/sw.js` — `lunaris-solis-v14`), Web App Manifests |
 | Media & Document Engines | `pdfjs-dist` `6.5`, `JSZip`, HTML5 Audio + MediaSession API, `temporal-polyfill` |
-| Cloud Sync & Crypto | `@libsql/client/web` (Turso LibSQL), Web Crypto API (`AES-256-GCM` + `PBKDF2`) in Web Workers |
-| Optional AI Features | Google Gemini API (`/api/gemini`, `/api/gemini/tts`, `/api/gemini/transcribe`) |
+| Security & Sanitization | Native Sanitizer API (`setHTML`) + lazy `dompurify`, strict CSP/COOP/CORP/Permissions-Policy, Fetch Metadata guards |
+| Cloud Sync & Crypto | `@libsql/client/web` (BYOK Turso LibSQL), Web Crypto API (`AES-256-GCM` + `PBKDF2` 600k) in Web Workers |
+| Optional AI Features | BYOK Google Gemini API (`/api/gemini`, `/api/gemini/tts`, `/api/gemini/transcribe` — user key required) |
 
 ### Twin-App Routing Model
 Both PWAs are built from this single repository using `NEXT_PUBLIC_APP_MODE`:
@@ -93,18 +95,15 @@ Both PWAs are built from this single repository using `NEXT_PUBLIC_APP_MODE`:
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FAnd3rsonTorres%2Fobsidian-reader-pwa)
 
-### Recommended Environment Variables
+### Environment Variables
 
 | Variable | Required | Purpose |
 | --- | :---: | --- |
 | `NEXT_PUBLIC_APP_MODE` | Optional | `'reader'` (default, Lunaris) or `'writer'` (Solis standalone PWA) |
 | `NEXT_PUBLIC_READER_APP_URL` | Optional | Production URL of your Lunaris deployment (used for cross-app swaps) |
 | `NEXT_PUBLIC_WRITER_APP_URL` | Optional | Production URL of your Solis deployment (used for cross-app swaps) |
-| `TURSO_DATABASE_URL` | Optional | Server-managed Turso `libsql://` URL for `/api/vault-sync` & `/api/device-sync` |
-| `TURSO_AUTH_TOKEN` | Optional | Server-managed Turso database token |
-| `GEMINI_API_KEY` | Optional | Server-side Gemini key for AI summaries, TTS, and audiobook transcription (users can also supply their own key in Settings) |
 
-> **Self-Hosting Security Note:** If you enable server-side `TURSO_*` or `GEMINI_API_KEY` environment variables on a publicly reachable deployment, place `/api/vault-sync`, `/api/device-sync`, and `/api/gemini/*` behind authentication or Vercel Deployment Protection / Firewall rules so only you can invoke server-held credentials.
+> **Pure BYOK Architecture:** No database tokens or AI keys need to be placed in server environment variables. Configure your personal Turso LibSQL database, AES-256-GCM vault passphrase, and optional Google Gemini API key directly in **Settings** inside Lunaris or Solis.
 
 ---
 

@@ -108,7 +108,7 @@ export function decodeReflectionPayload(raw: string | null | undefined): SolisRe
 /**
  * Builds a deep-linked URL to the companion Reader or Writer Vercel app.
  * Uses the URL #hash fragment (never sent to HTTP servers or logs) to carry:
- *  - handoff=: encrypted-safe Turso E2EE auto-pair token (when connected)
+ *  - handoff=: short-lived (2-min) Base64URL BYOK Turso auto-pair token (when personal DB is configured)
  *  - reflect=: privacy-safe book/passage reflection payload for Solis
  */
 export function buildCrossAppUrl(
@@ -137,18 +137,23 @@ export function buildCrossAppUrl(
 
   const hashParams = new URLSearchParams();
 
+  const tursoUrl = settings.tursoUrl?.trim() || '';
+  const tursoToken = settings.tursoAuthToken?.trim() || '';
+  const passphrase = settings.encryptionPassphrase?.trim() || '';
+
   if (
-    settings.tursoUrl?.trim() &&
-    settings.tursoAuthToken?.trim() &&
-    settings.encryptionPassphrase?.trim()
+    tursoUrl &&
+    tursoUrl !== 'managed://obsidian-cloud' &&
+    tursoToken &&
+    passphrase
   ) {
     const token = encodeDirectSyncCode({
       version: 1,
-      tursoUrl: settings.tursoUrl.trim(),
-      tursoAuthToken: settings.tursoAuthToken.trim(),
-      encryptionPassphrase: settings.encryptionPassphrase.trim(),
+      tursoUrl,
+      tursoAuthToken: tursoToken,
+      encryptionPassphrase: passphrase,
       createdAt: Date.now(),
-      expiresAt: Date.now() + 15 * 60 * 1000,
+      expiresAt: Date.now() + 2 * 60 * 1000, // Tight 2-minute TTL for cross-app swaps
       librarySummary: {
         booksCount: options.booksCount || 0,
         notesCount: options.notesCount || 0,

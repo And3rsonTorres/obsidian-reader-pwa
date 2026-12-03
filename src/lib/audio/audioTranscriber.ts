@@ -2,7 +2,7 @@
 
 import { TranscriptCue } from '@/types/transcript';
 import { formatTime } from '@/lib/parsers/audioParser';
-import { getBookBlob } from '@/lib/storage/idb';
+import { getBookBlob, getSettings } from '@/lib/storage/idb';
 
 const TARGET_SAMPLE_RATE = 12_000; // 12 kHz mono 16-bit WAV (~1.44 MB/min raw, ideal speech clarity under Vercel 4.5 MB cap)
 const DEFAULT_CHUNK_SECONDS = 60;
@@ -276,6 +276,12 @@ export async function transcribeAudioProgressive(
 
     const wavBytes = encodeSliceToMonoWav(audioBuffer, startSec, endSec);
     const audioBase64 = uint8ToBase64(wavBytes);
+    const currentSettings = await getSettings().catch(() => null);
+    const userApiKey = currentSettings?.geminiApiKey?.trim() || '';
+
+    if (userApiKey.length < 20) {
+      throw new Error('BYOK mode: Add your personal Google Gemini API key in Settings to use AI audiobook transcription.');
+    }
 
     const res = await fetch('/api/gemini/transcribe', {
       method: 'POST',
@@ -288,6 +294,7 @@ export async function transcribeAudioProgressive(
         durationSeconds: durSec,
         bookTitle,
         previousContext: lastContext,
+        userApiKey,
       }),
     });
 

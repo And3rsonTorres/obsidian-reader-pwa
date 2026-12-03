@@ -21,7 +21,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { WorkspaceSettings } from '@/types/workspace';
-import { MANAGED_TURSO_URL, MANAGED_TURSO_TOKEN, isManagedTursoUrl } from '@/lib/turso/tursoClient';
+import { isManagedTursoUrl } from '@/lib/turso/tursoClient';
 import { checkServerGeminiAvailable } from '@/lib/ai/geminiClient';
 
 interface SettingsModalProps {
@@ -52,7 +52,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [passphrase, setPassphrase] = useState(settings.encryptionPassphrase || '');
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey || '');
   const [serverGeminiConfigured, setServerGeminiConfigured] = useState(false);
-  const [showCustomTurso, setShowCustomTurso] = useState(false);
   const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error' | 'loading' | null; message: string }>({ type: null, message: '' });
   const [isRefreshingApp, setIsRefreshingApp] = useState(false);
 
@@ -83,8 +82,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       window.location.reload();
     }
   };
-
-  const usingManagedTurso = isManagedTursoUrl(tursoUrl) && !showCustomTurso;
 
   const themes: { id: WorkspaceSettings['theme']; label: string; bg: string; accent: string; scheme: 'light' | 'dark' }[] = [
     { id: 'lunaris-dark', label: 'Lunaris Dark Moon', bg: '#111119', accent: '#8b5cf6', scheme: 'dark' },
@@ -226,70 +223,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </p>
 
             <div className="space-y-2.5 p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)]">
-              {usingManagedTurso ? (
-                <div className="p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-800/40 flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2 text-emerald-300 text-[11px]">
-                    <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>
-                      <strong>Built-in Turso Edge Cloud</strong> connected (credentials secured server-side)
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowCustomTurso(true);
-                      setTursoUrl('');
-                      setTursoToken('');
-                    }}
-                    className="text-[10px] text-cyan-400 hover:underline font-mono"
-                  >
-                    Use custom DB
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase">
-                        Turso Database URL
-                      </label>
-                      {showCustomTurso && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowCustomTurso(false);
-                            setTursoUrl(MANAGED_TURSO_URL);
-                            setTursoToken(MANAGED_TURSO_TOKEN);
-                          }}
-                          className="text-[10px] text-emerald-400 hover:underline font-mono"
-                        >
-                          Use built-in Turso Cloud
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      type="text"
-                      value={tursoUrl}
-                      onChange={(e) => setTursoUrl(e.target.value)}
-                      placeholder="libsql://your-database-name.turso.io"
-                      className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-base sm:text-xs focus:outline-none focus:border-[var(--accent)]"
-                    />
-                  </div>
+              <div className="p-2.5 rounded-lg bg-cyan-950/30 border border-cyan-800/40 flex items-center gap-2 text-cyan-200 text-[11px]">
+                <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span>
+                  <strong>Pure BYOK Sync:</strong> Your browser connects directly to your own Turso database—no shared server keys are ever stored or used.
+                </span>
+              </div>
 
-                  <div>
-                    <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
-                      Turso Auth Token
-                    </label>
-                    <input
-                      type="password"
-                      value={tursoToken}
-                      onChange={(e) => setTursoToken(e.target.value)}
-                      placeholder="eyJhbGciOi..."
-                      className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-base sm:text-xs focus:outline-none focus:border-[var(--accent)]"
-                    />
-                  </div>
-                </>
-              )}
+              <div>
+                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                  Turso Database URL
+                </label>
+                <input
+                  type="text"
+                  value={isManagedTursoUrl(tursoUrl) ? '' : tursoUrl}
+                  onChange={(e) => setTursoUrl(e.target.value)}
+                  placeholder="libsql://your-database-name.turso.io"
+                  className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-base sm:text-xs focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1">
+                  Turso Auth Token
+                </label>
+                <input
+                  type="password"
+                  value={isManagedTursoUrl(tursoUrl) ? '' : tursoToken}
+                  onChange={(e) => setTursoToken(e.target.value)}
+                  placeholder="eyJhbGciOi..."
+                  className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-1.5 font-mono text-base sm:text-xs focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
 
               <div>
                 <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block mb-1 flex items-center gap-1">

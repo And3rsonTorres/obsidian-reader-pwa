@@ -26,6 +26,7 @@ import { getDemoEpubKafka } from '@/lib/demoData';
 import { extractMemorableQuotes } from '@/lib/readers/quoteExtractor';
 import { SolisReflectionPayload } from '@/lib/appLinks';
 import { SolisLogo } from '@/components/common/BrandMark';
+import { safeSetHTML } from '@/lib/security/htmlSanitizer';
 import {
   extractTextFromHtml,
   segmentTextForReadAloud,
@@ -340,27 +341,39 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
     [highlights, book.id, currentChapterIndex]
   );
 
-  // Inject semantic <mark> elements for saved highlights + CSS Custom Highlight API for search matches
+  // Sanitize & render EPUB chapter HTML via native Sanitizer API (setHTML) + lazy DOMPurify fallback,
+  // then inject semantic <mark> highlights + CSS Custom Highlight API search matches
   useEffect(() => {
     const bodyEl = chapterBodyRef.current;
     if (!bodyEl || !currentChapter) return;
 
-    applySemanticHighlightsToContainer(bodyEl, chapterHighlights);
+    let cancelled = false;
+    let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+    const chapterKey = `${book.id}:${currentChapterIndex}:${currentChapter.id}:${(currentChapter.htmlContent || '').length}`;
 
-    if (activeSearchHighlight.trim().length >= 2) {
-      const { scrollToFirst } = applySearchHighlightToContainer(bodyEl, activeSearchHighlight);
-      const t = setTimeout(scrollToFirst, 60);
-      return () => {
-        clearTimeout(t);
+    (async () => {
+      if (bodyEl.getAttribute('data-chapter-key') !== chapterKey) {
+        await safeSetHTML(bodyEl, currentChapter.htmlContent || '', 'epub');
+        if (cancelled) return;
+        bodyEl.setAttribute('data-chapter-key', chapterKey);
+      }
+
+      applySemanticHighlightsToContainer(bodyEl, chapterHighlights);
+
+      if (activeSearchHighlight.trim().length >= 2) {
+        const { scrollToFirst } = applySearchHighlightToContainer(bodyEl, activeSearchHighlight);
+        scrollTimer = setTimeout(scrollToFirst, 60);
+      } else {
         clearSearchHighlights(bodyEl);
-      };
-    }
+      }
+    })().catch(() => {});
 
-    clearSearchHighlights(bodyEl);
     return () => {
+      cancelled = true;
+      if (scrollTimer) clearTimeout(scrollTimer);
       clearSearchHighlights(bodyEl);
     };
-  }, [currentChapter, currentChapterIndex, chapterHighlights, activeSearchHighlight]);
+  }, [book.id, currentChapter, currentChapterIndex, chapterHighlights, activeSearchHighlight]);
 
   // Cached plain text per chapter for fast in-book search across all chapters
   const chapterPlainText = useMemo(
@@ -1432,7 +1445,6 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
                 ref={chapterBodyRef}
                 className="prose-reader space-y-4"
                 style={{ color: activeTheme.text }}
-                dangerouslySetInnerHTML={{ __html: currentChapter.htmlContent }}
               />
 
               {/* End-of-book warm reflection nudge on final chapter */}

@@ -1,4 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  applyApiSecurityHeaders,
+  checkRateLimit,
+  enforceFetchMetadata,
+  getClientIp,
+  validateByokGeminiKey,
+} from '@/lib/security/apiGuard';
 
 type GatewayKind = 'ai-studio' | 'vertex-express';
 type SchemaVariant = 'v38-voice' | 'prebuilt-voice';
@@ -21,8 +28,6 @@ const ALLOWED_VOICES = new Set([
   'Algieba',
 ]);
 
-let cachedTtsRoute: { gateway: GatewayKind; model: string; variant: SchemaVariant } | null = null;
-
 function buildEndpointUrl(gateway: GatewayKind, model: string): string {
   if (gateway === 'vertex-express') {
     return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
@@ -35,7 +40,6 @@ function buildEndpointUrl(gateway: GatewayKind, model: string): string {
  * when upstream returns headerless audio/L16 or audio/pcm so HTML5 <audio> plays natively everywhere.
  */
 function ensureWavBuffer(rawBytes: Buffer, mimeType: string): Buffer {
-  // Already a complete WAV container ("RIFF....WAVE")
   if (
     rawBytes.length >= 12 &&
     rawBytes.toString('ascii', 0, 4) === 'RIFF' &&
@@ -44,7 +48,6 @@ function ensureWavBuffer(rawBytes: Buffer, mimeType: string): Buffer {
     return rawBytes;
   }
 
-  // Parse sample rate from mimeType like "audio/L16;codec=pcm;rate=24000" (default 24000 Hz mono 16-bit)
   const rateMatch = /rate=(\d+)/i.exec(mimeType);
   const sampleRate = rateMatch ? Math.max(8000, Math.min(48000, parseInt(rateMatch[1], 10))) : 24000;
   const numChannels = 1;
@@ -58,8 +61,8 @@ function ensureWavBuffer(rawBytes: Buffer, mimeType: string): Buffer {
   header.writeUInt32LE(36 + dataSize, 4);
   header.write('WAVE', 8, 'ascii');
   header.write('fmt ', 12, 'ascii');
-  header.writeUInt32LE(16, 16); // PCM chunk size
-  header.writeUInt16LE(1, 20); // PCM format
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
   header.writeUInt16LE(numChannels, 22);
   header.writeUInt32LE(sampleRate, 24);
   header.writeUInt32LE(byteRate, 28);
@@ -94,54 +97,57 @@ function buildPayload(text: string, voice: string, variant: SchemaVariant): Reco
 }
 
 export async function POST(request: NextRequest) {
+  const blocked = enforceFetchMetadata(request);
+  if (blocked) return blocked;
+
+  const ip = getClientIp(request);
+  const limit = checkRateLimit('gemini-tts', ip, 30, 60 * 1000);
+  if (!limit.allowed) {
+    const res = NextResponse.json(
+      { error: 'TTS rate limit exceeded. Please wait a moment.' },
+      { status: 429 }
+    );
+    res.headers.set('Retry-After', String(limit.retryAfterSec));
+    return applyApiSecurityHeaders(res);
+  }
+
   try {
     const body = await request.json();
+    const activeKey = validateByokGeminiKey(body?.userApiKey);
+    if (!activeKey) {
+      return applyApiSecurityHeaders(
+        NextResponse.json(
+          { error: 'BYOK mode: Add your personal Google Gemini API key in Settings for neural TTS (or use built-in Device Voice).' },
+          { status: 401 }
+        )
+      );
+    }
+
     const rawText = typeof body?.text === 'string' ? body.text.trim() : '';
     const requestedVoice = typeof body?.voice === 'string' ? body.voice.trim() : 'Kore';
     const voice = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : 'Kore';
 
     if (!rawText) {
-      return NextResponse.json({ error: 'Text is required for TTS synthesis.' }, { status: 400 });
-    }
-    if (rawText.length > 2000) {
-      return NextResponse.json(
-        { error: 'TTS segment exceeds 2,000 character limit.' },
-        { status: 413 }
+      return applyApiSecurityHeaders(
+        NextResponse.json({ error: 'Text is required for TTS synthesis.' }, { status: 400 })
       );
     }
-
-    const userKey = typeof body?.userApiKey === 'string' ? body.userApiKey.trim() : '';
-    const serverKey = (process.env.GEMINI_API_KEY || '').trim();
-    const activeKey = userKey.length > 10 ? userKey : serverKey;
-    const usingServerKey = activeKey === serverKey && serverKey.length > 10;
-
-    if (!activeKey) {
-      return NextResponse.json(
-        { error: 'Gemini API key is not configured on this server.' },
-        { status: 503 }
+    if (rawText.length > 2000) {
+      return applyApiSecurityHeaders(
+        NextResponse.json({ error: 'TTS segment exceeds 2,000 character limit.' }, { status: 413 })
       );
     }
 
     const candidates: Array<{ gateway: GatewayKind; model: string; variant: SchemaVariant }> = [];
-    if (usingServerKey && cachedTtsRoute) {
-      candidates.push(cachedTtsRoute);
-    }
     for (const gateway of ['ai-studio', 'vertex-express'] as const) {
       for (const model of TTS_MODELS) {
         for (const variant of ['v38-voice', 'prebuilt-voice'] as const) {
-          if (
-            !candidates.some(
-              c => c.gateway === gateway && c.model === model && c.variant === variant
-            )
-          ) {
-            candidates.push({ gateway, model, variant });
-          }
+          candidates.push({ gateway, model, variant });
         }
       }
     }
 
     let lastStatus = 502;
-    let lastError = 'Gemini TTS synthesis failed.';
     let skipAiStudio = false;
 
     for (const candidate of candidates) {
@@ -174,29 +180,23 @@ export async function POST(request: NextRequest) {
             const finalBuffer = isCompressed ? rawBuffer : ensureWavBuffer(rawBuffer, mimeType);
             const finalMime = isCompressed ? mimeType : 'audio/wav';
 
-            if (usingServerKey) cachedTtsRoute = candidate;
-
-            return new NextResponse(new Uint8Array(finalBuffer), {
+            const audioRes = new NextResponse(new Uint8Array(finalBuffer), {
               status: 200,
               headers: {
                 'Content-Type': finalMime,
                 'Cache-Control': 'private, max-age=300',
+                'Cross-Origin-Resource-Policy': 'same-origin',
+                'Vary': 'Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site',
                 'X-Lunaris-Tts-Model': candidate.model,
                 'X-Lunaris-Tts-Voice': voice,
               },
             });
+            return audioRes;
           }
         }
       }
 
       lastStatus = res.status;
-      try {
-        const errJson = await res.json();
-        lastError = errJson?.error?.message || `HTTP ${res.status}`;
-      } catch {
-        lastError = `HTTP ${res.status}`;
-      }
-
       if (candidate.gateway === 'ai-studio' && (res.status === 401 || res.status === 403)) {
         skipAiStudio = true;
       }
@@ -205,12 +205,17 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    return NextResponse.json(
-      { error: lastError },
-      { status: lastStatus >= 400 && lastStatus < 600 ? lastStatus : 502 }
+    const clientStatus = lastStatus === 401 || lastStatus === 403 || lastStatus === 429 ? lastStatus : 502;
+    return applyApiSecurityHeaders(
+      NextResponse.json(
+        { error: 'Gemini TTS synthesis failed.' },
+        { status: clientStatus }
+      )
     );
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unexpected TTS proxy error';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch (err) {
+    console.error('/api/gemini/tts POST error:', err);
+    return applyApiSecurityHeaders(
+      NextResponse.json({ error: 'Unexpected TTS request error.' }, { status: 500 })
+    );
   }
 }

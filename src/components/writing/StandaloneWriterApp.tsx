@@ -67,9 +67,7 @@ import {
   fetchWritingStateFromTurso,
   getSyncedBookIdsFromTurso,
   decodeDirectSyncCode,
-  MANAGED_TURSO_URL,
-  MANAGED_TURSO_TOKEN,
-  checkManagedTursoAvailable
+  MANAGED_TURSO_URL
 } from '@/lib/turso/tursoClient';
 import { connectSeriesEpisodes } from '@/lib/metadata/seriesDetector';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
@@ -310,15 +308,14 @@ export const StandaloneWriterApp: React.FC = () => {
       }
       storedSettings = { ...storedSettings, theme: preferredTheme };
 
-      if (!storedSettings.tursoUrl?.trim() || !storedSettings.tursoAuthToken?.trim()) {
-        const hasManaged = await checkManagedTursoAvailable();
-        if (hasManaged) {
-          storedSettings = {
-            ...storedSettings,
-            tursoUrl: MANAGED_TURSO_URL,
-            tursoAuthToken: MANAGED_TURSO_TOKEN
-          };
-        }
+      // Pure BYOK mode: clear any legacy server-managed Turso placeholder so user configures their personal Turso DB
+      if (storedSettings.tursoUrl?.trim() === MANAGED_TURSO_URL) {
+        storedSettings = {
+          ...storedSettings,
+          tursoUrl: '',
+          tursoAuthToken: ''
+        };
+        await dbSaveSettings(storedSettings).catch(() => {});
       }
 
       const [

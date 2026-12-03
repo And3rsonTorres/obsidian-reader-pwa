@@ -153,9 +153,7 @@ import {
   syncWritingStateToTurso,
   fetchWritingStateFromTurso,
   decodeDirectSyncCode,
-  MANAGED_TURSO_URL,
-  MANAGED_TURSO_TOKEN,
-  checkManagedTursoAvailable
+  MANAGED_TURSO_URL
 } from '@/lib/turso/tursoClient';
 import { calculateNextReview, isCardDue, createFlashcardFromHighlight } from '@/lib/spacedRepetition/sm2';
 import { HEADWAY_INSPIRATIONS } from '@/lib/inspirations/headwayInspirations';
@@ -719,15 +717,14 @@ function ObsidianReaderWorkspace() {
       await ensureModernWebPolyfills();
 
       let storedSettings = await getSettings();
-      if (!storedSettings.tursoUrl?.trim() || !storedSettings.tursoAuthToken?.trim()) {
-        const hasManaged = await checkManagedTursoAvailable();
-        if (hasManaged) {
-          storedSettings = {
-            ...storedSettings,
-            tursoUrl: MANAGED_TURSO_URL,
-            tursoAuthToken: MANAGED_TURSO_TOKEN
-          };
-        }
+      // Pure BYOK mode: clear any legacy server-managed Turso placeholder so user configures their personal Turso DB
+      if (storedSettings.tursoUrl?.trim() === MANAGED_TURSO_URL) {
+        storedSettings = {
+          ...storedSettings,
+          tursoUrl: '',
+          tursoAuthToken: ''
+        };
+        await dbSaveSettings(storedSettings).catch(() => {});
       }
       settingsRef.current = storedSettings;
       setSettings(storedSettings);

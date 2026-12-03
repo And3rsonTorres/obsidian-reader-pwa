@@ -40,8 +40,29 @@ function base64ToUint8(base64: string): Uint8Array {
   return bytes;
 }
 
-async function deriveKeyCached(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
-  const cacheKey = `${passphrase.length}:${passphrase}:${uint8ToBase64Chunked(salt)}`;
+const PBKDF2_ITERATIONS_V1 = 100_000;
+const PBKDF2_ITERATIONS_V2 = 600_000;
+
+async function computeWorkerCacheKey(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number
+): Promise<string> {
+  const enc = new TextEncoder();
+  const prefixBytes = enc.encode(`${iterations}:${passphrase.length}:${passphrase}:`);
+  const combined = new Uint8Array(prefixBytes.length + salt.length);
+  combined.set(prefixBytes, 0);
+  combined.set(salt, prefixBytes.length);
+  const digest = await self.crypto.subtle.digest('SHA-256', combined);
+  return uint8ToBase64Chunked(new Uint8Array(digest));
+}
+
+async function deriveKeyCached(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number = PBKDF2_ITERATIONS_V1
+): Promise<CryptoKey> {
+  const cacheKey = await computeWorkerCacheKey(passphrase, salt, iterations);
   const cached = workerKeyCache.get(cacheKey);
   if (cached) return cached;
 
@@ -58,7 +79,7 @@ async function deriveKeyCached(passphrase: string, salt: Uint8Array): Promise<Cr
     {
       name: 'PBKDF2',
       salt: salt as BufferSource,
-      iterations: 100000,
+      iterations,
       hash: 'SHA-256'
     },
     keyMaterial,
@@ -96,7 +117,7 @@ self.onmessage = async (e: MessageEvent) => {
       case 'ENCRYPT': {
         const salt = self.crypto.getRandomValues(new Uint8Array(16));
         const iv = self.crypto.getRandomValues(new Uint8Array(12));
-        const key = await deriveKeyCached(passphrase, salt);
+        const key = await deriveKeyCached(passphrase, salt, PBKDF2_ITERATIONS_V2);
 
         const encodedData = new TextEncoder().encode(payload);
         const cipherBuffer = await self.crypto.subtle.encrypt(
@@ -112,7 +133,7 @@ self.onmessage = async (e: MessageEvent) => {
         self.postMessage({
           type: 'ENCRYPT_SUCCESS',
           id,
-          result: { ciphertext: ciphertextB64, iv: ivB64, salt: saltB64, version: 1 }
+          result: { ciphertext: ciphertextB64, iv: ivB64, salt: saltB64, version: 2 }
         });
         break;
       }
@@ -121,8 +142,9 @@ self.onmessage = async (e: MessageEvent) => {
         const salt = base64ToUint8(encrypted.salt);
         const iv = base64ToUint8(encrypted.iv);
         const cipher = base64ToUint8(encrypted.ciphertext);
+        const iterations = (Number(encrypted.version) || 1) >= 2 ? PBKDF2_ITERATIONS_V2 : PBKDF2_ITERATIONS_V1;
 
-        const key = await deriveKeyCached(passphrase, salt);
+        const key = await deriveKeyCached(passphrase, salt, iterations);
         const decryptedBuffer = await self.crypto.subtle.decrypt(
           { name: 'AES-GCM', iv: iv as BufferSource },
           key,
