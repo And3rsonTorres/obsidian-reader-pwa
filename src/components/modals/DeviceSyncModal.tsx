@@ -4,36 +4,39 @@ import React, { useState, useEffect, useRef } from 'react';
 import QRCode from 'qrcode';
 import {
   X,
-  Smartphone,
-  Laptop,
+  QrCode,
   Copy,
   Check,
   RefreshCw,
   ShieldCheck,
-  AlertCircle,
+  Smartphone,
+  Download,
+  Upload,
   Lock,
   KeyRound,
-  Download,
+  Link2,
   Share2,
-  Sparkles,
-  QrCode,
-  Database,
   FileDown,
   FileUp,
-  Link2
+  AlertCircle,
+  CheckCircle2,
+  Sparkles,
+  Camera,
+  ImageUp,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { WorkspaceSettings } from '@/types/workspace';
 import { SyncCodePayload } from '@/types/sync';
 import {
-  getTursoClient,
-  createDeviceSyncSession,
-  redeemDeviceSyncSession,
-  registerRelaySyncSession,
-  redeemRelaySyncSession,
-  encodeDirectSyncCode,
+  encodeEncryptedSyncCode,
+  decodeEncryptedSyncCode,
   decodeDirectSyncCode,
-  extractSyncTokenFromInput
+  isEncryptedSyncToken,
+  extractSyncTokenFromInput,
+  isManagedTursoUrl,
 } from '@/lib/turso/tursoClient';
+import { QrScannerModal, decodeQrFromImageFile } from '@/components/modals/QrScannerModal';
 
 interface DeviceSyncModalProps {
   isOpen: boolean;
@@ -44,21 +47,48 @@ interface DeviceSyncModalProps {
   onPushBeforeSync?: (url: string, token: string, passphrase: string) => Promise<{ success: boolean; message: string }>;
   onExportVaultFile?: (passphrase: string) => Promise<void>;
   onImportVaultFile?: (file: File, passphrase: string) => Promise<{ success: boolean; message: string }>;
-  booksCount: number;
-  notesCount: number;
+  booksCount?: number;
+  notesCount?: number;
   initialCode?: string;
 }
 
-const PAIRING_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // 32 chars (power of 2 -> zero modulo bias)
+type UnlockMode = 'strong16' | 'custom' | 'pin6';
 
-function generateCryptoToken(length: number): string {
-  const bytes = new Uint8Array(length);
+const PAIRING_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // 32 chars (power of 2 -> zero modulo bias)
+const PAIRING_TTL_SEC = 10 * 60;
+const MIN_CUSTOM_LENGTH = 12;
+
+function generateStrong16Code(): string {
+  const bytes = new Uint8Array(16);
   globalThis.crypto.getRandomValues(bytes);
-  let out = '';
-  for (let i = 0; i < length; i++) {
-    out += PAIRING_ALPHABET[bytes[i] & 31];
+  let raw = '';
+  for (let i = 0; i < 16; i++) {
+    raw += PAIRING_ALPHABET[bytes[i] & 31];
   }
-  return out;
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}`;
+}
+
+function generateNumericPin6(): string {
+  // Rejection sampling avoids modulo bias across 0..999,999
+  const maxValid = Math.floor(0x1_0000_0000 / 1_000_000) * 1_000_000;
+  const arr = new Uint32Array(1);
+  let num = 0;
+  do {
+    globalThis.crypto.getRandomValues(arr);
+    num = arr[0];
+  } while (num >= maxValid);
+  const digits = String(num % 1_000_000).padStart(6, '0');
+  return `${digits.slice(0, 3)} ${digits.slice(3)}`;
+}
+
+function normalizeAutoSecret(value: string): string {
+  return value.replace(/[\s-]+/g, '').toUpperCase().trim();
+}
+
+function formatCountdown(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
 export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
@@ -70,84 +100,141 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
   onPushBeforeSync,
   onExportVaultFile,
   onImportVaultFile,
-  booksCount,
-  notesCount,
-  initialCode = ''
+  booksCount = 0,
+  notesCount = 0,
+  initialCode = '',
 }) => {
   const [activeTab, setActiveTab] = useState<'share' | 'receive'>(initialCode ? 'receive' : 'share');
-  const [generatedCode, setGeneratedCode] = useState<string>('');
-  const [generatedPin, setGeneratedPin] = useState<string>('');
-  const [directSyncToken, setDirectSyncToken] = useState<string>('');
+
+  // Share (OBSYNC2_ AES-256-GCM encrypted QR/Magic Link) state
+  const [unlockMode, setUnlockMode] = useState<UnlockMode>('strong16');
+  const [generatedSecret, setGeneratedSecret] = useState<string>(() =>
+    typeof crypto !== 'undefined' ? generateStrong16Code() : ''
+  );
+  const [customSecret, setCustomSecret] = useState<string>('');
+  const [showCustomSecret, setShowCustomSecret] = useState(false);
+  const [includeExtras, setIncludeExtras] = useState(false);
+  const [activeUnlockDisplay, setActiveUnlockDisplay] = useState<string>('');
+  const [encryptedToken, setEncryptedToken] = useState<string>('');
   const [magicLinkUrl, setMagicLinkUrl] = useState<string>('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [expiresIn, setExpiresIn] = useState<number>(10 * 60);
-  const [copiedField, setCopiedField] = useState<'code' | 'pin' | 'link' | 'token' | null>(null);
+  const [expiresIn, setExpiresIn] = useState<number>(PAIRING_TTL_SEC);
+  const [copiedField, setCopiedField] = useState<'secret' | 'link' | 'token' | null>(null);
 
-  // Inline Quick Turso Config state
+  // Inline Pure BYOK Turso config state
   const [showTursoConfig, setShowTursoConfig] = useState<boolean>(false);
-  const [quickTursoUrl, setQuickTursoUrl] = useState<string>(settings.tursoUrl || '');
-  const [quickTursoToken, setQuickTursoToken] = useState<string>(settings.tursoAuthToken || '');
+  const [quickTursoUrl, setQuickTursoUrl] = useState<string>(
+    isManagedTursoUrl(settings.tursoUrl) ? '' : settings.tursoUrl || ''
+  );
+  const [quickTursoToken, setQuickTursoToken] = useState<string>(
+    isManagedTursoUrl(settings.tursoUrl) ? '' : settings.tursoAuthToken || ''
+  );
   const [quickPassphrase, setQuickPassphrase] = useState<string>(settings.encryptionPassphrase || '');
 
-  // Receive state
+  // Receive & Scanner state
   const [inputCode, setInputCode] = useState<string>(initialCode);
-  const [customPassphrase, setCustomPassphrase] = useState<string>('');
+  const [unlockInput, setUnlockInput] = useState<string>('');
+  const [showUnlockInput, setShowUnlockInput] = useState(false);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+
+  // Offline .vaultsync state
   const [filePassphrase, setFilePassphrase] = useState<string>(settings.encryptionPassphrase || '');
   const [isProcessing, setIsProcessing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error' | 'info' | null;
     message: string;
-  }>({
-    type: null,
-    message: ''
-  });
-
-  const autoRedeemedCodeRef = useRef<string>('');
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const hasTursoConfig = Boolean(
-    settings.tursoUrl?.trim() &&
-    settings.tursoAuthToken?.trim() &&
-    settings.encryptionPassphrase?.trim()
+  }>(() =>
+    initialCode && isEncryptedSyncToken(initialCode)
+      ? {
+          type: 'info',
+          message:
+            'Encrypted QR / Sync Key detected — enter the unlock code from your primary device to decrypt and pair.',
+        }
+      : { type: null, message: '' }
   );
 
-  // Keep inline fields in sync with settings
-  useEffect(() => {
-    setQuickTursoUrl(settings.tursoUrl || '');
-    setQuickTursoToken(settings.tursoAuthToken || '');
+  const settingsSyncKey = `${settings.tursoUrl || ''}\0${settings.tursoAuthToken || ''}\0${settings.encryptionPassphrase || ''}`;
+  const [prevSettingsSyncKey, setPrevSettingsSyncKey] = useState(settingsSyncKey);
+  if (settingsSyncKey !== prevSettingsSyncKey) {
+    setPrevSettingsSyncKey(settingsSyncKey);
+    const cleanUrl = isManagedTursoUrl(settings.tursoUrl) ? '' : settings.tursoUrl || '';
+    const cleanTok = isManagedTursoUrl(settings.tursoUrl) ? '' : settings.tursoAuthToken || '';
+    setQuickTursoUrl(cleanUrl);
+    setQuickTursoToken(cleanTok);
     setQuickPassphrase(settings.encryptionPassphrase || '');
     if (settings.encryptionPassphrase && !filePassphrase) {
       setFilePassphrase(settings.encryptionPassphrase);
     }
-  }, [settings.tursoUrl, settings.tursoAuthToken, settings.encryptionPassphrase, filePassphrase]);
+  }
 
-  // Sync initialCode if passed (from Magic Link / QR Code scan)
-  useEffect(() => {
-    if (initialCode && isOpen) {
-      setInputCode(initialCode);
+  const incomingSyncKey = isOpen ? initialCode : '';
+  const [prevIncomingSyncKey, setPrevIncomingSyncKey] = useState(incomingSyncKey);
+  if (incomingSyncKey !== prevIncomingSyncKey) {
+    setPrevIncomingSyncKey(incomingSyncKey);
+    if (incomingSyncKey) {
+      setInputCode(incomingSyncKey);
       setActiveTab('receive');
-      if (autoRedeemedCodeRef.current !== initialCode) {
-        autoRedeemedCodeRef.current = initialCode;
-        // Auto-redeem direct Magic Link tokens immediately!
-        const directCheck = decodeDirectSyncCode(initialCode);
-        if (directCheck) {
-          void redeemWithInput(initialCode);
-        }
+      if (isEncryptedSyncToken(incomingSyncKey)) {
+        setStatusMessage({
+          type: 'info',
+          message:
+            'Encrypted QR / Sync Key detected — enter the unlock code from your primary device to decrypt and pair.',
+        });
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }
+
+  const vaultFileInputRef = useRef<HTMLInputElement>(null);
+  const qrImageInputRef = useRef<HTMLInputElement>(null);
+  const unlockInputRef = useRef<HTMLInputElement>(null);
+
+  const hasTursoEndpoint = Boolean(
+    settings.tursoUrl?.trim() &&
+      !isManagedTursoUrl(settings.tursoUrl) &&
+      settings.tursoAuthToken?.trim()
+  );
+  const hasTursoConfig = Boolean(hasTursoEndpoint && settings.encryptionPassphrase?.trim());
+
+  // Move focus to the unlock field when opened directly from an encrypted #sync= link
+  useEffect(() => {
+    if (!isOpen || !initialCode || !isEncryptedSyncToken(initialCode)) return;
+    const timer = window.setTimeout(() => unlockInputRef.current?.focus(), 80);
+    return () => window.clearTimeout(timer);
   }, [initialCode, isOpen]);
 
-  // Countdown timer for generated code
+  // Expiration countdown for generated QR / Magic Link
   useEffect(() => {
-    if (!generatedCode || expiresIn <= 0) return;
-    const interval = setInterval(() => {
-      setExpiresIn(prev => (prev > 0 ? prev - 1 : 0));
+    if (!encryptedToken || expiresIn <= 0) return;
+    const timer = window.setInterval(() => {
+      setExpiresIn((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
-    return () => clearInterval(interval);
-  }, [generatedCode, expiresIn]);
+    return () => window.clearInterval(timer);
+  }, [encryptedToken, expiresIn]);
 
   if (!isOpen) return null;
+
+  const handleSelectUnlockMode = (mode: UnlockMode) => {
+    setUnlockMode(mode);
+    setEncryptedToken('');
+    setQrDataUrl('');
+    setMagicLinkUrl('');
+    setActiveUnlockDisplay('');
+    setStatusMessage({ type: null, message: '' });
+    if (mode === 'strong16') {
+      setGeneratedSecret(generateStrong16Code());
+    } else if (mode === 'pin6') {
+      setGeneratedSecret(generateNumericPin6());
+    }
+  };
+
+  const handleRegenerateSecret = () => {
+    const next = unlockMode === 'pin6' ? generateNumericPin6() : generateStrong16Code();
+    setGeneratedSecret(next);
+    setEncryptedToken('');
+    setQrDataUrl('');
+    setMagicLinkUrl('');
+    setActiveUnlockDisplay('');
+  };
 
   const handleSaveQuickTurso = async () => {
     const cleanUrl = quickTursoUrl.trim();
@@ -156,60 +243,70 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
     if (!cleanUrl || !cleanToken || !cleanPass) {
       setStatusMessage({
         type: 'error',
-        message: 'Please fill in Turso Database URL, Auth Token, and Encryption Passphrase.'
+        message: 'Enter your Turso Database URL, Auth Token, and Vault Encryption Passphrase.',
       });
       return;
     }
-
-    setIsProcessing(true);
-    setStatusMessage({ type: 'info', message: 'Saving Turso E2EE configuration and verifying connection...' });
-    try {
-      const updated: WorkspaceSettings = {
-        ...settings,
-        tursoUrl: cleanUrl,
-        tursoAuthToken: cleanToken,
-        encryptionPassphrase: cleanPass
-      };
-      await onUpdateSettings(updated);
-      setShowTursoConfig(false);
+    if (isManagedTursoUrl(cleanUrl)) {
       setStatusMessage({
-        type: 'success',
-        message: 'Turso E2EE connected! Now tap "Push Library & Generate Sync Code" to pair your devices.'
+        type: 'error',
+        message: 'Pure BYOK mode requires your own libsql:// Turso Database URL.',
       });
-    } catch (err: any) {
-      setStatusMessage({ type: 'error', message: err?.message || 'Could not save Turso configuration.' });
-    } finally {
-      setIsProcessing(false);
+      return;
     }
+    await onUpdateSettings({
+      ...settings,
+      tursoUrl: cleanUrl,
+      tursoAuthToken: cleanToken,
+      encryptionPassphrase: cleanPass,
+    });
+    setShowTursoConfig(false);
+    setStatusMessage({
+      type: 'success',
+      message: 'BYOK Turso vault saved! Choose an unlock mode below to generate your encrypted pairing QR.',
+    });
   };
 
-  const hasTursoEndpoint = Boolean(
-    (quickTursoUrl || settings.tursoUrl || '').trim() &&
-    (quickTursoToken || settings.tursoAuthToken || '').trim()
-  );
+  const handleGenerateEncryptedQr = async () => {
+    const activeUrl = (hasTursoConfig ? settings.tursoUrl ?? '' : quickTursoUrl).trim();
+    const activeToken = (hasTursoConfig ? settings.tursoAuthToken ?? '' : quickTursoToken).trim();
+    const activePass = (hasTursoConfig ? settings.encryptionPassphrase ?? '' : quickPassphrase).trim();
 
-  // Push latest library to Turso, then generate 6-char Relay Code + Hash Magic Link + QR Code
-  const generateNewCode = async () => {
-    const activeUrl = (quickTursoUrl || settings.tursoUrl || '').trim();
-    const activeToken = (quickTursoToken || settings.tursoAuthToken || '').trim();
-    const activePass = (quickPassphrase || settings.encryptionPassphrase || '').trim();
-
-    if (!activeUrl || !activeToken || !activePass) {
+    if (!activeUrl || !activeToken || !activePass || isManagedTursoUrl(activeUrl)) {
       setShowTursoConfig(true);
       setStatusMessage({
         type: 'error',
-        message: !activePass && activeUrl && activeToken
-          ? 'Turso Edge DB is already connected! Enter a Vault Encryption Passphrase above, then tap Generate.'
-          : 'Connect Turso Cloud below first (or use Encrypted File Transfer at the bottom) so your second device has a cloud vault to download from.'
+        message: 'Enter your personal Turso URL, Auth Token, and AES-256-GCM passphrase first (or use offline .vaultsync below).',
       });
       return;
     }
 
+    let displaySecret = generatedSecret;
+    let encryptionSecret = '';
+
+    if (unlockMode === 'custom') {
+      const trimmed = customSecret.trim();
+      if (trimmed.length < MIN_CUSTOM_LENGTH) {
+        setStatusMessage({
+          type: 'error',
+          message: `Custom pairing passphrase must be at least ${MIN_CUSTOM_LENGTH} characters (${trimmed.length}/${MIN_CUSTOM_LENGTH}).`,
+        });
+        return;
+      }
+      displaySecret = trimmed;
+      encryptionSecret = trimmed;
+    } else {
+      if (!displaySecret) {
+        displaySecret = unlockMode === 'pin6' ? generateNumericPin6() : generateStrong16Code();
+        setGeneratedSecret(displaySecret);
+      }
+      encryptionSecret = normalizeAutoSecret(displaySecret);
+    }
+
     setIsProcessing(true);
-    setStatusMessage({ type: 'info', message: 'Encrypting & pushing latest books and notes to Turso...' });
+    setStatusMessage({ type: 'info', message: 'Syncing vault and encrypting pairing QR with AES-256-GCM (600k PBKDF2)…' });
 
     try {
-      // Persist credentials/passphrase locally if newly entered
       if (
         activeUrl !== settings.tursoUrl ||
         activeToken !== settings.tursoAuthToken ||
@@ -219,12 +316,11 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
           ...settings,
           tursoUrl: activeUrl,
           tursoAuthToken: activeToken,
-          encryptionPassphrase: activePass
+          encryptionPassphrase: activePass,
         });
         setShowTursoConfig(false);
       }
 
-      // 1. Push latest library metadata + queue encrypted book chunks before pairing
       if (onPushBeforeSync) {
         const pushRes = await onPushBeforeSync(activeUrl, activeToken, activePass);
         if (!pushRes.success) {
@@ -232,189 +328,208 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
         }
       }
 
-      setStatusMessage({ type: 'info', message: 'Generating zero-knowledge pairing code, secret PIN & QR...' });
-
-      // Generate independent CSPRNG lookup code (40-bit) and out-of-band decryption PIN (30-bit)
-      const code = `VLT-${generateCryptoToken(4)}-${generateCryptoToken(4)}`;
-      const pairingPin = generateCryptoToken(6);
-
+      const now = Date.now();
       const payload: SyncCodePayload = {
-        version: 1,
+        version: 2,
         tursoUrl: activeUrl,
         tursoAuthToken: activeToken,
         encryptionPassphrase: activePass,
-        createdAt: Date.now(),
-        expiresAt: Date.now() + 10 * 60 * 1000,
+        ...(includeExtras && settings.geminiApiKey?.trim()
+          ? { geminiApiKey: settings.geminiApiKey.trim() }
+          : {}),
+        ...(includeExtras && settings.theme ? { theme: settings.theme } : {}),
+        createdAt: now,
+        expiresAt: now + PAIRING_TTL_SEC * 1000,
         librarySummary: {
           booksCount,
           notesCount,
-          flashcardsCount: 0
-        }
+          flashcardsCount: 0,
+        },
       };
 
-      // 2. Store AES-256-GCM ciphertext encrypted with pairingPin (NEVER with the lookup code)
-      const [relayOk, tursoOk] = await Promise.allSettled([
-        registerRelaySyncSession(code, payload, pairingPin),
-        createDeviceSyncSession(getTursoClient(activeUrl, activeToken), code, payload, pairingPin)
-      ]);
-
-      // 3. Build self-contained hash Magic Link (#sync=...) — expires strictly in 10 minutes
-      const directToken = encodeDirectSyncCode(payload);
+      const token = await encodeEncryptedSyncCode(payload, encryptionSecret);
       const origin = typeof window !== 'undefined' ? window.location.origin : 'https://lunaris-reader.vercel.app';
-      const link = `${origin}/#sync=${directToken}`;
+      const link = `${origin}/#sync=${token}`;
 
-      // 4. Generate offline scannable QR code SVG/DataURL
       const qr = await QRCode.toDataURL(link, {
-        width: 220,
+        width: 260,
         margin: 2,
-        errorCorrectionLevel: 'M',
+        errorCorrectionLevel: 'L',
         color: {
-          dark: '#16161a',
-          light: '#ffffff'
-        }
+          dark: '#14141a',
+          light: '#ffffff',
+        },
       });
 
-      setGeneratedCode(code);
-      setGeneratedPin(pairingPin);
-      setDirectSyncToken(directToken);
+      setActiveUnlockDisplay(displaySecret);
+      setEncryptedToken(token);
       setMagicLinkUrl(link);
       setQrDataUrl(qr);
-      setExpiresIn(10 * 60);
-
-      const relayRegistered = relayOk.status === 'fulfilled' && relayOk.value;
-      const tursoRegistered = tursoOk.status === 'fulfilled';
+      setExpiresIn(PAIRING_TTL_SEC);
 
       setStatusMessage({
         type: 'success',
-        message: relayRegistered || tursoRegistered
-          ? 'Library pushed & pairing ready! Scan the QR code, share the Magic Link, or enter both the Sync Code and Pairing PIN.'
-          : 'Magic Link & QR Code ready! Scan with your phone camera or copy the Magic Link to pair instantly.'
+        message: 'Encrypted pairing QR ready! Open “Pair This Device” on your other device, tap “Scan QR with Camera”, and enter the unlock code shown beside it.',
       });
-    } catch (err: any) {
-      console.error('Failed to create device sync session', err);
+    } catch (err) {
       setStatusMessage({
         type: 'error',
-        message: err?.message || 'Failed to push library to Turso. Verify your Turso URL, Auth Token, and Passphrase.'
+        message: err instanceof Error ? err.message : 'Failed to generate encrypted pairing QR.',
       });
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const copyValue = async (value: string, field: 'code' | 'pin' | 'link' | 'token') => {
+  const copyValue = async (value: string, field: 'secret' | 'link' | 'token') => {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedField(field);
-      setTimeout(() => setCopiedField(null), 2000);
+      window.setTimeout(() => setCopiedField(null), 2000);
     } catch {
-      setStatusMessage({ type: 'info', message: 'Select and copy the text manually if clipboard access is blocked.' });
+      setStatusMessage({ type: 'info', message: 'Copy manually if clipboard access is blocked in this browser.' });
     }
   };
 
   const handleNativeShare = async () => {
     if (!magicLinkUrl || typeof navigator === 'undefined' || !navigator.share) return;
     try {
+      // Never embed the unlock secret in the same share message as the encrypted link
       await navigator.share({
-        title: 'Lunaris — Private Device Sync Link',
-        text: 'Open this private link on your other device within 10 minutes to pair your encrypted vault:',
-        url: magicLinkUrl
+        title: 'Lunaris — Encrypted Vault Pairing Link',
+        text: 'Open this encrypted pairing link on your other device within 10 minutes, then enter the unlock code shown on the primary device:',
+        url: magicLinkUrl,
       });
     } catch {
-      // User canceled share sheet
+      // User dismissed share sheet
     }
   };
 
-  async function redeemWithInput(rawText: string) {
-    const rawTrimmed = rawText.trim();
+  const handleQrValueCaptured = (rawValue: string) => {
+    const cleaned = rawValue.trim();
+    setInputCode(cleaned);
+    setActiveTab('receive');
+    if (isEncryptedSyncToken(cleaned)) {
+      setStatusMessage({
+        type: 'success',
+        message: 'Encrypted QR scanned! Enter the unlock code shown on your primary device below to pair.',
+      });
+      window.setTimeout(() => unlockInputRef.current?.focus(), 100);
+    } else {
+      setStatusMessage({
+        type: 'info',
+        message: 'QR code captured. Tap “Decrypt & Pair Vault” below to continue.',
+      });
+    }
+  };
+
+  const handleUploadQrImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsProcessing(true);
+    try {
+      const value = await decodeQrFromImageFile(file);
+      if (!value) {
+        setStatusMessage({
+          type: 'error',
+          message: 'No QR code could be detected in that image. Try cropping closer to the QR square.',
+        });
+        return;
+      }
+      handleQrValueCaptured(value);
+    } catch {
+      setStatusMessage({
+        type: 'error',
+        message: 'Unable to read the selected QR image file.',
+      });
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleRedeem = async () => {
+    const rawTrimmed = inputCode.trim();
     if (!rawTrimmed) {
       setStatusMessage({
         type: 'error',
-        message: 'Paste a Magic Link, a Direct Sync Key, or enter a Sync Code + Pairing PIN.'
+        message: 'Scan a pairing QR code, upload a QR screenshot, or paste an encrypted #sync= link first.',
       });
       return;
     }
 
     setIsProcessing(true);
-    setStatusMessage({ type: 'info', message: 'Decoding & locating encrypted vault session...' });
+    setStatusMessage({ type: 'info', message: 'Decrypting pairing payload locally with Web Crypto…' });
 
     try {
-      const extractedToken = extractSyncTokenFromInput(rawTrimmed);
-      let resolvedPayload: SyncCodePayload | null = null;
+      const extracted = extractSyncTokenFromInput(rawTrimmed);
+      let resolved: SyncCodePayload | null = null;
 
-      // 1. First: Try direct self-contained Magic Link / OBSYNC1_ token (checks expiresAt strictly)
-      resolvedPayload = decodeDirectSyncCode(extractedToken);
-
-      // 2. Second: Try burn-after-read /api/device-sync relay using separate Pairing PIN
-      if (!resolvedPayload) {
-        const shortCode = extractedToken.toUpperCase();
-        const pairingSecret = customPassphrase.trim().toUpperCase();
-        if (!pairingSecret) {
-          throw new Error('Enter the 6-character Pairing PIN shown on your other device to decrypt this sync code.');
+      if (isEncryptedSyncToken(extracted)) {
+        const secretRaw = unlockInput.trim();
+        if (!secretRaw) {
+          unlockInputRef.current?.focus();
+          throw new Error('Enter the unlock code or passphrase shown on your primary device to decrypt this QR.');
         }
+        const normalized = normalizeAutoSecret(secretRaw);
         try {
-          resolvedPayload = await redeemRelaySyncSession(shortCode, pairingSecret);
-        } catch {
-          // Try exact-case passphrase in case user entered vault passphrase
-          try {
-            resolvedPayload = await redeemRelaySyncSession(shortCode, customPassphrase.trim());
-          } catch {}
+          // Try exact entry first (preserves custom 12+ char passphrase casing & symbols)
+          resolved = await decodeEncryptedSyncCode(extracted, secretRaw);
+        } catch (firstErr) {
+          if (normalized && normalized !== secretRaw) {
+            // Also accept formatted auto-generated codes/PINs with or without spaces/dashes
+            resolved = await decodeEncryptedSyncCode(extracted, normalized);
+          } else {
+            throw firstErr;
+          }
+        }
+      } else {
+        // Legacy unexpired OBSYNC1_ token support (rejects expired or managed://)
+        resolved = decodeDirectSyncCode(extracted);
+        if (!resolved) {
+          throw new Error(
+            'Unrecognized or expired pairing code. Short relay codes were retired in v0.3.0 — scan the new encrypted OBSYNC2_ QR code or paste its Magic Link.'
+          );
         }
       }
 
-      // 3. Third: Try user's personal Turso device_sync_sessions if Turso credentials already exist on this device
-      if (!resolvedPayload) {
-        const activeTursoUrl = settings.tursoUrl;
-        const activeTursoToken = settings.tursoAuthToken;
-        if (activeTursoUrl && activeTursoToken && customPassphrase.trim()) {
-          const shortCode = extractedToken.toUpperCase();
-          const client = getTursoClient(activeTursoUrl, activeTursoToken);
-          resolvedPayload = await redeemDeviceSyncSession(client, shortCode, customPassphrase.trim().toUpperCase());
-        }
-      }
-
-      if (!resolvedPayload || !resolvedPayload.tursoUrl || !resolvedPayload.tursoAuthToken) {
-        throw new Error(
-          'Sync code not found or expired. Tip: For 100% instant pairing across any network, scan the QR Code or paste the "Magic Link" / "Sync Key" from your primary device.'
-        );
-      }
-
-      const newSettings: WorkspaceSettings = {
+      const nextSettings: WorkspaceSettings = {
         ...settings,
-        tursoUrl: resolvedPayload.tursoUrl.trim(),
-        tursoAuthToken: resolvedPayload.tursoAuthToken.trim(),
-        encryptionPassphrase:
-          resolvedPayload.encryptionPassphrase?.trim() ||
-          customPassphrase.trim() ||
-          settings.encryptionPassphrase
+        tursoUrl: resolved.tursoUrl.trim(),
+        tursoAuthToken: resolved.tursoAuthToken.trim(),
+        encryptionPassphrase: resolved.encryptionPassphrase.trim(),
+        ...(resolved.geminiApiKey?.trim() ? { geminiApiKey: resolved.geminiApiKey.trim() } : {}),
+        ...(resolved.theme ? { theme: resolved.theme } : {}),
       };
 
-      await onUpdateSettings(newSettings);
+      await onUpdateSettings(nextSettings);
 
       setStatusMessage({
         type: 'info',
-        message: 'Vault credentials paired! Decrypting books, notes, habits & Atelier drafts from Turso...'
+        message: 'Credentials decrypted & saved! Pulling your encrypted books, notes, highlights & Solis drafts…',
       });
 
       await onSyncComplete();
 
       setStatusMessage({
         type: 'success',
-        message: 'Device paired & synced! Your notes, books, and encrypted cloud files are ready.'
+        message: resolved.geminiApiKey
+          ? 'Device paired & synced (including BYOK Gemini key & theme)!'
+          : 'Device paired & synced! Your encrypted library is ready.',
       });
 
-      setTimeout(() => {
+      window.setTimeout(() => {
         onClose();
-      }, 1800);
-    } catch (err: any) {
-      console.error('Device sync redeem failed:', err);
+      }, 1600);
+    } catch (err) {
       setStatusMessage({
         type: 'error',
-        message: err?.message || 'Failed to pair device. Try scanning the QR code or pasting the full Magic Link.'
+        message: err instanceof Error ? err.message : 'Failed to decrypt pairing payload.',
       });
     } finally {
       setIsProcessing(false);
     }
-  }
+  };
 
   const handleExportOfflineFile = async () => {
     if (!onExportVaultFile) return;
@@ -428,10 +543,13 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
       await onExportVaultFile(pass);
       setStatusMessage({
         type: 'success',
-        message: 'Encrypted .vaultsync file downloaded! Send it to your phone (AirDrop, WhatsApp, Drive) and import it on the Receive tab.'
+        message: 'Encrypted .vaultsync archive downloaded! Transfer it to your other device and import below.',
       });
-    } catch (err: any) {
-      setStatusMessage({ type: 'error', message: err?.message || 'Export failed.' });
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to export encrypted .vaultsync file.',
+      });
     } finally {
       setIsProcessing(false);
     }
@@ -441,7 +559,7 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !onImportVaultFile) return;
-    const pass = filePassphrase.trim() || customPassphrase.trim() || settings.encryptionPassphrase?.trim() || '';
+    const pass = filePassphrase.trim() || settings.encryptionPassphrase?.trim() || '';
     if (!pass) {
       setStatusMessage({ type: 'error', message: 'Enter the passphrase used when exporting the .vaultsync file first.' });
       return;
@@ -451,452 +569,578 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
       const res = await onImportVaultFile(file, pass);
       setStatusMessage({ type: res.success ? 'success' : 'error', message: res.message });
       if (res.success) {
-        setTimeout(() => onClose(), 1800);
+        window.setTimeout(() => onClose(), 1800);
       }
-    } catch (err: any) {
-      setStatusMessage({ type: 'error', message: err?.message || 'Could not decrypt .vaultsync file. Check passphrase.' });
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Could not decrypt .vaultsync file. Check passphrase.',
+      });
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const formatMinutes = (sec: number) => {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
+  const detectedEncrypted = isEncryptedSyncToken(inputCode);
+  const customLen = customSecret.trim().length;
+  const isExpired = Boolean(encryptedToken && expiresIn <= 0);
 
   return (
-    <div
-      className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center z-50 p-0 sm:p-4"
-      onClick={onClose}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="device-sync-title"
-        onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-lg bg-[var(--surface-pane)] border-t sm:border border-[var(--border-subtle)] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] animate-in fade-in zoom-in-95"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-purple-950/70 border border-purple-700/50 flex items-center justify-center text-purple-300 shrink-0">
-              <Share2 className="w-4 h-4" />
+    <>
+      <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="device-sync-heading"
+          className="w-full sm:max-w-lg max-h-[92dvh] bg-[var(--bg-secondary)] border border-[var(--border-focus)] rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden text-[var(--text-normal)]"
+        >
+          {/* Header */}
+          <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)] flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-purple-950/70 border border-purple-600/40 flex items-center justify-center text-purple-300 shrink-0">
+                <Smartphone className="w-4 h-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2 id="device-sync-heading" className="font-bold text-sm truncate">
+                  Link Another Device
+                </h2>
+                <p className="text-[11px] text-[var(--text-muted)] truncate">
+                  Serverless AES-256-GCM Encrypted QR • Pure BYOK
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h2 id="device-sync-title" className="text-sm sm:text-base font-bold text-[var(--text-normal)] flex items-center gap-2 flex-wrap">
-                <span>Cross-Device Sync</span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800/40">
-                  AES-256 E2EE
-                </span>
-              </h2>
-              <p className="text-[11px] text-[var(--text-muted)] truncate">
-                Pair phones, tablets &amp; laptops via QR code, Magic Link, or 6-char code
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close device sync modal"
+              className="touch-target sm:min-w-0 sm:min-h-0 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] transition-colors"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Device Sync modal"
-            className="p-2 rounded-lg text-[var(--text-faint)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
 
-        {/* Tab Switcher */}
-        <div className="grid grid-cols-2 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3 sm:px-6 pt-2.5 gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('share');
-              setStatusMessage({ type: null, message: '' });
-            }}
-            className={`pb-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-all ${
-              activeTab === 'share'
-                ? 'border-[var(--accent)] text-[var(--text-normal)]'
-                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-            }`}
-          >
-            <Laptop className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-            <span>Share This Device</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('receive');
-              setStatusMessage({ type: null, message: '' });
-            }}
-            className={`pb-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-all ${
-              activeTab === 'receive'
-                ? 'border-[var(--accent)] text-[var(--text-normal)]'
-                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
-            }`}
-          >
-            <Smartphone className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span>Pair Another Device</span>
-          </button>
-        </div>
-
-        {/* Scrollable Body */}
-        <div className="p-4 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
-          {/* Shared Status Banner */}
-          {statusMessage.message && (
-            <div
-              role="status"
-              aria-live="polite"
-              className={`p-3 rounded-xl text-xs flex items-start gap-2.5 ${
-                statusMessage.type === 'success'
-                  ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/40'
-                  : statusMessage.type === 'error'
-                  ? 'bg-rose-950/60 text-rose-300 border border-rose-800/40'
-                  : 'bg-purple-950/60 text-purple-300 border border-purple-800/40'
+          {/* Mode Tabs */}
+          <div className="px-4 sm:px-5 pt-3 pb-2 bg-[var(--bg-primary)]/50 border-b border-[var(--border-subtle)] flex gap-2 shrink-0">
+            <button
+              type="button"
+              aria-pressed={activeTab === 'share'}
+              onClick={() => {
+                setActiveTab('share');
+                setStatusMessage({ type: null, message: '' });
+              }}
+              className={`touch-target sm:min-h-0 flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition-colors ${
+                activeTab === 'share'
+                  ? 'bg-[var(--accent)] border-[var(--accent)] text-white shadow-sm'
+                  : 'bg-[var(--bg-primary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
               }`}
             >
-              {statusMessage.type === 'success' && <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />}
-              {statusMessage.type === 'error' && <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />}
-              {statusMessage.type === 'info' && <RefreshCw className="w-4 h-4 animate-spin text-purple-400 shrink-0 mt-0.5" />}
-              <span className="leading-relaxed">{statusMessage.message}</span>
-            </div>
-          )}
+              <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Share QR Code</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={activeTab === 'receive'}
+              onClick={() => {
+                setActiveTab('receive');
+                setStatusMessage({ type: null, message: '' });
+              }}
+              className={`touch-target sm:min-h-0 flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition-colors ${
+                activeTab === 'receive'
+                  ? 'bg-[var(--accent)] border-[var(--accent)] text-white shadow-sm'
+                  : 'bg-[var(--bg-primary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Pair This Device</span>
+            </button>
+          </div>
 
-          {/* TAB 1: SHARE THIS DEVICE */}
-          {activeTab === 'share' && (
-            <div className="space-y-4">
-              {/* Cloud Status Bar */}
-              <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap">
-                <div>
-                  <div className="text-xs font-semibold text-[var(--text-normal)]">
-                    {booksCount} {booksCount === 1 ? 'Book' : 'Books'} • {notesCount} {notesCount === 1 ? 'Note' : 'Notes'}
-                  </div>
-                  <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                    {hasTursoConfig
-                      ? 'Turso Cloud E2EE connected & ready to pair'
-                      : hasTursoEndpoint
-                      ? 'Turso Cloud DB pre-connected — enter a Vault Encryption Passphrase below'
-                      : 'Turso Cloud not connected yet (required for live cloud sync)'}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowTursoConfig(v => !v)}
-                  className={`text-[11px] font-mono px-2.5 py-1 rounded-lg border transition-colors flex items-center gap-1 ${
-                    hasTursoConfig
-                      ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/40 hover:bg-emerald-900/60'
-                      : hasTursoEndpoint
-                      ? 'bg-cyan-950/60 text-cyan-300 border-cyan-700/50 hover:bg-cyan-900/60'
-                      : 'bg-amber-950/60 text-amber-300 border-amber-700/50 hover:bg-amber-900/60'
-                  }`}
-                >
-                  <Database className="w-3 h-3" />
-                  <span>{hasTursoConfig ? 'Turso Ready' : hasTursoEndpoint ? 'Set Passphrase' : 'Configure Turso'}</span>
-                </button>
+          {/* Scrollable Body */}
+          <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+            {statusMessage.type && (
+              <div
+                role={statusMessage.type === 'error' ? 'alert' : 'status'}
+                className={`p-3 rounded-xl text-xs flex items-start gap-2 border ${
+                  statusMessage.type === 'success'
+                    ? 'bg-emerald-950/50 border-emerald-700/50 text-emerald-200'
+                    : statusMessage.type === 'error'
+                    ? 'bg-rose-950/50 border-rose-700/50 text-rose-200'
+                    : 'bg-purple-950/40 border-purple-700/40 text-purple-200'
+                }`}
+              >
+                {statusMessage.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+                ) : statusMessage.type === 'error' ? (
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" aria-hidden="true" />
+                )}
+                <span className="leading-relaxed">{statusMessage.message}</span>
               </div>
+            )}
 
-              {/* Inline Quick Turso Cloud Setup */}
-              {(showTursoConfig || !hasTursoConfig) && (
-                <div className="p-4 rounded-xl bg-purple-950/20 border border-purple-700/40 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-xs text-purple-200 flex items-center gap-1.5">
-                      <Database className="w-3.5 h-3.5 text-purple-400" />
-                      {hasTursoEndpoint && !showTursoConfig
-                        ? 'Set Your Vault Encryption Passphrase'
-                        : 'Turso Cloud Vault Credentials'}
-                    </span>
-                    {hasTursoEndpoint && !showTursoConfig ? (
-                      <button
-                        type="button"
-                        onClick={() => setShowTursoConfig(true)}
-                        className="text-[11px] text-cyan-400 hover:underline"
-                      >
-                        Edit DB Credentials
-                      </button>
-                    ) : (
+            {/* TAB 1: SHARE ENCRYPTED OBSYNC2_ QR CODE */}
+            {activeTab === 'share' && (
+              <div className="space-y-4">
+                {hasTursoConfig && !showTursoConfig ? (
+                  <div className="px-3 py-2 rounded-xl bg-emerald-950/30 border border-emerald-800/40 flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 text-emerald-200 min-w-0">
+                      <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        BYOK Turso vault ready ({booksCount} books · {notesCount} notes)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowTursoConfig(true)}
+                      className="text-cyan-300 hover:underline font-mono text-[10px] shrink-0"
+                    >
+                      Edit DB
+                    </button>
+                  </div>
+                ) : (
+                  <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[var(--text-normal)]">
+                        Personal Turso Cloud Credentials (BYOK)
+                      </span>
                       <a
                         href="https://turso.tech"
                         target="_blank"
-                        rel="noreferrer"
-                        className="text-[11px] text-cyan-400 hover:underline"
+                        rel="noopener noreferrer"
+                        className="text-[10px] text-purple-300 hover:underline font-mono"
                       >
-                        Free Turso DB →
+                        Free Turso DB ↗
                       </a>
-                    )}
-                  </div>
-                  <div className="space-y-2">
-                    {(showTursoConfig || !hasTursoEndpoint) && (
-                      <>
-                        <input
-                          type="url"
-                          value={quickTursoUrl}
-                          onChange={e => setQuickTursoUrl(e.target.value)}
-                          placeholder="libsql://your-db-name.turso.io"
-                          className="w-full bg-[var(--bg-primary)] text-white border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-base sm:text-xs font-mono outline-none"
-                        />
-                        <input
-                          type="password"
-                          value={quickTursoToken}
-                          onChange={e => setQuickTursoToken(e.target.value)}
-                          placeholder="Turso Auth Token (eyJ...)"
-                          className="w-full bg-[var(--bg-primary)] text-white border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-base sm:text-xs font-mono outline-none"
-                        />
-                      </>
-                    )}
+                    </div>
+                    <input
+                      type="text"
+                      value={quickTursoUrl}
+                      onChange={(e) => setQuickTursoUrl(e.target.value)}
+                      placeholder="libsql://your-database-name.turso.io"
+                      aria-label="Turso Database URL"
+                      className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-base sm:text-xs font-mono outline-none"
+                    />
+                    <input
+                      type="password"
+                      value={quickTursoToken}
+                      onChange={(e) => setQuickTursoToken(e.target.value)}
+                      placeholder="Turso Auth Token (eyJ…)"
+                      aria-label="Turso Auth Token"
+                      className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-base sm:text-xs font-mono outline-none"
+                    />
                     <input
                       type="password"
                       value={quickPassphrase}
-                      onChange={e => setQuickPassphrase(e.target.value)}
+                      onChange={(e) => setQuickPassphrase(e.target.value)}
                       placeholder="Vault Encryption Passphrase (AES-256-GCM)"
-                      className="w-full bg-[var(--bg-primary)] text-white border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-base sm:text-xs font-mono outline-none"
+                      aria-label="Vault Encryption Passphrase"
+                      className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 text-base sm:text-xs font-mono outline-none"
                     />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveQuickTurso()}
+                      disabled={isProcessing}
+                      className="w-full py-2 px-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs transition-colors"
+                    >
+                      Save BYOK Turso Settings
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleSaveQuickTurso}
-                    disabled={isProcessing}
-                    className="w-full py-2.5 px-4 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs transition-colors"
-                  >
-                    {hasTursoEndpoint && !showTursoConfig ? 'Save Vault Passphrase' : 'Save Turso E2EE Settings'}
-                  </button>
-                </div>
-              )}
+                )}
 
-              {!generatedCode ? (
-                <div className="text-center py-4 space-y-3">
-                  <div className="w-12 h-12 rounded-2xl bg-purple-950/50 border border-purple-700/40 flex items-center justify-center mx-auto text-purple-300">
-                    <QrCode className="w-6 h-6" />
+                {/* Unlock Protection Selector */}
+                <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-faint)] flex items-center gap-1.5">
+                      <Lock className="w-3 h-3 text-purple-400" aria-hidden="true" />
+                      <span>QR Unlock Secret (AES-256-GCM)</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-emerald-400">600k PBKDF2</span>
                   </div>
-                  <div>
-                    <h4 className="font-bold text-sm text-[var(--text-normal)]">
-                      Push Vault &amp; Create Instant Pairing QR / Code
-                    </h4>
-                    <p className="text-[11px] text-[var(--text-muted)] max-w-sm mx-auto mt-1">
-                      Syncs your encrypted books &amp; notes to Turso, then creates a scannable QR code, 1-tap Magic Link, and 6-character code.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={generateNewCode}
-                    disabled={isProcessing}
-                    className="w-full sm:w-auto px-5 py-3 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold text-xs flex items-center justify-center gap-2 mx-auto shadow-md transition-all disabled:opacity-50"
+
+                  <div
+                    role="group"
+                    aria-label="Pairing unlock key mode"
+                    className="grid grid-cols-3 gap-1.5 text-[11px]"
                   >
-                    {isProcessing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                    <span>Push Library &amp; Generate Sync Code</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {/* QR Code + Short Code Card */}
-                  <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-purple-950/40 to-indigo-950/40 border border-purple-500/40 flex flex-col sm:flex-row items-center gap-4">
-                    {qrDataUrl && (
-                      <div className="bg-white p-2 rounded-xl shadow-lg shrink-0">
-                        <img
-                          src={qrDataUrl}
-                          alt="Scan QR code with your phone camera to sync library"
-                          width={148}
-                          height={148}
-                          className="w-36 h-36 block"
+                    {(
+                      [
+                        { id: 'strong16', label: 'Strong 16-Char', sub: '~80-bit auto' },
+                        { id: 'custom', label: 'Custom 12+', sub: 'Your phrase' },
+                        { id: 'pin6', label: '6-Digit PIN', sub: 'Quick scan' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = unlockMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => handleSelectUnlockMode(opt.id)}
+                          className={`touch-target sm:min-h-0 px-2 py-2 rounded-xl border text-center transition-all ${
+                            active
+                              ? 'bg-purple-950/70 border-purple-500 text-white font-semibold shadow-sm'
+                              : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                          }`}
+                        >
+                          <div className="leading-tight">{opt.label}</div>
+                          <div className="text-[10px] font-mono opacity-75 mt-0.5">{opt.sub}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {unlockMode === 'custom' ? (
+                    <div className="space-y-1">
+                      <div className="relative">
+                        <input
+                          type={showCustomSecret ? 'text' : 'password'}
+                          value={customSecret}
+                          onChange={(e) => {
+                            setCustomSecret(e.target.value);
+                            if (encryptedToken) setEncryptedToken('');
+                          }}
+                          minLength={MIN_CUSTOM_LENGTH}
+                          placeholder="Enter at least 12 characters…"
+                          aria-label="Custom pairing passphrase (minimum 12 characters)"
+                          className="w-full bg-[var(--bg-secondary)] text-[var(--text-normal)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg pl-3 pr-9 py-2 font-mono text-base sm:text-xs outline-none"
                         />
-                      </div>
-                    )}
-
-                    <div className="flex-1 text-center sm:text-left space-y-2 min-w-0">
-                      <div className="text-[10px] font-mono uppercase tracking-widest text-purple-300">
-                        Scan QR or Enter Sync Code + PIN
-                      </div>
-                      <div className="flex items-center justify-center sm:justify-start gap-2">
-                        <span className="font-mono text-lg sm:text-xl font-bold tracking-wider text-white select-all">
-                          {generatedCode}
-                        </span>
                         <button
                           type="button"
-                          onClick={() => copyValue(generatedCode, 'code')}
-                          className="p-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-purple-300 border border-purple-500/30"
-                          title="Copy sync code"
-                          aria-label="Copy sync code"
+                          onClick={() => setShowCustomSecret((s) => !s)}
+                          aria-label={showCustomSecret ? 'Hide custom passphrase' : 'Show custom passphrase'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--text-muted)] hover:text-[var(--text-normal)]"
                         >
-                          {copiedField === 'code' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                          {showCustomSecret ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}
                         </button>
                       </div>
-                      {generatedPin && (
-                        <div className="flex items-center justify-center sm:justify-start gap-2">
-                          <span className="text-[10px] font-mono uppercase text-amber-300/90">Secret PIN:</span>
-                          <span className="font-mono text-base font-bold tracking-widest text-amber-200 bg-amber-950/50 border border-amber-600/40 px-2 py-0.5 rounded-md select-all">
-                            {generatedPin}
+                      <div className="flex items-center justify-between text-[10px] font-mono">
+                        <span className={customLen >= MIN_CUSTOM_LENGTH ? 'text-emerald-400' : 'text-amber-300'}>
+                          {customLen >= MIN_CUSTOM_LENGTH
+                            ? '✓ Strong length requirement met'
+                            : `Minimum ${MIN_CUSTOM_LENGTH} characters required`}
+                        </span>
+                        <span className="text-[var(--text-faint)]">{customLen} chars</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)]">
+                      <span className="font-mono text-sm sm:text-base font-bold tracking-wider text-amber-200 select-all truncate">
+                        {generatedSecret}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleRegenerateSecret}
+                          aria-label="Generate a new random unlock code"
+                          title="Generate new random code"
+                          className="p-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-normal)] transition-colors"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void copyValue(generatedSecret, 'secret')}
+                          aria-label="Copy unlock code"
+                          title="Copy unlock code"
+                          className="p-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-amber-300 transition-colors"
+                        >
+                          {copiedField === 'secret' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <label className="flex items-start gap-2 text-[11px] text-[var(--text-muted)] cursor-pointer select-none pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={includeExtras}
+                      onChange={(e) => {
+                        setIncludeExtras(e.target.checked);
+                        if (encryptedToken) setEncryptedToken('');
+                      }}
+                      className="mt-0.5 accent-[var(--accent)] rounded"
+                    />
+                    <span>
+                      Also bundle optional <strong className="text-[var(--text-normal)]">BYOK Gemini API key &amp; theme</strong> inside the encrypted QR
+                    </span>
+                  </label>
+                </div>
+
+                {!encryptedToken || isExpired ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateEncryptedQr()}
+                    disabled={isProcessing}
+                    className="touch-target sm:min-h-0 w-full py-3 px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-md transition-all disabled:opacity-50"
+                  >
+                    {isProcessing ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="w-4 h-4" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isExpired
+                        ? 'QR Expired — Generate Fresh Encrypted QR'
+                        : 'Push Vault & Generate Encrypted QR'}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="p-4 rounded-2xl bg-gradient-to-br from-purple-950/40 to-indigo-950/40 border border-purple-500/40 flex flex-col items-center gap-3 text-center">
+                      {qrDataUrl && (
+                        <div className="bg-white p-2.5 rounded-xl shadow-lg">
+                          <img
+                            src={qrDataUrl}
+                            alt="Encrypted OBSYNC2 pairing QR code"
+                            width={208}
+                            height={208}
+                            className="w-48 h-48 sm:w-52 sm:h-52 block"
+                          />
+                        </div>
+                      )}
+                      <div className="space-y-1 max-w-full">
+                        <div className="text-[10px] font-mono uppercase tracking-widest text-purple-300">
+                          Unlock Code (kept off the QR)
+                        </div>
+                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-950/60 border border-amber-600/40 max-w-full">
+                          <span className="font-mono text-sm font-bold tracking-wider text-amber-200 select-all break-all">
+                            {unlockMode === 'custom' ? '•••••••••••• (your custom phrase)' : activeUnlockDisplay}
                           </span>
                           <button
                             type="button"
-                            onClick={() => copyValue(generatedPin, 'pin')}
-                            className="p-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] text-amber-300 border border-amber-500/30"
-                            title="Copy secret pairing PIN"
-                            aria-label="Copy secret pairing PIN"
+                            onClick={() => void copyValue(activeUnlockDisplay, 'secret')}
+                            aria-label="Copy unlock secret"
+                            className="p-1 text-amber-300 hover:text-amber-100 shrink-0"
                           >
-                            {copiedField === 'pin' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            {copiedField === 'secret' ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
                           </button>
                         </div>
-                      )}
-                      <div className="text-[11px] font-mono text-amber-300/90">
-                        Single-use • Expires in {formatMinutes(expiresIn)} (PIN never sent to relay)
+                        <p className="text-[11px] font-mono text-amber-300/90">
+                          Expires in {formatCountdown(expiresIn)} • Zero server relay (works offline / across regions)
+                        </p>
                       </div>
                     </div>
-                  </div>
 
-                  {/* Primary Share Actions */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => copyValue(magicLinkUrl, 'link')}
-                      className="py-2.5 px-3 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-sm"
-                    >
-                      {copiedField === 'link' ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
-                      <span>{copiedField === 'link' ? 'Magic Link Copied!' : 'Copy 1-Tap Magic Link'}</span>
-                    </button>
-
-                    {typeof navigator !== 'undefined' && typeof navigator.share === 'function' ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <button
                         type="button"
-                        onClick={handleNativeShare}
-                        className="py-2.5 px-3 rounded-xl bg-cyan-950/70 hover:bg-cyan-900/70 border border-cyan-700/50 text-cyan-200 font-semibold text-xs flex items-center justify-center gap-1.5"
+                        onClick={() => void copyValue(magicLinkUrl, 'link')}
+                        className="touch-target sm:min-h-0 py-2.5 px-3 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold text-xs flex items-center justify-center gap-1.5"
                       >
-                        <Share2 className="w-4 h-4" />
-                        <span>Share to Phone</span>
+                        {copiedField === 'link' ? <Check className="w-4 h-4" aria-hidden="true" /> : <Link2 className="w-4 h-4" aria-hidden="true" />}
+                        <span>{copiedField === 'link' ? 'Link Copied!' : 'Copy Encrypted Link'}</span>
                       </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => copyValue(directSyncToken, 'token')}
-                        className="py-2.5 px-3 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium text-xs flex items-center justify-center gap-1.5"
-                      >
-                        {copiedField === 'token' ? <Check className="w-4 h-4 text-emerald-400" /> : <KeyRound className="w-4 h-4" />}
-                        <span>{copiedField === 'token' ? 'Sync Key Copied!' : 'Copy Full Sync Key'}</span>
-                      </button>
-                    )}
+
+                      {typeof navigator !== 'undefined' && typeof navigator.share === 'function' ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleNativeShare()}
+                          className="touch-target sm:min-h-0 py-2.5 px-3 rounded-xl bg-cyan-950/70 hover:bg-cyan-900/70 border border-cyan-700/50 text-cyan-200 font-semibold text-xs flex items-center justify-center gap-1.5"
+                        >
+                          <Share2 className="w-4 h-4" aria-hidden="true" />
+                          <span>Share Link</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void copyValue(encryptedToken, 'token')}
+                          className="touch-target sm:min-h-0 py-2.5 px-3 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium text-xs flex items-center justify-center gap-1.5"
+                        >
+                          {copiedField === 'token' ? (
+                            <Check className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+                          ) : (
+                            <KeyRound className="w-4 h-4" aria-hidden="true" />
+                          )}
+                          <span>{copiedField === 'token' ? 'Key Copied!' : 'Copy OBSYNC2 Key'}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* TAB 2: RECEIVE / PAIR ANOTHER DEVICE */}
-          {activeTab === 'receive' && (
-            <div className="space-y-4">
-              <div className="space-y-1.5">
-                <label htmlFor="sync-code-input" className="text-[11px] font-semibold text-[var(--text-faint)] uppercase block">
-                  Sync Code, Magic Link, or Direct Sync Key
-                </label>
-                <textarea
-                  id="sync-code-input"
-                  rows={2}
-                  value={inputCode}
-                  onChange={(e) => setInputCode(e.target.value)}
-                  placeholder="Enter VLT-XXXX-XXXX, or paste the Magic Link / OBSYNC1_... key"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  className="w-full bg-[var(--bg-primary)] text-white border-2 border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-xl px-3.5 py-2.5 font-mono text-base sm:text-sm outline-none transition-colors resize-none"
-                />
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Case-sensitive keys and full <code className="text-purple-300">#sync=</code> links are preserved automatically.
-                </p>
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="sync-passphrase-input" className="text-[10px] font-semibold text-[var(--text-faint)] uppercase flex items-center gap-1">
-                  <Lock className="w-3 h-3 text-purple-400" />
-                  <span>Secret Pairing PIN (Required for Sync Code; optional for Magic Link)</span>
-                </label>
-                <input
-                  id="sync-passphrase-input"
-                  type="password"
-                  value={customPassphrase}
-                  onChange={(e) => setCustomPassphrase(e.target.value)}
-                  placeholder="Enter 6-character PIN shown on source device"
-                  className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-2 font-mono text-base sm:text-xs focus:outline-none focus:border-[var(--accent)]"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={() => redeemWithInput(inputCode)}
-                disabled={isProcessing || !inputCode.trim()}
-                className="w-full py-3 px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-lg shadow-purple-950/50 transition-all disabled:opacity-50"
-              >
-                {isProcessing ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Pairing &amp; Downloading Library...</span>
-                  </>
-                ) : (
-                  <>
-                    <Download className="w-4 h-4" />
-                    <span>Connect &amp; Download Encrypted Library</span>
-                  </>
                 )}
-              </button>
-            </div>
-          )}
-
-          {/* Zero-Server Offline Encrypted Vault File Transfer (.vaultsync) */}
-          {(onExportVaultFile || onImportVaultFile) && (
-            <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-[var(--text-normal)]">
-                  Offline Encrypted File Transfer (No Turso Needed)
-                </span>
-                <span className="text-[10px] font-mono text-[var(--text-faint)]">.vaultsync</span>
               </div>
-              <input
-                type="password"
-                value={filePassphrase}
-                onChange={e => setFilePassphrase(e.target.value)}
-                placeholder="Passphrase to encrypt/decrypt .vaultsync file"
-                className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] border border-[var(--border-subtle)] rounded-lg px-3 py-2 font-mono text-base sm:text-xs focus:outline-none focus:border-[var(--accent)]"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                {onExportVaultFile && (
+            )}
+
+            {/* TAB 2: RECEIVE / IN-APP QR SCANNER */}
+            {activeTab === 'receive' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={handleExportOfflineFile}
-                    disabled={isProcessing}
-                    className="py-2.5 px-3 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium text-xs flex items-center justify-center gap-1.5"
+                    onClick={() => setIsScannerOpen(true)}
+                    className="touch-target sm:min-h-0 py-3 px-4 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-md transition-all"
                   >
-                    <FileDown className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Export File</span>
+                    <Camera className="w-4 h-4" aria-hidden="true" />
+                    <span>Scan QR with Camera</span>
                   </button>
-                )}
-                {onImportVaultFile && (
-                  <>
+
+                  <button
+                    type="button"
+                    onClick={() => qrImageInputRef.current?.click()}
+                    disabled={isProcessing}
+                    className="touch-target sm:min-h-0 py-3 px-4 rounded-xl bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-semibold text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                  >
+                    <ImageUp className="w-4 h-4 text-purple-400" aria-hidden="true" />
+                    <span>Upload QR Image</span>
+                  </button>
+                  <input
+                    ref={qrImageInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => void handleUploadQrImage(e)}
+                    className="hidden"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="sync-code-input" className="text-[11px] font-semibold text-[var(--text-faint)] uppercase">
+                      Encrypted Pairing Link or OBSYNC2 Key
+                    </label>
+                    {detectedEncrypted && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-700/50">
+                        OBSYNC2 Locked
+                      </span>
+                    )}
+                  </div>
+                  <textarea
+                    id="sync-code-input"
+                    rows={2}
+                    value={inputCode}
+                    onChange={(e) => setInputCode(e.target.value)}
+                    placeholder="Scan a QR above, or paste https://…/#sync=OBSYNC2_…"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-xl px-3 py-2 font-mono text-base sm:text-xs outline-none transition-colors resize-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="sync-unlock-input" className="text-[11px] font-semibold text-[var(--text-faint)] uppercase flex items-center gap-1.5">
+                    <Lock className="w-3 h-3 text-amber-400" aria-hidden="true" />
+                    <span>Unlock Code / Passphrase / 6-Digit PIN</span>
+                  </label>
+                  <div className="relative">
                     <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".vaultsync,.json"
-                      className="hidden"
-                      onChange={handleImportOfflineFile}
+                      ref={unlockInputRef}
+                      id="sync-unlock-input"
+                      type={showUnlockInput ? 'text' : 'password'}
+                      value={unlockInput}
+                      onChange={(e) => setUnlockInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing && inputCode.trim()) {
+                          void handleRedeem();
+                        }
+                      }}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      placeholder="XXXX-XXXX-XXXX-XXXX, custom phrase, or 6-digit PIN"
+                      className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-xl pl-3 pr-9 py-2.5 font-mono text-base sm:text-xs outline-none"
                     />
                     <button
                       type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={isProcessing}
-                      className="py-2.5 px-3 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium text-xs flex items-center justify-center gap-1.5"
+                      onClick={() => setShowUnlockInput((s) => !s)}
+                      aria-label={showUnlockInput ? 'Hide unlock code' : 'Show unlock code'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--text-muted)] hover:text-[var(--text-normal)]"
                     >
-                      <FileUp className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>Import File</span>
+                      {showUnlockInput ? <EyeOff className="w-3.5 h-3.5" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5" aria-hidden="true" />}
                     </button>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+                  </div>
+                </div>
 
-        {/* Footer */}
-        <div className="px-4 sm:px-6 py-2.5 bg-[var(--bg-secondary)] border-t border-[var(--border-subtle)] flex items-center justify-between text-[10px] text-[var(--text-faint)] font-mono shrink-0">
-          <span>AES-256-GCM Zero-Knowledge</span>
-          <span>QR • Magic Link • Relay • File</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRedeem()}
+                  disabled={isProcessing || !inputCode.trim()}
+                  className="touch-target sm:min-h-0 w-full py-3 px-4 rounded-xl bg-[var(--accent)] hover:opacity-90 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-lg transition-all disabled:opacity-50"
+                >
+                  {isProcessing ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>Decrypting &amp; Pulling Vault…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-4 h-4" aria-hidden="true" />
+                      <span>Decrypt &amp; Pair Vault</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {/* Zero-Server Offline Encrypted Vault File Transfer (.vaultsync) */}
+            {(onExportVaultFile || onImportVaultFile) && (
+              <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-[var(--text-normal)] flex items-center gap-1.5">
+                    <Upload className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
+                    <span>Offline Encrypted Archive (No Turso Needed)</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-[var(--text-faint)]">.vaultsync</span>
+                </div>
+                <input
+                  type="password"
+                  value={filePassphrase}
+                  onChange={(e) => setFilePassphrase(e.target.value)}
+                  placeholder="Passphrase to encrypt/decrypt .vaultsync file"
+                  aria-label="Passphrase for offline vaultsync file"
+                  className="w-full bg-[var(--bg-primary)] text-[var(--text-normal)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-3 py-2 font-mono text-base sm:text-xs outline-none"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  {onExportVaultFile && (
+                    <button
+                      type="button"
+                      onClick={() => void handleExportOfflineFile()}
+                      disabled={isProcessing}
+                      className="touch-target sm:min-h-0 py-2 px-3 rounded-xl bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                    >
+                      <FileDown className="w-3.5 h-3.5 text-purple-400" aria-hidden="true" />
+                      <span>Export .vaultsync</span>
+                    </button>
+                  )}
+                  {onImportVaultFile && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => vaultFileInputRef.current?.click()}
+                        disabled={isProcessing}
+                        className="touch-target sm:min-h-0 py-2 px-3 rounded-xl bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                      >
+                        <FileUp className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                        <span>Import .vaultsync</span>
+                      </button>
+                      <input
+                        ref={vaultFileInputRef}
+                        type="file"
+                        accept=".vaultsync,.json"
+                        onChange={(e) => void handleImportOfflineFile(e)}
+                        className="hidden"
+                      />
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
-    </div>
+
+      <QrScannerModal
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        onDetected={handleQrValueCaptured}
+      />
+    </>
   );
 };

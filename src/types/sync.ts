@@ -1,8 +1,12 @@
+import type { WorkspaceSettings } from './workspace';
+
 export interface SyncCodePayload {
   version: number;
   tursoUrl: string;
   tursoAuthToken: string;
   encryptionPassphrase: string;
+  geminiApiKey?: string;
+  theme?: WorkspaceSettings['theme'];
   createdAt: number;
   expiresAt: number;
   librarySummary?: {

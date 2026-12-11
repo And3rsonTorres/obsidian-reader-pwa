@@ -4,10 +4,10 @@ import { encodeDirectSyncCode } from '@/lib/turso/tursoClient';
 export const IS_WRITER_APP = process.env.NEXT_PUBLIC_APP_MODE === 'writer';
 
 export const READER_APP_URL =
-  (process.env.NEXT_PUBLIC_READER_APP_URL || 'https://obsidian-reader-pwa.vercel.app').replace(/\/+$/, '');
+  (process.env.NEXT_PUBLIC_READER_APP_URL || 'https://lunaris-reader.vercel.app').replace(/\/+$/, '');
 
 export const WRITER_APP_URL =
-  (process.env.NEXT_PUBLIC_WRITER_APP_URL || 'https://obsidian-writer-pwa.vercel.app').replace(/\/+$/, '');
+  (process.env.NEXT_PUBLIC_WRITER_APP_URL || 'https://solis-writer.vercel.app').replace(/\/+$/, '');
 
 export interface SolisReflectionPayload {
   bookId?: string;

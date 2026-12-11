@@ -34,6 +34,7 @@ interface SettingsModalProps {
   onSyncTurso?: (url: string, token: string, passphrase: string) => Promise<{ success: boolean; message: string }>;
   onPullTurso?: (url: string, token: string, passphrase: string) => Promise<{ success: boolean; message: string }>;
   onOpenDeviceSync?: () => void;
+  onOpenWhatsNew?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -45,7 +46,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onExportVaultZip,
   onSyncTurso,
   onPullTurso,
-  onOpenDeviceSync
+  onOpenDeviceSync,
+  onOpenWhatsNew
 }) => {
   const [tursoUrl, setTursoUrl] = useState(settings.tursoUrl || '');
   const [tursoToken, setTursoToken] = useState(settings.tursoAuthToken || '');
@@ -160,7 +162,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Palette className="w-4 h-4 text-purple-400 shrink-0" />
             <h2 className="text-base font-bold text-[var(--text-normal)] truncate">Preferences &amp; Database Settings</h2>
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-muted)] shrink-0">
-              v{process.env.NEXT_PUBLIC_APP_VERSION || '0.2.0'}
+              v{process.env.NEXT_PUBLIC_APP_VERSION || '0.3.0'}
             </span>
           </div>
           <button
@@ -354,7 +356,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* CROSS-DEVICE VAULT SYNC (PAIR WITH CODE) */}
+          {/* CROSS-DEVICE VAULT SYNC (ENCRYPTED QR PAIRING) */}
           <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -362,11 +364,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span className="font-bold text-sm text-[var(--text-normal)]">Cross-Device Vault Pairing</span>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/60 text-purple-300 border border-purple-800/40">
-                Sync Code
+                Encrypted QR
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-              Generate a 6-character code on this device to quickly link your phone, tablet, or another computer and download all your books and notes without typing complex URLs or database tokens.
+              Generate a self-contained AES-256-GCM encrypted QR code and expiring <code>#sync=</code> link protected by a 16-character key, custom passphrase, or 6-digit PIN—then scan it right inside the app camera or upload a QR screenshot.
             </p>
             <button
               onClick={() => {
@@ -377,7 +379,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-purple-400" />
-                <span className="font-semibold">Open Device Sync / Pair with Code</span>
+                <span className="font-semibold">Open Device Sync / Pair with QR</span>
               </div>
               <span className="text-xs">↗</span>
             </button>
@@ -427,25 +429,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[var(--text-normal)]">
-                  <span>v{process.env.NEXT_PUBLIC_APP_VERSION || '0.2.0'}</span>
+                  <span>v{process.env.NEXT_PUBLIC_APP_VERSION || '0.3.0'}</span>
                   <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-[var(--bg-tertiary)] text-[var(--text-muted)]">
                     build {process.env.NEXT_PUBLIC_APP_BUILD || 'local'}
                   </span>
                 </div>
                 <div className="text-[11px] font-mono text-[var(--text-faint)]">
-                  Cache {process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v10'}
+                  Cache {process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v15'}
                 </div>
               </div>
 
-              <button
-                type="button"
-                disabled={isRefreshingApp}
-                onClick={handleRefreshApp}
-                className="touch-target sm:min-w-0 sm:min-h-0 px-3 py-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-60"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 text-purple-400 ${isRefreshingApp ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>{isRefreshingApp ? 'Refreshing...' : 'Refresh App'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                {onOpenWhatsNew && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenWhatsNew();
+                    }}
+                    className="touch-target sm:min-w-0 sm:min-h-0 px-3 py-1.5 rounded-lg bg-purple-950/40 hover:bg-purple-900/50 border border-purple-500/40 text-purple-200 font-medium flex items-center gap-1.5 transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-purple-300" aria-hidden="true" />
+                    <span>What&apos;s New</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isRefreshingApp}
+                  onClick={handleRefreshApp}
+                  className="touch-target sm:min-w-0 sm:min-h-0 px-3 py-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-purple-400 ${isRefreshingApp ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>{isRefreshingApp ? 'Refreshing...' : 'Refresh App'}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

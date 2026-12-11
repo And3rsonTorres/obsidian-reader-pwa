@@ -88,6 +88,7 @@ import { HabitMeter } from '@/components/habits/HabitMeter';
 import { StreakInfographicCard } from '@/components/habits/StreakInfographicCard';
 import { DeviceSyncModal } from '@/components/modals/DeviceSyncModal';
 import { SettingsModal } from '@/components/modals/SettingsModal';
+import { PwaUpdateManager } from '@/components/pwa/PwaUpdateManager';
 
 type WriterView = 'studio' | 'habits';
 
@@ -129,6 +130,7 @@ export const StandaloneWriterApp: React.FC = () => {
   const [syncInitialCode, setSyncInitialCode] = useState('');
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isStreakModalOpen, setIsStreakModalOpen] = useState(false);
+  const [isWhatsNewOpen, setIsWhatsNewOpen] = useState(false);
 
   const settingsRef = useRef<WorkspaceSettings>({ ...defaultSettings, theme: 'solis-light' });
   const booksRef = useRef<Book[]>([]);
@@ -931,6 +933,9 @@ export const StandaloneWriterApp: React.FC = () => {
         onUpdateSettings={async (newSettings) => {
           settingsRef.current = newSettings;
           setSettings(newSettings);
+          if (newSettings.theme) {
+            applyThemeToDocument(newSettings.theme);
+          }
           await dbSaveSettings(newSettings);
           if (newSettings.tursoUrl && newSettings.tursoAuthToken && newSettings.encryptionPassphrase) {
             setIsTursoConnected(true);
@@ -987,6 +992,7 @@ export const StandaloneWriterApp: React.FC = () => {
           setIsSettingsOpen(false);
           setIsDeviceSyncOpen(true);
         }}
+        onOpenWhatsNew={() => setIsWhatsNewOpen(true)}
       />
 
       <StreakInfographicCard
@@ -994,6 +1000,13 @@ export const StandaloneWriterApp: React.FC = () => {
         goal={habitGoal}
         isOpen={isStreakModalOpen}
         onClose={() => setIsStreakModalOpen(false)}
+      />
+
+      <PwaUpdateManager
+        appName="Solis"
+        isChangelogOpen={isWhatsNewOpen}
+        onOpenChangelog={() => setIsWhatsNewOpen(true)}
+        onCloseChangelog={() => setIsWhatsNewOpen(false)}
       />
     </div>
   );

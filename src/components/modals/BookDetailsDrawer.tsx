@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X, 
   Sparkles, 
@@ -20,13 +20,21 @@ import {
   Clock,
   Bookmark,
   Star,
-  Feather
+  Feather,
+  Download,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { Book, BookHighlight, ReadingStatus } from '@/types/book';
 import { generateBookSummary, BookSummaryResult } from '@/lib/ai/summaryService';
 import { generateLiteratureNote } from '@/lib/notes/literatureNoteGenerator';
+import {
+  buildBookReflectionsMarkdown,
+  findLinkedBookReflections,
+} from '@/lib/notes/bookReflectionExport';
 import { generateFlashcardsFromBook } from '@/lib/spacedRepetition/flashcardGenerator';
 import { VaultNote } from '@/types/vault';
+import { WritingEntry } from '@/types/writing';
 import { Flashcard } from '@/types/flashcard';
 import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 import { BookCoverImage } from '@/components/common/BookCoverImage';
@@ -40,11 +48,14 @@ interface BookDetailsDrawerProps {
   onClose: () => void;
   book: Book | null;
   highlights?: BookHighlight[];
+  writingEntries?: WritingEntry[];
+  notes?: VaultNote[];
   geminiApiKey?: string;
   onSaveBook: (updated: Book) => Promise<void>;
   onExportNote: (note: VaultNote) => void;
   onAddFlashcards: (cards: Flashcard[]) => void;
   onOpenReader: (book: Book) => void;
+  onOpenVaultNote?: (noteId: string) => void;
   onReflectInSolis?: (payload: SolisReflectionPayload) => void;
 }
 
@@ -53,25 +64,37 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
   onClose,
   book,
   highlights = [],
+  writingEntries = [],
+  notes = [],
   geminiApiKey,
   onSaveBook,
   onExportNote,
   onAddFlashcards,
   onOpenReader,
+  onOpenVaultNote,
   onReflectInSolis
 }) => {
   const [summaryResult, setSummaryResult] = useState<BookSummaryResult | null>(null);
   const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
   const [hasExportedNote, setHasExportedNote] = useState(false);
   const [hasGeneratedCards, setHasGeneratedCards] = useState(false);
-  const [activeTab, setActiveTab] = useState<'summary' | 'synopsis' | 'highlights'>('summary');
+  const [hasExportedMarkdown, setHasExportedMarkdown] = useState(false);
+  const [activeTab, setActiveTab] = useState<'summary' | 'synopsis' | 'highlights' | 'reflections'>('summary');
+  const [expandedReflectionIds, setExpandedReflectionIds] = useState<Record<string, boolean>>({});
   const [coverError, setCoverError] = useState(false);
+
+  const linkedReflections = useMemo(
+    () => (book ? findLinkedBookReflections(book, writingEntries, notes) : []),
+    [book, writingEntries, notes]
+  );
 
   // Synchronize book's existing summary / takeaways if present
   useEffect(() => {
     if (book) {
       setHasExportedNote(false);
       setHasGeneratedCards(false);
+      setHasExportedMarkdown(false);
+      setExpandedReflectionIds({});
       setCoverError(false);
 
       if (book.summary && book.keyTakeaways && book.keyTakeaways.length > 0) {
@@ -143,6 +166,24 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
     );
     onAddFlashcards(cards);
     setHasGeneratedCards(true);
+  };
+
+  const handleExportMarkdown = () => {
+    const { filename, markdown } = buildBookReflectionsMarkdown(book, bookHighlights, linkedReflections);
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setHasExportedMarkdown(true);
+  };
+
+  const toggleReflectionExpanded = (id: string) => {
+    setExpandedReflectionIds(prev => ({ ...prev, [id]: !prev[id] }));
   };
 
   const isBlobUrl = Boolean(book.coverUrl && book.coverUrl.startsWith('blob:'));
@@ -273,11 +314,12 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
             </button>
           </div>
 
-          {/* Subview Tabs: Summary / Synopsis / Highlights */}
-          <div className="flex items-center border-b border-[var(--border-subtle)] gap-2 text-xs">
+          {/* Subview Tabs: Summary / Synopsis / Highlights / Reflections */}
+          <div className="flex items-center border-b border-[var(--border-subtle)] gap-3 text-xs overflow-x-auto no-scrollbar">
             <button
+              type="button"
               onClick={() => setActiveTab('summary')}
-              className={`pb-2.5 px-1 font-semibold flex items-center gap-1.5 transition-colors border-b-2 ${
+              className={`pb-2.5 px-1 font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
                 activeTab === 'summary'
                   ? 'border-[var(--accent)] text-[var(--text-normal)]'
                   : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -288,8 +330,9 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={() => setActiveTab('synopsis')}
-              className={`pb-2.5 px-1 font-semibold flex items-center gap-1.5 transition-colors border-b-2 ${
+              className={`pb-2.5 px-1 font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
                 activeTab === 'synopsis'
                   ? 'border-[var(--accent)] text-[var(--text-normal)]'
                   : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -300,8 +343,9 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={() => setActiveTab('highlights')}
-              className={`pb-2.5 px-1 font-semibold flex items-center gap-1.5 transition-colors border-b-2 ${
+              className={`pb-2.5 px-1 font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
                 activeTab === 'highlights'
                   ? 'border-[var(--accent)] text-[var(--text-normal)]'
                   : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -309,6 +353,19 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
             >
               <Bookmark className="w-3.5 h-3.5 text-emerald-400" />
               <span>Highlights ({bookHighlights.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('reflections')}
+              className={`pb-2.5 px-1 font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                activeTab === 'reflections'
+                  ? 'border-[var(--accent)] text-[var(--text-normal)]'
+                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+              }`}
+            >
+              <Feather className="w-3.5 h-3.5 text-amber-400" />
+              <span>Reflections ({linkedReflections.length})</span>
             </button>
           </div>
 
@@ -445,6 +502,172 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
                 <p className="py-8 text-center text-xs text-[var(--text-muted)]">
                   No highlights saved yet. Highlight passages in the reader to collect them here.
                 </p>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: LINKED REFLECTIONS & NOTES */}
+          {activeTab === 'reflections' && (
+            <div className="space-y-3 animate-in fade-in">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold text-[var(--text-normal)]">
+                  Linked Reflections &amp; Notes ({linkedReflections.length})
+                </h4>
+                <button
+                  type="button"
+                  onClick={handleExportMarkdown}
+                  className={`touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 transition-colors ${
+                    hasExportedMarkdown
+                      ? 'bg-emerald-950/70 border-emerald-700/60 text-emerald-300'
+                      : 'bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-normal)]'
+                  }`}
+                >
+                  {hasExportedMarkdown ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                  )}
+                  <span>
+                    {hasExportedMarkdown
+                      ? 'Downloaded .md'
+                      : 'Export Highlights & Reflections (.md)'}
+                  </span>
+                </button>
+              </div>
+
+              {linkedReflections.length > 0 ? (
+                <div className="space-y-2.5">
+                  {linkedReflections.map((item) => {
+                    const isExpanded = Boolean(expandedReflectionIds[item.id]);
+                    return (
+                      <article
+                        key={item.id}
+                        className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-xs space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                                item.source === 'solis'
+                                  ? 'bg-amber-950/60 border-amber-700/50 text-amber-300'
+                                  : 'bg-purple-950/60 border-purple-700/50 text-purple-300'
+                              }`}
+                            >
+                              {item.source === 'solis' ? 'Solis Reflection' : 'Vault Note'}
+                            </span>
+                            {item.source === 'solis' && typeof item.score === 'number' && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-emerald-950/50 border border-emerald-800/40 text-emerald-300">
+                                {item.score}/100{item.gradeLabel ? ` · ${item.gradeLabel}` : ''}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-[var(--text-faint)] font-mono shrink-0">
+                            {item.dateLabel ? `${item.dateLabel} · ` : ''}
+                            {item.wordCount} {item.wordCount === 1 ? 'word' : 'words'}
+                          </span>
+                        </div>
+
+                        <h5 className="font-semibold text-[var(--text-normal)] leading-snug">
+                          {item.title}
+                        </h5>
+
+                        {isExpanded ? (
+                          <p className="text-[var(--text-normal)] leading-relaxed whitespace-pre-wrap break-words bg-[var(--bg-secondary)]/70 p-2.5 rounded-lg border border-[var(--border-subtle)]/70">
+                            {item.content}
+                          </p>
+                        ) : (
+                          <p className="text-[var(--text-muted)] leading-relaxed">
+                            {item.excerpt}
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() => toggleReflectionExpanded(item.id)}
+                            className="touch-target sm:min-w-0 sm:min-h-0 px-2 py-1 rounded-md bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium flex items-center gap-1 transition-colors"
+                          >
+                            {isExpanded ? (
+                              <>
+                                <ChevronUp className="w-3 h-3" aria-hidden="true" />
+                                <span>Collapse</span>
+                              </>
+                            ) : (
+                              <>
+                                <ChevronDown className="w-3 h-3" aria-hidden="true" />
+                                <span>Expand</span>
+                              </>
+                            )}
+                          </button>
+
+                          {item.noteId && onOpenVaultNote && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onOpenVaultNote(item.noteId!);
+                              }}
+                              className="touch-target sm:min-w-0 sm:min-h-0 px-2 py-1 rounded-md bg-purple-950/50 hover:bg-purple-900/50 border border-purple-700/40 text-purple-200 font-medium flex items-center gap-1 transition-colors"
+                            >
+                              <FileText className="w-3 h-3" aria-hidden="true" />
+                              <span>Open in Vault</span>
+                            </button>
+                          )}
+
+                          {onReflectInSolis && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onReflectInSolis({
+                                  bookId: book.id,
+                                  bookTitle: book.title,
+                                  bookAuthor: book.author,
+                                  resumeSpot: formatResumeSpot(book),
+                                  progressPct: Math.round((book.progress || 0) * 100),
+                                  isFinished: getEffectiveReadingStatus(book) === 'finished',
+                                  source: 'details',
+                                });
+                              }}
+                              className="touch-target sm:min-w-0 sm:min-h-0 px-2 py-1 rounded-md bg-amber-950/60 hover:bg-amber-900/60 border border-amber-700/40 text-amber-200 font-medium flex items-center gap-1 transition-colors"
+                            >
+                              <Feather className="w-3 h-3" aria-hidden="true" />
+                              <span>Continue in Solis</span>
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="py-8 px-4 rounded-xl bg-[var(--bg-primary)] border border-dashed border-[var(--border-subtle)] text-center space-y-3">
+                  <p className="text-xs text-[var(--text-muted)]">
+                    No linked Solis reflections or <code>[[{book.title}]]</code> vault notes yet.
+                  </p>
+                  {onReflectInSolis && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onReflectInSolis({
+                          bookId: book.id,
+                          bookTitle: book.title,
+                          bookAuthor: book.author,
+                          resumeSpot: formatResumeSpot(book),
+                          progressPct: Math.round((book.progress || 0) * 100),
+                          isFinished: getEffectiveReadingStatus(book) === 'finished',
+                          source: 'details',
+                        });
+                      }}
+                      className="touch-target sm:min-h-0 px-3.5 py-1.5 rounded-lg bg-amber-950/70 hover:bg-amber-900/70 border border-amber-600/50 text-amber-200 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Feather className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Write First Reflection in Solis</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}

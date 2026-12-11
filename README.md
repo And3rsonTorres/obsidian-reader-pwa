@@ -35,6 +35,7 @@ Two local-first, offline-capable Progressive Web Apps designed as a calm reading
 - **Privacy-Safe `#reflect=` Handoff:** Book titles, locations, and quotes travel strictly inside the URL `#hash` fragment (scrubbed immediately on arrival, never sent to HTTP logs, and functional even without cloud sync).
 - **Smart Swap Navigation:** Opens in the **same tab** on mobile viewports and installed standalone PWAs for a native app-switch feel, and in a **new tab** on desktop browsers so you can keep Lunaris and Solis side by side.
 - **Non-Destructive Solis Landing:** Creates a fresh `Reflection on <Book>` WIP draft pre-seeded with the quote + `[[Book]]` wikilink, presents 3 one-tap starter prompt chips, includes a **Back to Lunaris** button, and never overwrites earlier unsaved WIP drafts.
+- **Linked Reflections Tab & Markdown Export (`v0.3.0`):** `BookDetailsDrawer` includes a **Reflections** tab listing deduplicated Solis reflections and `[[wikilink]]` vault notes referencing the book—with inline expand/collapse, quick open in Vault or Solis, and 1-click **Export Highlights & Reflections (`.md`)** download.
 
 ### 📚 2. Smart Library Organization, Reading Status & Favorites
 - **Reading Status Shelves:** Auto-derives `Want to Read` (`0%`), `Reading Now` (`1–95%`), and `Finished` (`≥96%`) from your reading progress, with 1-tap manual status override inside `BookDetailsDrawer` and swipeable scroll-snap filter pills (`All Books`, `Reading Now`, `Want to Read`, `Finished`, `★ Favorites`).
@@ -57,10 +58,11 @@ Two local-first, offline-capable Progressive Web Apps designed as a calm reading
 - **Stylometric Coaching & Critique Lens:** Real-time **Clarity**, **Cadence**, and **Voice** scoring, surgical rewrite hints, and non-mutating CSS Custom Highlight API overlays (`::highlight`) for passive voice, hedges, and crutch words.
 - **Multi-Draft Auto-Save & Exports:** 600ms debounced IndexedDB WIP auto-save across multiple drafts, Linked Lunaris Citations Drawer, Daily Writing Quests, RPG craft leveling (`Lv.1`–`Lv.10`), and 1-click `.md`, `.html`, and `Print / PDF` export.
 
-### 🔒 6. Pure BYOK Security, Encrypted Turso Vault & Hardened Pairing
+### 🔒 6. Pure BYOK Security, Encrypted `OBSYNC2_` QR Pairing & Controlled PWA Updates
 - **Pure BYOK (Zero Shared Server Keys):** All cloud sync and optional Gemini AI features run strictly with your own personal Turso URL/token and Gemini API key entered in Settings—server-side fallback keys are disabled so no unauthenticated visitor can access a shared database or consume server AI quota.
 - **Client-Side AES-256-GCM Encryption:** Notes, book metadata, chunked binary book files (512 KB chunks with per-chunk random IVs and AAD authentication), highlights, habit logs, and Solis writing state are encrypted in Web Workers using Web Crypto `AES-256-GCM` + `PBKDF2-SHA256` (`600,000` iterations for v2 payloads, backward-compatible with v1).
-- **Hardened Cross-Device Pairing & Sanitized Rendering:** Burn-after-read pairing codes generated via `crypto.getRandomValues()` with an independent out-of-band Secret PIN (never sent to the relay), expiring `#sync=` / `#handoff=` tokens, native Sanitizer API (`setHTML`) + lazy DOMPurify fallback for EPUB/Markdown rendering, ZIP-bomb guards, Fetch Metadata isolation, and strict CSP/COOP/CORP/Permissions-Policy headers.
+- **Serverless `OBSYNC2_` Encrypted QR & In-App Scanner (`v0.3.0`):** Cross-device pairing generates a self-contained, 10-minute expiring `OBSYNC2_` AES-256-GCM payload (`PBKDF2-HMAC-SHA256`, 600,000 iterations) with selectable unlock secrets (**Strong 16-Char Auto**, **Custom 12+ Chars**, or **6-Digit Quick PIN**) and an opt-in checkbox to include your BYOK Gemini API key and theme. The built-in scanner (`BarcodeDetector` with lazy `jsqr` fallback, camera toggle, and QR screenshot upload) keeps standalone mobile PWAs inside their own isolated IndexedDB storage; the legacy `/api/device-sync` relay is retired (`410 Gone`).
+- **Sanitized Rendering & Controlled PWA Updates (`v0.3.0`):** Native Sanitizer API (`setHTML`) + lazy DOMPurify fallback for EPUB/Markdown rendering, ZIP-bomb guards, Fetch Metadata isolation, strict CSP/COOP/CORP/Permissions-Policy (`camera=(self)`) headers, and controlled Service Worker updates with an in-app **Update ready — Refresh** prompt and **What's New** dialog. See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 
 ---
 
@@ -70,8 +72,8 @@ Two local-first, offline-capable Progressive Web Apps designed as a calm reading
 | --- | --- |
 | Framework | Next.js `16.4.6` (App Router, Turbopack, Cache Components) & React `19.3` |
 | Styling | Tailwind CSS `4`, CSS custom properties (`lunaris-dark`, `solis-light`, and 6 additional themes) |
-| Local Storage & Offline | IndexedDB (`idb-keyval`), Service Worker (`public/sw.js` — `lunaris-solis-v14`), Web App Manifests |
-| Media & Document Engines | `pdfjs-dist` `6.5`, `JSZip`, HTML5 Audio + MediaSession API, `temporal-polyfill` |
+| Local Storage & Offline | IndexedDB (`idb-keyval`), Service Worker (`public/sw.js` — `lunaris-solis-v15`), Web App Manifests |
+| Media & Document Engines | `pdfjs-dist` `6.5`, `JSZip`, `jsqr` (lazy fallback), HTML5 Audio + MediaSession API, `temporal-polyfill` |
 | Security & Sanitization | Native Sanitizer API (`setHTML`) + lazy `dompurify`, strict CSP/COOP/CORP/Permissions-Policy, Fetch Metadata guards |
 | Cloud Sync & Crypto | `@libsql/client/web` (BYOK Turso LibSQL), Web Crypto API (`AES-256-GCM` + `PBKDF2` 600k) in Web Workers |
 | Optional AI Features | BYOK Google Gemini API (`/api/gemini`, `/api/gemini/tts`, `/api/gemini/transcribe` — user key required) |
@@ -148,3 +150,10 @@ Open [http://localhost:3000](http://localhost:3000) for **Lunaris** and [http://
 | `Ctrl/Cmd + N` | Create New Markdown Note |
 | `Arrow Left / Right` | Previous / Next page or chapter |
 | `Space` | Play / Pause Audiobook |
+
+---
+
+## 📄 Security & License
+
+- **Security:** See [SECURITY.md](SECURITY.md) for the Pure BYOK threat model and private vulnerability reporting via GitHub Security Advisories.
+- **License:** Released under the [MIT License](LICENSE).

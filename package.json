@@ -1,6 +1,6 @@
 {
   "name": "obsidian-reader-pwa",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -16,6 +16,7 @@
     "dompurify": "^3.5.1",
     "idb-keyval": "^6.3.0",
     "invokers-polyfill": "^1.0.4",
+    "jsqr": "^1.4.0",
     "jszip": "^3.10.2",
     "lucide-react": "^1.73.0",
     "next": "16.4.6",

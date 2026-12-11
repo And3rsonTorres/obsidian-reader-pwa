@@ -1060,3 +1060,109 @@ export function decodeDirectSyncCode(rawInput: string): SyncCodePayload | null {
     return null;
   }
 }
+
+interface EncryptedSyncEnvelope {
+  v: number;
+  s: string;
+  iv: string;
+  ct: string;
+}
+
+const ENCRYPTED_SYNC_PREFIX = 'OBSYNC2_';
+
+function toBase64UrlString(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  return uint8ToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64UrlString(token: string): string {
+  let base64 = token.replace(/-/g, '+').replace(/_/g, '/');
+  while (base64.length % 4) {
+    base64 += '=';
+  }
+  const binary = typeof atob === 'function' ? atob(base64) : Buffer.from(base64, 'base64').toString('binary');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+export function isEncryptedSyncToken(rawInput: string): boolean {
+  const extracted = extractSyncTokenFromInput(rawInput);
+  return extracted.startsWith(ENCRYPTED_SYNC_PREFIX) && extracted.length > ENCRYPTED_SYNC_PREFIX.length + 16;
+}
+
+/**
+ * Encrypts a SyncCodePayload with AES-256-GCM + PBKDF2-HMAC-SHA256 (600,000 iterations)
+ * into a self-contained, serverless, cold-start-proof OBSYNC2_ token safe for QR codes and #sync= hash links.
+ */
+export async function encodeEncryptedSyncCode(
+  payload: SyncCodePayload,
+  unlockSecret: string
+): Promise<string> {
+  const secret = unlockSecret.trim();
+  if (!secret) {
+    throw new Error('An unlock code or passphrase is required to encrypt the pairing QR.');
+  }
+  const encrypted = await workerEncryptData(payload, secret);
+  const envelope: EncryptedSyncEnvelope = {
+    v: encrypted.version || 2,
+    s: encrypted.salt,
+    iv: encrypted.iv,
+    ct: encrypted.ciphertext,
+  };
+  return `${ENCRYPTED_SYNC_PREFIX}${toBase64UrlString(JSON.stringify(envelope))}`;
+}
+
+/**
+ * Decrypts an OBSYNC2_ pairing token using the user's out-of-band unlock secret and strictly enforces expiresAt.
+ */
+export async function decodeEncryptedSyncCode(
+  rawInput: string,
+  unlockSecret: string
+): Promise<SyncCodePayload> {
+  const extracted = extractSyncTokenFromInput(rawInput);
+  if (!extracted.startsWith(ENCRYPTED_SYNC_PREFIX)) {
+    throw new Error('Not a valid encrypted OBSYNC2 pairing token.');
+  }
+  const secret = unlockSecret.trim();
+  if (!secret) {
+    throw new Error('Enter the unlock code or passphrase shown on your other device.');
+  }
+
+  let envelope: Partial<EncryptedSyncEnvelope>;
+  try {
+    envelope = JSON.parse(fromBase64UrlString(extracted.slice(ENCRYPTED_SYNC_PREFIX.length))) as Partial<EncryptedSyncEnvelope>;
+  } catch {
+    throw new Error('Pairing QR or link appears corrupted. Try scanning or copying it again.');
+  }
+
+  if (!envelope?.ct || !envelope?.iv || !envelope?.s) {
+    throw new Error('Incomplete encrypted pairing payload.');
+  }
+
+  const encrypted: EncryptedPayload = {
+    ciphertext: envelope.ct,
+    iv: envelope.iv,
+    salt: envelope.s,
+    version: Number(envelope.v) || 2,
+  };
+
+  let parsed: SyncCodePayload;
+  try {
+    parsed = await workerDecryptData<SyncCodePayload>(encrypted, secret);
+  } catch {
+    throw new Error('Incorrect unlock code or passphrase. Double-check the code on your primary device and try again.');
+  }
+
+  if (!parsed || !parsed.tursoUrl || !parsed.tursoAuthToken || !parsed.encryptionPassphrase) {
+    throw new Error('Decrypted pairing payload is missing required vault credentials.');
+  }
+  if (parsed.tursoUrl.trim() === MANAGED_TURSO_URL) {
+    throw new Error('Legacy server-managed vaults are disabled in Pure BYOK mode.');
+  }
+  if (typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) && Date.now() > parsed.expiresAt) {
+    throw new Error('This encrypted pairing QR / link has expired. Generate a fresh one on your primary device.');
+  }
+
+  return parsed;
+}

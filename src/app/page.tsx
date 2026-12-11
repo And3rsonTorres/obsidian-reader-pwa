@@ -174,6 +174,7 @@ import { OverflowMenu, OverflowMenuItem } from '@/components/common/OverflowMenu
 import { ContinueReadingBanner } from '@/components/readers/ContinueReadingBanner';
 import { LibrarySortControl } from '@/components/readers/LibrarySortControl';
 import { WarmNoticeStrip } from '@/components/common/WarmNoticeStrip';
+import { PwaUpdateManager } from '@/components/pwa/PwaUpdateManager';
 
 // Code-Split Heavy Views & On-Demand Modals (modern-web-guidance: dynamic imports for faster LCP/TTI)
 const ViewLoader = () => (
@@ -228,6 +229,7 @@ function ObsidianReaderWorkspace() {
   const [isStreakModalOpen, setIsStreakModalOpen] = useState(false);
   const [isWhispersyncActive, setIsWhispersyncActive] = useState(false);
   const [isSpotlightOpen, setIsSpotlightOpen] = useState(false);
+  const [isWhatsNewOpen, setIsWhatsNewOpen] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
   const clearSlateDialogRef = React.useRef<HTMLDialogElement>(null);
@@ -4073,10 +4075,11 @@ function ObsidianReaderWorkspace() {
             setIsSettingsModalOpen(false);
             setIsDeviceSyncModalOpen(true);
           }}
+          onOpenWhatsNew={() => setIsWhatsNewOpen(true)}
         />
       )}
 
-      {/* Cross-Device Vault Sync Modal (QR, #sync Magic Link, Zero-Knowledge Relay Code, Offline .vaultsync) */}
+      {/* Cross-Device Vault Sync Modal (Encrypted OBSYNC2_ QR, #sync Magic Link, Offline .vaultsync) */}
       {isDeviceSyncModalOpen && (
         <DeviceSyncModal
           isOpen={isDeviceSyncModalOpen}
@@ -4086,8 +4089,24 @@ function ObsidianReaderWorkspace() {
           }}
           settings={settings}
           onUpdateSettings={async (newSettings) => {
+            const prevTheme = settingsRef.current.theme;
             settingsRef.current = newSettings;
             setSettings(newSettings);
+            if (newSettings.theme && newSettings.theme !== prevTheme) {
+              document.documentElement.setAttribute('data-theme', newSettings.theme);
+              try {
+                localStorage.setItem('lunaris-theme', newSettings.theme);
+                const isLightTheme =
+                  newSettings.theme === 'solis-light' ||
+                  newSettings.theme === 'light' ||
+                  newSettings.theme === 'paper';
+                localStorage.setItem('color-scheme', isLightTheme ? 'light' : 'dark');
+                const meta = document.querySelector('meta[name="color-scheme"]');
+                if (meta) meta.setAttribute('content', isLightTheme ? 'light' : 'dark');
+              } catch {
+                // Ignore storage errors
+              }
+            }
             await dbSaveSettings(newSettings);
             if (newSettings.tursoUrl && newSettings.tursoAuthToken && newSettings.encryptionPassphrase) {
               setIsTursoConnected(true);
@@ -4272,7 +4291,9 @@ function ObsidianReaderWorkspace() {
             setDrawerBook(null);
           }}
           book={drawerBook}
-          highlights={highlights}
+          highlights={allHighlights}
+          writingEntries={writingEntries}
+          notes={notes}
           geminiApiKey={settings.geminiApiKey}
           onSaveBook={async (updated) => {
             await saveBook(updated);
@@ -4299,6 +4320,13 @@ function ObsidianReaderWorkspace() {
               return;
             }
             handleSelectBook(b);
+          }}
+          onOpenVaultNote={(noteId) => {
+            const target = notes.find(n => n.id === noteId);
+            if (target) {
+              setPrimaryHub('vault');
+              handleSelectNote(target);
+            }
           }}
           onReflectInSolis={handleReflectInSolis}
         />
@@ -4399,7 +4427,8 @@ function ObsidianReaderWorkspace() {
           isMetadataModalOpen ||
           isCommandPaletteOpen ||
           isSpotlightOpen ||
-          isClearSlateModalOpen
+          isClearSlateModalOpen ||
+          isWhatsNewOpen
         }
         uploadStatus={localUploadStatus}
         tursoStatus={tursoQueueStatus}
@@ -4414,6 +4443,13 @@ function ObsidianReaderWorkspace() {
         onResumeTurso={handleResumeTursoQueue}
         onCancelTurso={handleCancelTursoQueue}
         onDismissError={handleCancelTursoQueue}
+      />
+
+      <PwaUpdateManager
+        appName="Lunaris"
+        isChangelogOpen={isWhatsNewOpen}
+        onOpenChangelog={() => setIsWhatsNewOpen(true)}
+        onCloseChangelog={() => setIsWhatsNewOpen(false)}
       />
     </div>
   );
