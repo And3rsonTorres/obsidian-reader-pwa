@@ -18,11 +18,38 @@ import {
   AlertCircle,
   Smartphone,
   KeyRound,
-  Sparkles
+  Sparkles,
+  Heart,
+  ExternalLink,
+  Code2,
+  Scale,
+  Shield,
+  Tag
 } from 'lucide-react';
 import { WorkspaceSettings } from '@/types/workspace';
 import { isManagedTursoUrl } from '@/lib/turso/tursoClient';
 import { checkServerGeminiAvailable } from '@/lib/ai/geminiClient';
+import { LunarisLogo, SolisLogo } from '@/components/common/BrandMark';
+
+const CREATOR_GITHUB_URL = 'https://github.com/And3rsonTorres';
+const REPO_URL = 'https://github.com/And3rsonTorres/obsidian-reader-pwa';
+
+const OPEN_SOURCE_CREDITS: ReadonlyArray<{ name: string; role: string; url: string }> = [
+  { name: 'Next.js', role: 'App Router & Turbopack', url: 'https://nextjs.org' },
+  { name: 'React', role: 'UI runtime', url: 'https://react.dev' },
+  { name: 'Tailwind CSS', role: 'Styling & theme tokens', url: 'https://tailwindcss.com' },
+  { name: 'PDF.js', role: 'Client-side PDF rendering', url: 'https://mozilla.github.io/pdf.js/' },
+  { name: 'Turso / libSQL', role: 'Optional BYOK edge sync', url: 'https://turso.tech' },
+  { name: 'JSZip', role: 'EPUB, CBZ & ZIP archives', url: 'https://stuk.github.io/jszip/' },
+  { name: 'DOMPurify', role: 'HTML sanitizer fallback', url: 'https://github.com/cure53/DOMPurify' },
+  { name: 'idb-keyval', role: 'IndexedDB storage wrapper', url: 'https://github.com/jakearchibald/idb-keyval' },
+  { name: 'node-qrcode', role: 'Local QR code generator', url: 'https://github.com/soldair/node-qrcode' },
+  { name: 'jsQR', role: 'On-device QR decoder fallback', url: 'https://github.com/cozmo/jsQR' },
+  { name: 'Lucide', role: 'Open-source iconography', url: 'https://lucide.dev' },
+  { name: 'OddBird Popover Polyfill', role: 'Top-layer popover fallback', url: 'https://github.com/oddbird/popover-polyfill' },
+  { name: 'Invokers Polyfill', role: 'Declarative commands fallback', url: 'https://github.com/keithamus/invokers-polyfill' },
+  { name: 'temporal-polyfill', role: 'Calendar-safe date API', url: 'https://github.com/fullcalendar/temporal-polyfill' },
+];
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -57,15 +84,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error' | 'loading' | null; message: string }>({ type: null, message: '' });
   const [isRefreshingApp, setIsRefreshingApp] = useState(false);
 
-  useEffect(() => {
+  const settingsSyncKey = `${settings.tursoUrl || ''}\0${settings.tursoAuthToken || ''}\0${settings.encryptionPassphrase || ''}\0${settings.geminiApiKey || ''}`;
+  const [prevSettingsSyncKey, setPrevSettingsSyncKey] = useState(settingsSyncKey);
+  if (settingsSyncKey !== prevSettingsSyncKey) {
+    setPrevSettingsSyncKey(settingsSyncKey);
     setTursoUrl(settings.tursoUrl || '');
     setTursoToken(settings.tursoAuthToken || '');
     setPassphrase(settings.encryptionPassphrase || '');
     setGeminiApiKey(settings.geminiApiKey || '');
+  }
+
+  useEffect(() => {
     if (isOpen) {
       checkServerGeminiAvailable().then(setServerGeminiConfigured);
     }
-  }, [settings.tursoUrl, settings.tursoAuthToken, settings.encryptionPassphrase, settings.geminiApiKey, isOpen]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -464,6 +497,124 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span>{isRefreshingApp ? 'Refreshing...' : 'Refresh App'}</span>
                 </button>
               </div>
+            </div>
+          </div>
+
+          {/* CREATOR & ACKNOWLEDGMENTS */}
+          <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]" data-settings-credits="true">
+            <div className="flex items-center gap-1.5 font-semibold text-xs text-[var(--text-faint)] uppercase tracking-wider">
+              <Heart className="w-3.5 h-3.5 text-rose-400" aria-hidden="true" />
+              <span>Creator &amp; Acknowledgments</span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-3">
+              <div className="flex items-start gap-3">
+                <div className="flex items-center -space-x-2 shrink-0 pt-0.5" aria-hidden="true">
+                  <LunarisLogo className="w-7 h-7 rounded-full ring-2 ring-[var(--bg-primary)]" />
+                  <SolisLogo className="w-7 h-7 rounded-full ring-2 ring-[var(--bg-primary)]" />
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-bold text-[var(--text-normal)]">
+                    Lunaris &amp; Solis
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                    Created by{' '}
+                    <a
+                      href={CREATOR_GITHUB_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      Anderson Torres (@And3rsonTorres)
+                    </a>
+                    . Built for a calm, local-first reading-to-writing loop where your books, highlights, and keys always stay yours.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                <a
+                  href={REPO_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Code2 className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
+                  <span>Source Code</span>
+                  <ExternalLink className="w-2.5 h-2.5 opacity-60" aria-hidden="true" />
+                </a>
+                <a
+                  href={`${REPO_URL}/releases`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Tag className="w-3 h-3 text-[var(--accent)]" aria-hidden="true" />
+                  <span>Releases</span>
+                  <ExternalLink className="w-2.5 h-2.5 opacity-60" aria-hidden="true" />
+                </a>
+                <a
+                  href={`${REPO_URL}/blob/main/SECURITY.md`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Shield className="w-3 h-3 text-emerald-500" aria-hidden="true" />
+                  <span>Security</span>
+                  <ExternalLink className="w-2.5 h-2.5 opacity-60" aria-hidden="true" />
+                </a>
+                <a
+                  href={`${REPO_URL}/blob/main/LICENSE`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Scale className="w-3 h-3 text-[var(--text-muted)]" aria-hidden="true" />
+                  <span>MIT License</span>
+                  <ExternalLink className="w-2.5 h-2.5 opacity-60" aria-hidden="true" />
+                </a>
+              </div>
+
+              <p className="text-[11px] text-[var(--text-faint)] leading-relaxed">
+                Inspired by{' '}
+                <a
+                  href="https://obsidian.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[var(--text-muted)] hover:text-[var(--text-normal)] underline decoration-dotted underline-offset-2"
+                >
+                  Obsidian
+                </a>
+                &apos;s plain-text <code className="font-mono">[[wikilink]]</code> vault workflow, with optional cover metadata enriched via Open Library and the iTunes Search API.
+              </p>
+
+              <details className="mwg-details pt-2 border-t border-[var(--border-subtle)]">
+                <summary className="py-1 text-[11px] font-semibold text-[var(--text-normal)] hover:text-[var(--accent)] transition-colors select-none">
+                  <span>Open-Source Libraries ({OPEN_SOURCE_CREDITS.length})</span>
+                </summary>
+                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-2">
+                  {OPEN_SOURCE_CREDITS.map((lib) => (
+                    <li key={lib.name}>
+                      <a
+                        href={lib.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] transition-colors group"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold text-[var(--text-normal)] group-hover:text-[var(--accent)] truncate">
+                            {lib.name}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-faint)] truncate">
+                            {lib.role}
+                          </div>
+                        </div>
+                        <ExternalLink className="w-3 h-3 text-[var(--text-faint)] shrink-0 opacity-60 group-hover:opacity-100" aria-hidden="true" />
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             </div>
           </div>
         </div>

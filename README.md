@@ -1,11 +1,96 @@
-# Lunaris & Solis — Twin Dark Moon Reader & Sunlit Writer PWAs ☾ ☀
+<div align="center">
+  <p>
+    <a href="https://lunaris-reader.vercel.app">
+      <img src="public/icons/lunaris-icon.svg" alt="Lunaris icon" width="72" height="72" />
+    </a>
+    &nbsp;&nbsp;&nbsp;&nbsp;
+    <a href="https://solis-writer.vercel.app">
+      <img src="public/icons/solis-icon.svg" alt="Solis icon" width="72" height="72" />
+    </a>
+  </p>
 
-Two local-first, offline-capable Progressive Web Apps designed as a calm reading-to-writing loop—connected by 1-tap passage reflection handoffs and an optional client-side encrypted Turso Edge Vault.
+  <h1>Lunaris &amp; Solis</h1>
 
-- **🌙 Lunaris — Dark Moon Reader & Obsidian Vault:** [https://lunaris-reader.vercel.app](https://lunaris-reader.vercel.app)  
-  Obsidian-midnight (`lunaris-dark`) multi-format reader for **EPUB, PDF, multi-part Audiobooks with synced transcripts, Comics (CBZ/CBR), and Markdown notes**, with `[[wikilinks]]`, Reading Status & Favorites shelves, persistent sorting, and 1-tap reflection swaps into Solis.
-- **☀️ Solis — Sunlit Atelier Writer Studio:** [https://solis-writer.vercel.app](https://solis-writer.vercel.app)  
-  Warm sunlit ivory (`solis-light`) writing studio with **Sunlit Focus Mode**, warm encouragement & live word milestones, writing sprints, **Linked Lunaris Citations Drawer**, crash-safe multi-draft IndexedDB auto-save, 3-pillar stylometric coaching, and 1-click `.md` / `.html` / `Print PDF` export.
+  <p>
+    <strong>Twin local-first, Pure BYOK Progressive Web Apps for a calm reading-to-writing loop.</strong><br />
+    Read EPUBs, PDFs, synced audiobooks, comics, and Markdown in <em>Lunaris</em> — highlight a passage and cross straight into <em>Solis</em> to reflect, connected by optional client-side AES-256-GCM encrypted Turso sync and serverless QR pairing.
+  </p>
+
+  <p>
+    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.3.0">
+      <img src="https://img.shields.io/badge/release-v0.3.0-8b5cf6?style=flat-square" alt="Release v0.3.0" />
+    </a>
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License" />
+    </a>
+    <img src="https://img.shields.io/badge/Next.js-16.4-111119?style=flat-square&logo=nextdotjs&logoColor=white" alt="Next.js 16.4" />
+    <img src="https://img.shields.io/badge/React-19-087ea4?style=flat-square&logo=react&logoColor=white" alt="React 19" />
+    <img src="https://img.shields.io/badge/sync-Pure%20BYOK%20%C2%B7%20AES--256--GCM-06b6d4?style=flat-square" alt="Pure BYOK AES-256-GCM" />
+  </p>
+
+  <p>
+    <a href="https://lunaris-reader.vercel.app"><strong>Launch Lunaris ☾</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://solis-writer.vercel.app"><strong>Launch Solis ☀</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.3.0">Release Notes</a>
+    &nbsp;·&nbsp;
+    <a href="SECURITY.md">Security Policy</a>
+    &nbsp;·&nbsp;
+    <a href="#-deploy-to-vercel">Deploy to Vercel</a>
+  </p>
+</div>
+
+---
+
+## Table of Contents
+
+- [Twin Apps at a Glance](#--twin-apps-at-a-glance)
+- [How the Reading-to-Writing Loop Works](#-how-the-reading-to-writing-loop-works)
+- [Screenshots](#-screenshots)
+- [What's New in v0.3.0](#-whats-new-in-v030)
+- [Key Features](#-key-features)
+- [Security & Privacy Model](#-security--privacy-model)
+- [Tech Stack & Project Structure](#-tech-stack--project-structure)
+- [Deploy to Vercel](#-deploy-to-vercel)
+- [Local Development](#-local-development)
+- [Keyboard Shortcuts](#-keyboard-shortcuts-lunaris)
+- [Creator, Acknowledgments & License](#-creator-acknowledgments--license)
+
+---
+
+## ☾ ☀ Twin Apps at a Glance
+
+Both installable PWAs are built from this single repository via `NEXT_PUBLIC_APP_MODE` (`reader` or `writer`):
+
+| App | Mode & Default Theme | Purpose | Offline Manifest | Live App |
+| --- | --- | --- | --- | --- |
+| **☾ Lunaris** | `reader` · `lunaris-dark` (midnight obsidian) | Multi-format reader (**EPUB, PDF, Audiobooks, CBZ/CBR, Markdown**), `[[wikilink]]` vault, Reading Status & Favorites shelves, flashcards, and linked book reflections | `/manifest.webmanifest` | [lunaris-reader.vercel.app](https://lunaris-reader.vercel.app) |
+| **☀ Solis** | `writer` · `solis-light` (sunlit ivory) | Calm distraction-free writing studio with **Sunlit Focus Mode**, sprint timers, live word milestones, stylometric coaching, Linked Lunaris Citations, and `.md` / `.html` / PDF export | `/writer-manifest.webmanifest` | [solis-writer.vercel.app](https://solis-writer.vercel.app) |
+
+Six additional built-in themes work across both apps: **Obsidian Classic**, **Obsidian OLED** (`#000000`), **Nord Polar**, **Dracula**, **Warm Sepia**, and **Clean Light**.
+
+---
+
+## 🔁 How the Reading-to-Writing Loop Works
+
+```mermaid
+flowchart LR
+  L["☾ Lunaris Reader<br/>(EPUB · PDF · Audio · Vault)"]
+  H["#reflect= URL Hash<br/>(client-only · scrubbed on arrival)"]
+  S["☀ Solis Studio<br/>(Focus Mode · Milestones · Coaching)"]
+  R["Book Details → Reflections Tab<br/>(Deduplicated list + 1-click .md export)"]
+  T[("Optional BYOK Turso DB<br/>AES-256-GCM Ciphertext")]
+  Q["OBSYNC2_ Encrypted QR<br/>(In-app camera / image scanner)"]
+
+  L -- "1-tap passage or book reflect" --> H --> S
+  S -- "Saved reflection linked via [[Book]]" --> R
+  L <--> T
+  S <--> T
+  L -. "Pair phone / tablet" .-> Q -. "Unlock locally" .-> S
+```
+
+No account or cloud server is required to read, write, or hand off passages between Lunaris and Solis.
 
 ---
 
@@ -21,75 +106,112 @@ Two local-first, offline-capable Progressive Web Apps designed as a calm reading
 ![Solis Reflection Writing Studio](docs/screenshots/solis-reflect-studio.png)
 
 ### Mobile PWA Experience (Smart Same-Tab App Swap & Auto-Resume)
+
 | Lunaris Mobile Reader (Auto-Resume) | Solis Mobile Studio (3-Tab PWA Nav) |
 | :---: | :---: |
 | ![Lunaris Mobile](docs/screenshots/lunaris-mobile.png) | ![Solis Mobile](docs/screenshots/solis-mobile.png) |
 
 ---
 
-## ✨ Key Features
+## 🆕 What's New in v0.3.0
 
-### ☾ ↔ ☀ 1. "Reflect in Solis" & Smart Companion Swap
-- **Multi-Moment Reflection Prompts:** Natural nudges appear right on Lunaris Home (`ContinueReadingBanner`), inside the `BookDetailsDrawer` (overall or per saved highlight), and on the final chapter/page when you finish an EPUB or PDF.
-- **1-Tap Passage → Solis:** Highlight any sentence in an EPUB, PDF, or Audiobook transcript and tap the amber **Solis** button to jump straight into writing about that passage.
-- **Privacy-Safe `#reflect=` Handoff:** Book titles, locations, and quotes travel strictly inside the URL `#hash` fragment (scrubbed immediately on arrival, never sent to HTTP logs, and functional even without cloud sync).
-- **Smart Swap Navigation:** Opens in the **same tab** on mobile viewports and installed standalone PWAs for a native app-switch feel, and in a **new tab** on desktop browsers so you can keep Lunaris and Solis side by side.
-- **Non-Destructive Solis Landing:** Creates a fresh `Reflection on <Book>` WIP draft pre-seeded with the quote + `[[Book]]` wikilink, presents 3 one-tap starter prompt chips, includes a **Back to Lunaris** button, and never overwrites earlier unsaved WIP drafts.
-- **Linked Reflections Tab & Markdown Export (`v0.3.0`):** `BookDetailsDrawer` includes a **Reflections** tab listing deduplicated Solis reflections and `[[wikilink]]` vault notes referencing the book—with inline expand/collapse, quick open in Vault or Solis, and 1-click **Export Highlights & Reflections (`.md`)** download.
+> Full details live in the [v0.3.0 Release Notes](https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.3.0) and inside the in-app **Settings → What's New** dialog.
 
-### 📚 2. Smart Library Organization, Reading Status & Favorites
-- **Reading Status Shelves:** Auto-derives `Want to Read` (`0%`), `Reading Now` (`1–95%`), and `Finished` (`≥96%`) from your reading progress, with 1-tap manual status override inside `BookDetailsDrawer` and swipeable scroll-snap filter pills (`All Books`, `Reading Now`, `Want to Read`, `Finished`, `★ Favorites`).
-- **Favorites & Persistent Sorting:** Star favorite titles right on library cards and sort both the Library grid and Sidebar by **Recently Read**, **Title**, **Author**, **Progress**, **Recently Added**, or **Format** (ascending or descending), persisted across reloads.
-- **Last-Opened Book Memory & Quote Recall:** Remembers your most recently opened book on return and greets you with a warm resume card plus a snippet from where you left off (and suggests the next volume in connected series).
-
-### 📖 3. Multi-Format Local-First Readers (Lunaris)
-- **EPUB Engine:** Reflowable chapters, customizable typography & margins, TOC navigation, non-destructive `TreeWalker` highlighting, and inline search.
-- **PDF Engine:** Vector canvas rendering powered by `pdfjs-dist`, zoom & page navigation, real total-page persistence, highlight overlays, and touch-safe Home/Back teardown.
-- **Audiobooks & Synced Transcripts:** Multi-part series auto-chaining, word-level seeking, 1-click quote extraction (`[[BookTitle#t=01:23]]`), pitch-preserving speed controls, sleep timer, AI transcription support, and MediaSession lockscreen controls.
-- **Comics & Manga (CBZ/CBR):** Client-side archive extraction with single- and double-page spread modes.
-
-### 📝 4. Obsidian-Compatible Markdown Vault
-- **Focused Knowledge Workflow:** Clean, fast Markdown editor with split preview, dockable Reader + Notes split mode, `[[wikilinks]]` autocomplete, Obsidian callouts (`> [!NOTE]`, `> [!QUOTE]`), `#tags`, and backlinks—kept lightweight without a heavy graph canvas.
-- **Literature Notes & Flashcards:** Generate structured Obsidian literature notes, daily reading logs (`Daily Reading Log - YYYY-MM-DD.md`), and spaced-repetition flashcards directly from your books and highlights.
-
-### ☀️ 5. Solis — Sunlit Atelier Writer Studio
-- **Warm Writing Encouragement:** Context-aware welcome-back cards, daily writing sparks, gentle 5-minute sprints, live celebratory word milestones (`25 / 100 / 250 / 500 words`), and post-save praise.
-- **Sunlit Focus Mode & Sprint Timer:** Distraction-free serif canvas with a circular word-goal ring, 5/10/15/25/45-minute sprint timers, and 1-tap Sun/Moon theme toggle.
-- **Stylometric Coaching & Critique Lens:** Real-time **Clarity**, **Cadence**, and **Voice** scoring, surgical rewrite hints, and non-mutating CSS Custom Highlight API overlays (`::highlight`) for passive voice, hedges, and crutch words.
-- **Multi-Draft Auto-Save & Exports:** 600ms debounced IndexedDB WIP auto-save across multiple drafts, Linked Lunaris Citations Drawer, Daily Writing Quests, RPG craft leveling (`Lv.1`–`Lv.10`), and 1-click `.md`, `.html`, and `Print / PDF` export.
-
-### 🔒 6. Pure BYOK Security, Encrypted `OBSYNC2_` QR Pairing & Controlled PWA Updates
-- **Pure BYOK (Zero Shared Server Keys):** All cloud sync and optional Gemini AI features run strictly with your own personal Turso URL/token and Gemini API key entered in Settings—server-side fallback keys are disabled so no unauthenticated visitor can access a shared database or consume server AI quota.
-- **Client-Side AES-256-GCM Encryption:** Notes, book metadata, chunked binary book files (512 KB chunks with per-chunk random IVs and AAD authentication), highlights, habit logs, and Solis writing state are encrypted in Web Workers using Web Crypto `AES-256-GCM` + `PBKDF2-SHA256` (`600,000` iterations for v2 payloads, backward-compatible with v1).
-- **Serverless `OBSYNC2_` Encrypted QR & In-App Scanner (`v0.3.0`):** Cross-device pairing generates a self-contained, 10-minute expiring `OBSYNC2_` AES-256-GCM payload (`PBKDF2-HMAC-SHA256`, 600,000 iterations) with selectable unlock secrets (**Strong 16-Char Auto**, **Custom 12+ Chars**, or **6-Digit Quick PIN**) and an opt-in checkbox to include your BYOK Gemini API key and theme. The built-in scanner (`BarcodeDetector` with lazy `jsqr` fallback, camera toggle, and QR screenshot upload) keeps standalone mobile PWAs inside their own isolated IndexedDB storage; the legacy `/api/device-sync` relay is retired (`410 Gone`).
-- **Sanitized Rendering & Controlled PWA Updates (`v0.3.0`):** Native Sanitizer API (`setHTML`) + lazy DOMPurify fallback for EPUB/Markdown rendering, ZIP-bomb guards, Fetch Metadata isolation, strict CSP/COOP/CORP/Permissions-Policy (`camera=(self)`) headers, and controlled Service Worker updates with an in-app **Update ready — Refresh** prompt and **What's New** dialog. See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
+- **Serverless `OBSYNC2_` Encrypted QR Pairing & In-App Scanner:** Generate self-contained, 10-minute expiring `OBSYNC2_` AES-256-GCM payloads (`PBKDF2-HMAC-SHA256`, 600,000 iterations) locked with a **Strong 16-Char Auto** key (`~80-bit` CSPRNG, default), a **Custom 12+ Char** passphrase, or a **6-Digit Quick PIN**—with an opt-in checkbox to bundle your BYOK Gemini key and theme. Scan live inside the installed PWA (`BarcodeDetector` with lazy `jsQR` fallback + camera switch) or upload a QR screenshot.
+- **Linked `Reflections` Tab & 1-Click Markdown Export:** `BookDetailsDrawer` now closes the Lunaris ↔ Solis loop with a deduplicated **Reflections** tab displaying linked Solis reflections and `[[wikilink]]` vault notes, inline expand/collapse, quick open in Vault or Solis, and 1-click **Export Highlights & Reflections (`.md`)**.
+- **Controlled Service Worker Updates (`lunaris-solis-v15`):** Background updates never reload mid-chapter or mid-sentence—instead, a persistent top-layer **Update ready — Refresh** prompt waits for your tap, paired with a native `<dialog>` **What's New** sheet shown once after upgrading.
+- **Retired Legacy Relay & Open-Source Release:** Retired `/api/device-sync` (`410 Gone`), scoped `Permissions-Policy` to `camera=(self)`, added `LICENSE` (MIT) & `SECURITY.md`, and added a **Creator & Acknowledgments** section in **Settings**.
 
 ---
 
-## 🛠️ Tech Stack & Architecture
+## ✨ Key Features
+
+### ☾ ↔ ☀ 1. "Reflect in Solis" & Smart Companion Swap
+- **Multi-Moment Reflection Prompts:** Appears on Lunaris Home (`ContinueReadingBanner`), inside `BookDetailsDrawer` (per book or per highlight), and on the final chapter/page when finishing an EPUB or PDF.
+- **1-Tap Passage Handoff:** Highlight any text in an EPUB, PDF, or Audiobook transcript and tap **Solis** to open a fresh `Reflection on <Book>` draft pre-seeded with the quote, location, `[[Book]]` wikilink, and 3 starter prompt chips—never overwriting earlier unsaved WIPs.
+- **Privacy-Safe `#reflect=` Transport:** Passage metadata travels solely inside the URL `#hash` fragment (scrubbed immediately on arrival and never logged in HTTP requests).
+- **Smart Swap Navigation:** Switches in the **same tab** on mobile viewports and standalone installed PWAs, and opens in a **new tab** on desktop browsers for side-by-side reading and writing.
+- **Closed-Loop Reflections Tab:** Revisit every Solis reflection and `[[wikilink]]` vault note right inside each book's drawer and export highlights + reflections together as clean Markdown with YAML frontmatter.
+
+### 📚 2. Library Shelves, Reading Status & Resume Memory
+- **Reading Status Shelves:** Auto-derives `Want to Read` (`0%`), `Reading Now` (`1–95%`), and `Finished` (`≥96%`) from reading progress, with 1-tap manual override inside `BookDetailsDrawer` and scroll-snap filter pills (`All Books`, `Reading Now`, `Want to Read`, `Finished`, `★ Favorites`).
+- **Favorites & Persistent Sorting:** Star titles on library cards and sort both the grid and sidebar by **Recently Read**, **Title**, **Author**, **Progress**, **Recently Added**, or **Format** (ascending/descending), persisted across reloads.
+- **Auto-Resume & Quote Recall:** Remembers your last-opened book on return, surfaces a warm resume card with a quote from where you left off, and suggests the next volume in connected series.
+
+### 📖 3. Multi-Format Local-First Readers (Lunaris)
+- **EPUB:** Reflowable chapters, typography & margin controls, TOC navigation, non-destructive `TreeWalker` highlighting, and inline search.
+- **PDF:** Vector canvas rendering powered by `pdfjs-dist`, zoom & page navigation, persisted total-page counts, highlight overlays, and touch-safe Home/Back teardown.
+- **Audiobooks & Synced Transcripts:** Multi-part series auto-chaining, word-level seeking, 1-click quote extraction (`[[BookTitle#t=01:23]]`), pitch-preserving speed control, sleep timer, optional AI transcription, and MediaSession lockscreen controls.
+- **Comics & Manga (CBZ/CBR):** Client-side archive extraction with single- and double-page spread modes.
+
+### 📝 4. Obsidian-Compatible Markdown Vault
+- **Fast, Focused PKM:** Split preview Markdown editor, dockable Reader + Notes split mode, `[[wikilinks]]` autocomplete, Obsidian callouts (`> [!NOTE]`, `> [!QUOTE]`), `#tags`, and backlinks—kept lightweight with no heavy graph canvas.
+- **Knowledge Exports:** Generate Obsidian literature notes, daily reading logs (`Daily Reading Log - YYYY-MM-DD.md`), combined highlights & reflections `.md` files, spaced-repetition flashcards, or full vault `.zip` backups.
+
+### ☀️ 5. Solis — Sunlit Atelier Writer Studio
+- **Gentle Daily Encouragement:** Context-aware welcome-back cards, daily writing sparks, 5-minute warm-up sprints, live word milestones (`25 / 100 / 250 / 500 words`), and post-save praise.
+- **Sunlit Focus Mode & Sprint Timer:** Distraction-free serif canvas with circular word-goal ring, 5/10/15/25/45-minute timers, and instant Sun/Moon toggle.
+- **Stylometric Coaching & Critique Lens:** Live **Clarity**, **Cadence**, and **Voice** scoring, concise rewrite hints, and non-mutating CSS Custom Highlight API (`::highlight`) overlays for passive voice, hedges, and crutch words.
+- **Crash-Safe Auto-Save & Exports:** 600ms debounced multi-draft IndexedDB WIP saving, Linked Lunaris Citations Drawer, Daily Writing Quests, craft leveling (`Lv.1`–`Lv.10`), and 1-click `.md`, `.html`, and `Print / PDF` export.
+
+---
+
+## 🔒 Security & Privacy Model
+
+Lunaris & Solis run in strict **Pure BYOK (Bring Your Own Key)** mode with zero shared server database or AI credentials.
+
+| Layer | Implementation |
+| --- | --- |
+| **Local Storage** | All books, notes, highlights, habits, and drafts live locally in IndexedDB (`idb-keyval`). |
+| **Cloud Vault Sync (Optional)** | Direct browser connection to your own Turso libSQL database; `/api/vault-sync` returns `403` for mutations. |
+| **Client-Side E2EE** | Web Crypto `AES-256-GCM` + `PBKDF2-HMAC-SHA256` (`600,000` iterations on v2, backward-compatible with v1) executed in Web Workers; binary books split into 512 KB chunks with per-chunk IVs and AAD. |
+| **Cross-Device Pairing** | Self-contained 10-minute expiring `OBSYNC2_` encrypted QR codes & `#sync=` hash links with in-app scanning (keeps standalone PWAs in isolated storage); legacy `/api/device-sync` returns `410 Gone`. |
+| **Optional Gemini AI** | `/api/gemini`, `/api/gemini/tts`, and `/api/gemini/transcribe` require the user's own Gemini API key (`401` without `userApiKey`); on-device `window.ai` and offline synthesis work with no key. |
+| **XSS & Archive Defense** | Native browser Sanitizer API (`setHTML()`) with lazy `DOMPurify` fallback, parse-time DOM pruning, and ZIP-bomb entry/size guards. |
+| **HTTP Isolation** | Strict `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `COOP: same-origin-allow-popups`, `CORP: same-origin`, `Permissions-Policy: camera=(self), geolocation=(), microphone=(), payment=()`, and Fetch Metadata (`Sec-Fetch-Site`) API checks. |
+
+To report a security issue privately, see [SECURITY.md](SECURITY.md).
+
+---
+
+## 🛠️ Tech Stack & Project Structure
 
 | Layer | Technology |
 | --- | --- |
 | Framework | Next.js `16.4.6` (App Router, Turbopack, Cache Components) & React `19.3` |
-| Styling | Tailwind CSS `4`, CSS custom properties (`lunaris-dark`, `solis-light`, and 6 additional themes) |
-| Local Storage & Offline | IndexedDB (`idb-keyval`), Service Worker (`public/sw.js` — `lunaris-solis-v15`), Web App Manifests |
-| Media & Document Engines | `pdfjs-dist` `6.5`, `JSZip`, `jsqr` (lazy fallback), HTML5 Audio + MediaSession API, `temporal-polyfill` |
-| Security & Sanitization | Native Sanitizer API (`setHTML`) + lazy `dompurify`, strict CSP/COOP/CORP/Permissions-Policy, Fetch Metadata guards |
-| Cloud Sync & Crypto | `@libsql/client/web` (BYOK Turso LibSQL), Web Crypto API (`AES-256-GCM` + `PBKDF2` 600k) in Web Workers |
-| Optional AI Features | BYOK Google Gemini API (`/api/gemini`, `/api/gemini/tts`, `/api/gemini/transcribe` — user key required) |
+| Styling | Tailwind CSS `4`, CSS custom properties, `@starting-style`, `::details-content`, Popover API |
+| Offline & Storage | IndexedDB (`idb-keyval`), Service Worker ([`public/sw.js`](public/sw.js) — `lunaris-solis-v15`), Web App Manifests |
+| Document & QR Engines | `pdfjs-dist` `6.5`, `JSZip`, `qrcode`, `jsqr` (lazy fallback), HTML5 Audio + MediaSession API |
+| Cloud Sync & Crypto | `@libsql/client/web` (BYOK Turso), Web Crypto API (`AES-256-GCM` / `PBKDF2` 600k) in Web Workers |
+| Sanitization & Polyfills | Native `setHTML()` + lazy `dompurify`, `@oddbird/popover-polyfill`, `invokers-polyfill`, `temporal-polyfill` |
+| Icons | `lucide-react` + custom Lunaris & Solis SVG brand marks |
 
-### Twin-App Routing Model
-Both PWAs are built from this single repository using `NEXT_PUBLIC_APP_MODE`:
-- **Lunaris (Reader build):** `NEXT_PUBLIC_APP_MODE=reader` (default) — serves Lunaris at `/` and Solis locally at `/writer`.
-- **Solis (Writer build):** `NEXT_PUBLIC_APP_MODE=writer` — serves Solis as the root PWA with `solis-light` theme, `Solis` icon, and `/writer-manifest.webmanifest`.
+<details>
+<summary><strong>Browse repository layout</strong></summary>
 
----
+```text
+.
+├── docs/screenshots/        # Desktop & mobile screenshots embedded in this README
+├── public/
+│   ├── icons/               # Lunaris & Solis SVG PWA icons
+│   ├── manifest.webmanifest # Lunaris PWA manifest
+│   ├── writer-manifest.webmanifest # Solis standalone PWA manifest
+│   └── sw.js                # Controlled-update Service Worker (lunaris-solis-v15)
+├── src/
+│   ├── app/
+│   │   ├── api/             # BYOK Gemini endpoints, locked vault-sync, retired device-sync (410)
+│   │   ├── writer/          # Embedded /writer route for Solis when running Lunaris locally
+│   │   ├── globals.css      # Theme tokens & modern web primitive styles (.mwg-*)
+│   │   └── page.tsx         # Lunaris workspace root (switches to Solis when APP_MODE=writer)
+│   ├── components/          # Modular UI (readers, writing, notes, modals, pwa, habits, ai, layout)
+│   ├── lib/                 # Storage, crypto worker bridge, Turso client, parsers, export, security
+│   ├── types/               # Shared TypeScript models (book, vault, writing, sync, habit, workspace)
+│   └── workers/             # Dedicated Web Worker for AES-256-GCM encryption/decryption
+├── LICENSE                  # MIT License
+└── SECURITY.md              # Threat model & private vulnerability reporting guide
+```
 
-## 🎨 Themes Supported
-
-- **Lunaris Dark Moon** (`lunaris-dark` — default for Lunaris)
-- **Solis Sunlit Ivory** (`solis-light` — default for Solis)
-- **Obsidian Dark** · **Obsidian OLED** (`#000000`) · **Nord Polar** · **Dracula** · **Warm Sepia** · **Obsidian Light**
+</details>
 
 ---
 
@@ -97,42 +219,41 @@ Both PWAs are built from this single repository using `NEXT_PUBLIC_APP_MODE`:
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FAnd3rsonTorres%2Fobsidian-reader-pwa)
 
-### Environment Variables
+Create one deployment for **Lunaris** (`NEXT_PUBLIC_APP_MODE=reader`) and, optionally, a second project pointing to the same repo for **Solis** (`NEXT_PUBLIC_APP_MODE=writer`).
 
 | Variable | Required | Purpose |
 | --- | :---: | --- |
 | `NEXT_PUBLIC_APP_MODE` | Optional | `'reader'` (default, Lunaris) or `'writer'` (Solis standalone PWA) |
-| `NEXT_PUBLIC_READER_APP_URL` | Optional | Production URL of your Lunaris deployment (used for cross-app swaps) |
-| `NEXT_PUBLIC_WRITER_APP_URL` | Optional | Production URL of your Solis deployment (used for cross-app swaps) |
+| `NEXT_PUBLIC_READER_APP_URL` | Optional | Production origin of your Lunaris deployment (defaults to `https://lunaris-reader.vercel.app`) |
+| `NEXT_PUBLIC_WRITER_APP_URL` | Optional | Production origin of your Solis deployment (defaults to `https://solis-writer.vercel.app`) |
 
-> **Pure BYOK Architecture:** No database tokens or AI keys need to be placed in server environment variables. Configure your personal Turso LibSQL database, AES-256-GCM vault passphrase, and optional Google Gemini API key directly in **Settings** inside Lunaris or Solis.
+> **No backend secrets needed:** Do not put database tokens or Gemini keys into server environment variables. Configure your personal Turso URL/token, AES-256-GCM passphrase, and optional Gemini API key inside **Settings** in either PWA.
 
 ---
 
-## 🚀 Getting Started Locally
+## 🚀 Local Development
 
 ### Prerequisites
 - Node.js `20+` (tested on Node `22 LTS`)
 - `npm`
 
-### Run Locally
+### Commands
 ```bash
-# Clone the repository
 git clone https://github.com/And3rsonTorres/obsidian-reader-pwa.git
 cd obsidian-reader-pwa
-
-# Install dependencies
+cp .env.example .env.local   # optional — defaults work out of the box
 npm install
-
-# Run development server (Lunaris at / and Solis at /writer)
 npm run dev
-
-# Or build & run production bundle
-npm run build
-npm start
 ```
 
-Open [http://localhost:3000](http://localhost:3000) for **Lunaris** and [http://localhost:3000/writer](http://localhost:3000/writer) for **Solis** (local `#reflect=` swaps route automatically between `/` and `/writer`).
+Open `http://localhost:3000` for **Lunaris** and `http://localhost:3000/writer` for **Solis** (local `#reflect=` swaps route automatically between `/` and `/writer`).
+
+| Script | Description |
+| --- | --- |
+| `npm run dev` | Start the Next.js development server |
+| `npm run build` | Build the optimized production bundle (Turbopack) |
+| `npm start` | Serve the compiled production build |
+| `npm run lint` | Run ESLint across the repository |
 
 ---
 
@@ -143,17 +264,21 @@ Open [http://localhost:3000](http://localhost:3000) for **Lunaris** and [http://
 | `Ctrl/Cmd + K` or `Ctrl/Cmd + P` | Open Command Palette / Quick Switcher |
 | `Ctrl/Cmd + Shift + F` | Open Vault Spotlight Search |
 | `Ctrl/Cmd + Shift + Z` | Toggle Immersive Zen Reading Mode (`Esc` to exit) |
-| `Ctrl/Cmd + 1` | Open Book Library |
-| `Ctrl/Cmd + 2` | Open Obsidian Markdown Notes |
-| `Ctrl/Cmd + 3` | Open Habits & Reading Growth |
-| `Ctrl/Cmd + 4` | Open Solis Writer Companion |
-| `Ctrl/Cmd + N` | Create New Markdown Note |
-| `Arrow Left / Right` | Previous / Next page or chapter |
-| `Space` | Play / Pause Audiobook |
+| `Ctrl/Cmd + 1` – `4` | Switch between Library (`1`), Vault Notes (`2`), Habits (`3`), and Solis (`4`) |
+| `Ctrl/Cmd + N` | Create a new Markdown note |
+| `Arrow Left / Right` | Previous / next page or chapter |
+| `Space` | Play / pause audiobook |
 
 ---
 
-## 📄 Security & License
+## 💜 Creator, Acknowledgments & License
 
-- **Security:** See [SECURITY.md](SECURITY.md) for the Pure BYOK threat model and private vulnerability reporting via GitHub Security Advisories.
-- **License:** Released under the [MIT License](LICENSE).
+Created and maintained by **[Anderson Torres (`@And3rsonTorres`)](https://github.com/And3rsonTorres)** — also credited inside **Settings → Creator & Acknowledgments** in both Lunaris and Solis.
+
+### Acknowledgments
+- Inspired by **[Obsidian](https://obsidian.md)** and the broader local-first, plain-text `[[wikilink]]` knowledge community.
+- Built on top of outstanding open-source projects: **[Next.js](https://nextjs.org)**, **[React](https://react.dev)**, **[Tailwind CSS](https://tailwindcss.com)**, **[Mozilla PDF.js](https://mozilla.github.io/pdf.js/)**, **[Turso / libSQL](https://turso.tech)**, **[JSZip](https://stuk.github.io/jszip/)**, **[DOMPurify](https://github.com/cure53/DOMPurify)**, **[idb-keyval](https://github.com/jakearchibald/idb-keyval)**, **[node-qrcode](https://github.com/soldair/node-qrcode)**, **[jsQR](https://github.com/cozmo/jsQR)**, **[Lucide](https://lucide.dev)**, **[OddBird Popover Polyfill](https://github.com/oddbird/popover-polyfill)**, **[Invokers Polyfill](https://github.com/keithamus/invokers-polyfill)**, and **[temporal-polyfill](https://github.com/fullcalendar/temporal-polyfill)**.
+- Optional book cover & synopsis enrichment via Open Library and the iTunes Search API.
+
+### License
+Released under the **[MIT License](LICENSE)** © 2026 Anderson Torres.
