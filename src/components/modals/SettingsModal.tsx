@@ -4,13 +4,9 @@ import React, { useState, useEffect } from 'react';
 import { 
   X, 
   Palette, 
-  Type, 
   Trash2, 
   Download, 
   Check, 
-  Moon, 
-  Sun,
-  HardDrive,
   Database,
   Lock,
   RefreshCw,
@@ -24,12 +20,21 @@ import {
   Code2,
   Scale,
   Shield,
-  Tag
+  Tag,
+  Bell,
+  Calendar
 } from 'lucide-react';
-import { WorkspaceSettings } from '@/types/workspace';
+import { NotificationPreferences, WorkspaceSettings } from '@/types/workspace';
 import { isManagedTursoUrl } from '@/lib/turso/tursoClient';
 import { checkServerGeminiAvailable } from '@/lib/ai/geminiClient';
 import { LunarisLogo, SolisLogo } from '@/components/common/BrandMark';
+import {
+  buildReminderCalendarIcs,
+  getNotificationPermissionState,
+  normalizeNotificationPrefs,
+  OsPermissionState,
+  requestOsNotificationPermission,
+} from '@/lib/notifications/notificationEngine';
 
 const CREATOR_GITHUB_URL = 'https://github.com/And3rsonTorres';
 const REPO_URL = 'https://github.com/And3rsonTorres/obsidian-reader-pwa';
@@ -48,6 +53,7 @@ const OPEN_SOURCE_CREDITS: ReadonlyArray<{ name: string; role: string; url: stri
   { name: 'Lucide', role: 'Open-source iconography', url: 'https://lucide.dev' },
   { name: 'OddBird Popover Polyfill', role: 'Top-layer popover fallback', url: 'https://github.com/oddbird/popover-polyfill' },
   { name: 'Invokers Polyfill', role: 'Declarative commands fallback', url: 'https://github.com/keithamus/invokers-polyfill' },
+  { name: 'input-switch-polyfill', role: 'Native HTML switch fallback', url: 'https://github.com/nicolo-ribaudo/input-switch-polyfill' },
   { name: 'temporal-polyfill', role: 'Calendar-safe date API', url: 'https://github.com/fullcalendar/temporal-polyfill' },
 ];
 
@@ -62,6 +68,8 @@ interface SettingsModalProps {
   onPullTurso?: (url: string, token: string, passphrase: string) => Promise<{ success: boolean; message: string }>;
   onOpenDeviceSync?: () => void;
   onOpenWhatsNew?: () => void;
+  appMode?: 'lunaris' | 'solis';
+  onSendTestNotification?: () => Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -74,7 +82,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSyncTurso,
   onPullTurso,
   onOpenDeviceSync,
-  onOpenWhatsNew
+  onOpenWhatsNew,
+  appMode = 'lunaris',
+  onSendTestNotification
 }) => {
   const [tursoUrl, setTursoUrl] = useState(settings.tursoUrl || '');
   const [tursoToken, setTursoToken] = useState(settings.tursoAuthToken || '');
@@ -83,6 +93,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [serverGeminiConfigured, setServerGeminiConfigured] = useState(false);
   const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error' | 'loading' | null; message: string }>({ type: null, message: '' });
   const [isRefreshingApp, setIsRefreshingApp] = useState(false);
+  const [osPerm, setOsPerm] = useState<OsPermissionState>(() => getNotificationPermissionState());
+  const [notifFeedback, setNotifFeedback] = useState<string>('');
 
   const settingsSyncKey = `${settings.tursoUrl || ''}\0${settings.tursoAuthToken || ''}\0${settings.encryptionPassphrase || ''}\0${settings.geminiApiKey || ''}`;
   const [prevSettingsSyncKey, setPrevSettingsSyncKey] = useState(settingsSyncKey);
@@ -195,7 +207,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Palette className="w-4 h-4 text-purple-400 shrink-0" />
             <h2 className="text-base font-bold text-[var(--text-normal)] truncate">Preferences &amp; Database Settings</h2>
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-muted)] shrink-0">
-              v{process.env.NEXT_PUBLIC_APP_VERSION || '0.3.0'}
+              v{process.env.NEXT_PUBLIC_APP_VERSION || '0.4.0'}
             </span>
           </div>
           <button
@@ -418,6 +430,274 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
 
+          {/* NOTIFICATIONS & GENTLE REMINDERS */}
+          <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]" data-settings-notifications="true">
+            {(() => {
+              const notifPrefs = normalizeNotificationPrefs(settings.notifications);
+              const updateNotif = (patch: Partial<NotificationPreferences>) => {
+                onUpdateSettings({
+                  ...settings,
+                  notifications: { ...notifPrefs, ...patch },
+                });
+              };
+              const handleToggleOsAlerts = async () => {
+                if (osPerm === 'granted') {
+                  updateNotif({ osNotificationsEnabled: !notifPrefs.osNotificationsEnabled });
+                  return;
+                }
+                const nextPerm = await requestOsNotificationPermission();
+                setOsPerm(nextPerm);
+                if (nextPerm === 'granted') {
+                  updateNotif({ enabled: true, osNotificationsEnabled: true });
+                  setNotifFeedback('OS/PWA alerts enabled!');
+                } else if (nextPerm === 'denied') {
+                  updateNotif({ osNotificationsEnabled: false });
+                  setNotifFeedback('Browser notifications are blocked in site settings — in-app Bell & .ics export still work.');
+                } else {
+                  setNotifFeedback('Browser notifications not enabled.');
+                }
+              };
+              const handleDownloadIcs = () => {
+                const { filename, content } = buildReminderCalendarIcs(notifPrefs, appMode);
+                const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                setNotifFeedback(`Downloaded ${filename} — open it to add recurring lock-screen reminders on iOS/Android/Desktop.`);
+              };
+
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-amber-400" aria-hidden="true" />
+                      <span className="font-bold text-sm text-[var(--text-normal)]">
+                        Notifications &amp; Gentle Reminders
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--bg-primary)] text-[var(--text-muted)] border border-[var(--border-subtle)]">
+                      100% Local
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                    Calm, opt-in local reminders with zero external push server. Max one gentle nudge per category per day, respecting your Quiet Hours.
+                  </p>
+
+                  <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-3">
+                    {/* Master switch */}
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="font-semibold text-[var(--text-normal)]">Enable gentle reminders</div>
+                        <div className="text-[10px] text-[var(--text-faint)]">Powers the Bell inbox and scheduled alerts</div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        {...({ switch: '' } as Record<string, string>)}
+                        checked={notifPrefs.enabled}
+                        onChange={(e) => updateNotif({ enabled: e.target.checked })}
+                      />
+                    </label>
+
+                    {/* Opt-in OS / PWA Notifications */}
+                    <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-[var(--text-normal)]">OS / PWA System Alerts</div>
+                        <div className="text-[10px] text-[var(--text-faint)]">
+                          {osPerm === 'granted'
+                            ? notifPrefs.osNotificationsEnabled
+                              ? 'Allowed & active when app is open or revisited'
+                              : 'Permission granted (currently paused)'
+                            : osPerm === 'denied'
+                            ? 'Blocked in browser site settings'
+                            : osPerm === 'unsupported'
+                            ? 'Browser Notification API unavailable here'
+                            : 'Optional — never prompted unless you tap Enable'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={osPerm === 'unsupported' || osPerm === 'denied'}
+                        onClick={() => void handleToggleOsAlerts()}
+                        className="touch-target sm:min-w-0 sm:min-h-0 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-semibold text-[11px] transition-colors disabled:opacity-50"
+                      >
+                        {osPerm === 'granted'
+                          ? notifPrefs.osNotificationsEnabled
+                            ? 'Pause OS Alerts'
+                            : 'Resume OS Alerts'
+                          : 'Enable OS Alerts'}
+                      </button>
+                    </div>
+
+                    {/* Individual Category Switches */}
+                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+                      <label className="flex items-center justify-between gap-3 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-[var(--text-normal)]">Daily Highlight &amp; AI Wisdom Digest</div>
+                          <div className="text-[10px] text-[var(--text-faint)]">Surfaces a daily quote or distilled book insight</div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          {...({ switch: '' } as Record<string, string>)}
+                          disabled={!notifPrefs.enabled}
+                          checked={notifPrefs.dailyDigest}
+                          onChange={(e) => updateNotif({ dailyDigest: e.target.checked })}
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between gap-3 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-[var(--text-normal)]">Reading &amp; Writing Streak Nudge</div>
+                          <div className="text-[10px] text-[var(--text-faint)]">Evening reminder if your streak is active and unlogged today</div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          {...({ switch: '' } as Record<string, string>)}
+                          disabled={!notifPrefs.enabled}
+                          checked={notifPrefs.streakNudge}
+                          onChange={(e) => updateNotif({ streakNudge: e.target.checked })}
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between gap-3 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-[var(--text-normal)]">Flashcards Due for Review</div>
+                          <div className="text-[10px] text-[var(--text-faint)]">Alerts when SM-2 highlight cards are ready</div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          {...({ switch: '' } as Record<string, string>)}
+                          disabled={!notifPrefs.enabled}
+                          checked={notifPrefs.flashcardsDue}
+                          onChange={(e) => updateNotif({ flashcardsDue: e.target.checked })}
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between gap-3 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-[var(--text-normal)]">Live Sprint &amp; Sleep Timers</div>
+                          <div className="text-[10px] text-[var(--text-faint)]">Alerts when a Solis Writing Sprint or Audiobook Sleep Timer ends</div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          {...({ switch: '' } as Record<string, string>)}
+                          disabled={!notifPrefs.enabled}
+                          checked={notifPrefs.timerCompletions}
+                          onChange={(e) => updateNotif({ timerCompletions: e.target.checked })}
+                        />
+                      </label>
+                    </div>
+
+                    {/* Schedule & Quiet Hours */}
+                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block">
+                          <span className="text-[10px] font-mono uppercase text-[var(--text-faint)] block mb-1">
+                            Daily Digest Time
+                          </span>
+                          <input
+                            type="time"
+                            value={notifPrefs.reminderTime}
+                            onChange={(e) => updateNotif({ reminderTime: e.target.value })}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-normal)]"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="text-[10px] font-mono uppercase text-[var(--text-faint)] block mb-1">
+                            Streak Check Time
+                          </span>
+                          <input
+                            type="time"
+                            value={notifPrefs.eveningStreakTime}
+                            onChange={(e) => updateNotif({ eveningStreakTime: e.target.value })}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-normal)]"
+                          />
+                        </label>
+                      </div>
+
+                      <label className="flex items-center justify-between gap-3 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-[var(--text-normal)]">Quiet Hours</div>
+                          <div className="text-[10px] text-[var(--text-faint)]">Suppress scheduled reminders overnight</div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          {...({ switch: '' } as Record<string, string>)}
+                          checked={notifPrefs.quietHoursEnabled}
+                          onChange={(e) => updateNotif({ quietHoursEnabled: e.target.checked })}
+                        />
+                      </label>
+
+                      {notifPrefs.quietHoursEnabled && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="block">
+                            <span className="text-[10px] font-mono uppercase text-[var(--text-faint)] block mb-1">
+                              Quiet Start
+                            </span>
+                            <input
+                              type="time"
+                              value={notifPrefs.quietStart}
+                              onChange={(e) => updateNotif({ quietStart: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-normal)]"
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="text-[10px] font-mono uppercase text-[var(--text-faint)] block mb-1">
+                              Quiet End
+                            </span>
+                            <input
+                              type="time"
+                              value={notifPrefs.quietEnd}
+                              onChange={(e) => updateNotif({ quietEnd: e.target.value })}
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-normal)]"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Test & .ics Calendar Export */}
+                    <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap gap-2">
+                      {onSendTestNotification && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onSendTestNotification();
+                            setNotifFeedback('Sent a test notification to your Bell inbox (and OS alerts if granted).');
+                          }}
+                          className="touch-target sm:min-w-0 sm:min-h-0 flex-1 py-2 px-3 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-semibold text-[11px] flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <Bell className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                          <span>Send Test Notification</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={handleDownloadIcs}
+                        className="touch-target sm:min-w-0 sm:min-h-0 flex-1 py-2 px-3 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-semibold text-[11px] flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Calendar className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                        <span>Calendar Reminder (.ics)</span>
+                      </button>
+                    </div>
+
+                    {notifFeedback && (
+                      <p role="status" className="text-[11px] text-emerald-400 leading-snug">
+                        {notifFeedback}
+                      </p>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+
           {/* STORAGE & DATA */}
           <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
             <div className="font-semibold text-xs text-[var(--text-faint)] uppercase tracking-wider">
@@ -462,13 +742,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[var(--text-normal)]">
-                  <span>v{process.env.NEXT_PUBLIC_APP_VERSION || '0.3.0'}</span>
+                  <span>v{process.env.NEXT_PUBLIC_APP_VERSION || '0.4.0'}</span>
                   <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-[var(--bg-tertiary)] text-[var(--text-muted)]">
                     build {process.env.NEXT_PUBLIC_APP_BUILD || 'local'}
                   </span>
                 </div>
                 <div className="text-[11px] font-mono text-[var(--text-faint)]">
-                  Cache {process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v15'}
+                  Cache {process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v16'}
                 </div>
               </div>
 

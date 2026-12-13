@@ -3,9 +3,15 @@ import { Book, BookHighlight, BookBookmark } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { AudiobookTranscript } from '@/types/transcript';
 import { WorkspaceSettings } from '@/types/workspace';
-import { Flashcard } from '@/types/flashcard';
+import { Flashcard, WisdomState } from '@/types/flashcard';
 import { WritingEntry, WritingProfile } from '@/types/writing';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
+import { createEmptyWisdomState } from '@/lib/ai/wisdomService';
+import {
+  AppNotificationItem,
+  DEFAULT_NOTIFICATION_PREFS,
+  trimNotificationInbox,
+} from '@/lib/notifications/notificationEngine';
 
 const KEYS = {
   BOOKS_LIST: 'obsidian_books_list',
@@ -21,6 +27,8 @@ const KEYS = {
   WRITING_PROFILE: 'obsidian_atelier_writing_profile',
   WIP_DRAFTS: 'obsidian_solis_wip_drafts',
   LAST_OPENED_BOOK: 'obsidian_last_opened_book',
+  WISDOM_STATE: 'obsidian_wisdom_state',
+  NOTIFICATIONS_INBOX: 'obsidian_notifications_inbox',
 };
 
 const LAST_OPENED_BOOK_LS_KEY = 'lunaris_last_opened_book_v1';
@@ -59,7 +67,8 @@ export const defaultSettings: WorkspaceSettings = {
     repulsion: 150,
     linkDistance: 80,
     gravity: 0.05
-  }
+  },
+  notifications: DEFAULT_NOTIFICATION_PREFS,
 };
 
 // Main-thread yield helper (Modern Web Guidance: break-up-long-tasks)
@@ -455,6 +464,35 @@ export async function clearLastOpenedBook(): Promise<void> {
   }
 }
 
+// AI & Personal Book Wisdom State
+export async function getWisdomState(): Promise<WisdomState> {
+  const stored = await get<WisdomState>(KEYS.WISDOM_STATE);
+  if (!stored || !Array.isArray(stored.items)) {
+    return createEmptyWisdomState();
+  }
+  return {
+    items: stored.items,
+    deletedIds: Array.isArray(stored.deletedIds) ? stored.deletedIds : [],
+    suppressedBookIds: Array.isArray(stored.suppressedBookIds) ? stored.suppressedBookIds : [],
+    generatedBookIds: Array.isArray(stored.generatedBookIds) ? stored.generatedBookIds : [],
+    showStarters: Boolean(stored.showStarters),
+  };
+}
+
+export async function saveWisdomState(state: WisdomState): Promise<void> {
+  await set(KEYS.WISDOM_STATE, state);
+}
+
+// Local-First Notifications Inbox
+export async function getNotificationsInbox(): Promise<AppNotificationItem[]> {
+  const stored = await get<AppNotificationItem[]>(KEYS.NOTIFICATIONS_INBOX);
+  return Array.isArray(stored) ? trimNotificationInbox(stored) : [];
+}
+
+export async function saveNotificationsInbox(items: AppNotificationItem[]): Promise<void> {
+  await set(KEYS.NOTIFICATIONS_INBOX, trimNotificationInbox(items));
+}
+
 // Clear all (Clean Slate)
 export async function clearAllData(): Promise<void> {
   await set(KEYS.BOOKS_LIST, []);
@@ -464,5 +502,7 @@ export async function clearAllData(): Promise<void> {
   await set(KEYS.WRITING_ENTRIES, []);
   await set(KEYS.WRITING_PROFILE, createEmptyWritingProfile());
   await set(KEYS.WIP_DRAFTS, []);
+  await set(KEYS.WISDOM_STATE, createEmptyWisdomState());
+  await set(KEYS.NOTIFICATIONS_INBOX, []);
   await clearLastOpenedBook();
 }

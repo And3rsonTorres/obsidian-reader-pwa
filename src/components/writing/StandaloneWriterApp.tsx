@@ -19,7 +19,7 @@ import {
 import { Book, BookHighlight } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { HabitDayLog, HabitGoal, HabitStats } from '@/types/habit';
-import { Flashcard } from '@/types/flashcard';
+import { Flashcard, WisdomState } from '@/types/flashcard';
 import { WritingEntry, WritingProfile } from '@/types/writing';
 import { WorkspaceSettings, WorkspaceTheme } from '@/types/workspace';
 import {
@@ -38,6 +38,10 @@ import {
   saveWritingEntries as dbSaveWritingEntries,
   getWritingProfile,
   saveWritingProfile as dbSaveWritingProfile,
+  getWisdomState,
+  saveWisdomState as dbSaveWisdomState,
+  getNotificationsInbox,
+  saveNotificationsInbox as dbSaveNotificationsInbox,
   clearAllData as dbClearAllData,
   defaultSettings
 } from '@/lib/storage/idb';
@@ -71,6 +75,15 @@ import {
 } from '@/lib/turso/tursoClient';
 import { connectSeriesEpisodes } from '@/lib/metadata/seriesDetector';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
+import { createEmptyWisdomState, mergeWisdomStates } from '@/lib/ai/wisdomService';
+import {
+  AppNotificationItem,
+  deliverOsNotification,
+  evaluateScheduledNotifications,
+  normalizeNotificationPrefs,
+  requestOsNotificationPermission,
+  trimNotificationInbox,
+} from '@/lib/notifications/notificationEngine';
 import { ensureModernWebPolyfills, getLocalTodayIso } from '@/lib/modernWeb';
 import { workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 import {
@@ -83,6 +96,7 @@ import { deleteWritingEntryEverywhere } from '@/lib/vault/noteMutations';
 
 import { SolisLogo, LunarisLogo } from '@/components/common/BrandMark';
 import { OverflowMenu, OverflowMenuItem } from '@/components/common/OverflowMenu';
+import { NotificationBell } from '@/components/notifications/NotificationBell';
 import { WritingStudio } from '@/components/writing/WritingStudio';
 import { HabitMeter } from '@/components/habits/HabitMeter';
 import { StreakInfographicCard } from '@/components/habits/StreakInfographicCard';
@@ -131,6 +145,8 @@ export const StandaloneWriterApp: React.FC = () => {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isStreakModalOpen, setIsStreakModalOpen] = useState(false);
   const [isWhatsNewOpen, setIsWhatsNewOpen] = useState(false);
+  const [notificationsInbox, setNotificationsInbox] = useState<AppNotificationItem[]>([]);
+  const [wisdomState, setWisdomState] = useState<WisdomState>(() => createEmptyWisdomState());
 
   const settingsRef = useRef<WorkspaceSettings>({ ...defaultSettings, theme: 'solis-light' });
   const booksRef = useRef<Book[]>([]);
@@ -139,6 +155,8 @@ export const StandaloneWriterApp: React.FC = () => {
   const habitLogsRef = useRef<Record<string, HabitDayLog>>({});
   const writingEntriesRef = useRef<WritingEntry[]>([]);
   const writingProfileRef = useRef<WritingProfile>(writingProfile);
+  const wisdomStateRef = useRef<WisdomState>(wisdomState);
+  const notificationsInboxRef = useRef<AppNotificationItem[]>([]);
 
   useEffect(() => { settingsRef.current = settings; }, [settings]);
   useEffect(() => { booksRef.current = books; }, [books]);
@@ -147,6 +165,8 @@ export const StandaloneWriterApp: React.FC = () => {
   useEffect(() => { habitLogsRef.current = habitLogs; }, [habitLogs]);
   useEffect(() => { writingEntriesRef.current = writingEntries; }, [writingEntries]);
   useEffect(() => { writingProfileRef.current = writingProfile; }, [writingProfile]);
+  useEffect(() => { wisdomStateRef.current = wisdomState; }, [wisdomState]);
+  useEffect(() => { notificationsInboxRef.current = notificationsInbox; }, [notificationsInbox]);
 
   const showToast = useCallback((msg: string) => {
     setSyncToast(msg);
@@ -179,7 +199,12 @@ export const StandaloneWriterApp: React.FC = () => {
       await syncHighlightsToTurso(client, highlightsRef.current, passphrase);
       await syncWritingStateToTurso(
         client,
-        { entries: writingEntriesRef.current, profile: writingProfileRef.current },
+        {
+          entries: writingEntriesRef.current,
+          profile: writingProfileRef.current,
+          wisdom: wisdomStateRef.current,
+          notifications: settingsRef.current.notifications,
+        },
         passphrase
       );
       setIsTursoConnected(true);
@@ -275,6 +300,23 @@ export const StandaloneWriterApp: React.FC = () => {
           await dbSaveWritingProfile(pulledWriting.profile);
           setWritingProfile(pulledWriting.profile);
         }
+
+        if (pulledWriting.wisdom) {
+          const mergedWisdom = mergeWisdomStates(wisdomStateRef.current, pulledWriting.wisdom);
+          wisdomStateRef.current = mergedWisdom;
+          setWisdomState(mergedWisdom);
+          await dbSaveWisdomState(mergedWisdom);
+        }
+
+        if (pulledWriting.notifications) {
+          const nextSettings = {
+            ...settingsRef.current,
+            notifications: normalizeNotificationPrefs(pulledWriting.notifications),
+          };
+          settingsRef.current = nextSettings;
+          setSettings(nextSettings);
+          await dbSaveSettings(nextSettings);
+        }
       }
 
       setIsTursoConnected(true);
@@ -328,7 +370,9 @@ export const StandaloneWriterApp: React.FC = () => {
         storedGoal,
         storedCards,
         storedEntries,
-        storedProfile
+        storedProfile,
+        storedWisdom,
+        storedNotifs
       ] = await Promise.all([
         getBooks(),
         getNotes(),
@@ -337,7 +381,9 @@ export const StandaloneWriterApp: React.FC = () => {
         getHabitGoal(),
         getFlashcards(),
         getWritingEntries(),
-        getWritingProfile()
+        getWritingProfile(),
+        getWisdomState(),
+        getNotificationsInbox()
       ]);
 
       const linkedBooks = connectSeriesEpisodes(storedBooks);
@@ -349,6 +395,10 @@ export const StandaloneWriterApp: React.FC = () => {
       highlightsRef.current = storedHighlights;
       setHabitLogs(storedHabits);
       habitLogsRef.current = storedHabits;
+      setWisdomState(storedWisdom);
+      wisdomStateRef.current = storedWisdom;
+      setNotificationsInbox(storedNotifs);
+      notificationsInboxRef.current = storedNotifs;
       setHabitGoal(storedGoal);
       setCards(storedCards);
       setWritingEntries(storedEntries);
@@ -711,6 +761,130 @@ export const StandaloneWriterApp: React.FC = () => {
     },
   ], [handleExportVaultZip, isTursoConnected]);
 
+  // Evaluate local-first scheduled gentle notifications on load & visibility return (Solis)
+  useEffect(() => {
+    if (!isLoaded) return;
+    const runCheck = () => {
+      const prefs = normalizeNotificationPrefs(settingsRef.current.notifications);
+      const { created, osPayloads } = evaluateScheduledNotifications({
+        app: 'solis',
+        prefs,
+        books,
+        highlights,
+        wisdomItems: wisdomStateRef.current.items.filter(
+          (w) => !wisdomStateRef.current.deletedIds.includes(w.id)
+        ),
+        cards,
+        habitLogs,
+        habitStats,
+      });
+      if (created.length > 0) {
+        const merged = trimNotificationInbox([...created, ...notificationsInboxRef.current]);
+        notificationsInboxRef.current = merged;
+        setNotificationsInbox(merged);
+        void dbSaveNotificationsInbox(merged);
+        if (prefs.osNotificationsEnabled) {
+          for (const p of osPayloads) {
+            void deliverOsNotification(p.title, p.body, { tag: p.tag, url: p.url, icon: p.icon });
+          }
+        }
+      }
+    };
+
+    const timer = window.setTimeout(runCheck, 1500);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') runCheck();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [isLoaded, books, highlights, cards, habitLogs, habitStats, settings.notifications]);
+
+  const handleSprintComplete = useCallback((wordCount: number, minutes: number) => {
+    const prefs = normalizeNotificationPrefs(settingsRef.current.notifications);
+    if (!prefs.enabled || !prefs.timerCompletions) return;
+    const item: AppNotificationItem = {
+      id: `notif-solis-sprint-${Date.now()}`,
+      category: 'timer-complete',
+      app: 'solis',
+      title: `Writing sprint complete (${minutes}m)`,
+      body: `You showed up and wrote ${wordCount} real words in Solis.`,
+      createdAt: Date.now(),
+      read: false,
+      badgeLabel: 'Sprint Done',
+      action: { kind: 'studio' },
+    };
+    const merged = trimNotificationInbox([item, ...notificationsInboxRef.current]);
+    notificationsInboxRef.current = merged;
+    setNotificationsInbox(merged);
+    void dbSaveNotificationsInbox(merged);
+    if (prefs.osNotificationsEnabled) {
+      void deliverOsNotification(item.title, item.body, {
+        tag: item.id,
+        url: '/writer',
+        icon: '/icons/solis-icon.svg',
+      });
+    }
+  }, []);
+
+  const handleEnableOsAlerts = useCallback(async () => {
+    const nextPerm = await requestOsNotificationPermission();
+    const prefs = normalizeNotificationPrefs(settingsRef.current.notifications);
+    const updated: WorkspaceSettings = {
+      ...settingsRef.current,
+      notifications: {
+        ...prefs,
+        enabled: true,
+        osNotificationsEnabled: nextPerm === 'granted',
+      },
+    };
+    settingsRef.current = updated;
+    setSettings(updated);
+    await dbSaveSettings(updated);
+    return nextPerm;
+  }, []);
+
+  const handleSendTestNotification = useCallback(async () => {
+    const item: AppNotificationItem = {
+      id: `notif-solis-test-${Date.now()}`,
+      category: 'test',
+      app: 'solis',
+      title: 'Solis writing reminders are ready',
+      body: 'Calm local notifications are active for sprints, streaks, and daily quote sparks.',
+      createdAt: Date.now(),
+      read: false,
+      badgeLabel: 'Test',
+      action: { kind: 'studio' },
+    };
+    const merged = trimNotificationInbox([item, ...notificationsInboxRef.current]);
+    notificationsInboxRef.current = merged;
+    setNotificationsInbox(merged);
+    await dbSaveNotificationsInbox(merged);
+    await deliverOsNotification(item.title, item.body, {
+      tag: item.id,
+      url: '/writer',
+      icon: '/icons/solis-icon.svg',
+    });
+  }, []);
+
+  const handleSelectNotification = useCallback((item: AppNotificationItem) => {
+    const next = notificationsInboxRef.current.map((n) => (n.id === item.id ? { ...n, read: true } : n));
+    notificationsInboxRef.current = next;
+    setNotificationsInbox(next);
+    void dbSaveNotificationsInbox(next);
+
+    if (item.action?.kind === 'habits') {
+      setActiveView('habits');
+    } else if (item.action?.kind === 'solis-reflect') {
+      setIncomingReflection(item.action.reflection);
+      setActiveView('studio');
+    } else {
+      setActiveView('studio');
+    }
+  }, []);
+
   if (!isLoaded) {
     return (
       <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#fcfaf4] text-[#92400e] font-mono text-sm">
@@ -793,6 +967,26 @@ export const StandaloneWriterApp: React.FC = () => {
             )}
           </button>
 
+          <NotificationBell
+            appName="Solis"
+            items={notificationsInbox}
+            prefs={settings.notifications}
+            onSelectItem={handleSelectNotification}
+            onMarkAllRead={() => {
+              const next = notificationsInboxRef.current.map((n) => ({ ...n, read: true }));
+              notificationsInboxRef.current = next;
+              setNotificationsInbox(next);
+              void dbSaveNotificationsInbox(next);
+            }}
+            onClearAll={() => {
+              notificationsInboxRef.current = [];
+              setNotificationsInbox([]);
+              void dbSaveNotificationsInbox([]);
+            }}
+            onEnableOsAlerts={handleEnableOsAlerts}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+          />
+
           <button
             type="button"
             onClick={handleManualSyncNow}
@@ -858,6 +1052,7 @@ export const StandaloneWriterApp: React.FC = () => {
             onOpenVaultNote={(noteId) => handleOpenInLunaris(noteId)}
             onToggleStarEntry={handleToggleStarEntry}
             onDeleteEntry={handleDeleteWritingEntry}
+            onSprintComplete={handleSprintComplete}
           />
         )}
 
@@ -967,6 +1162,8 @@ export const StandaloneWriterApp: React.FC = () => {
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         settings={settings}
+        appMode="solis"
+        onSendTestNotification={handleSendTestNotification}
         onUpdateSettings={async (newSettings) => {
           settingsRef.current = newSettings;
           setSettings(newSettings);
@@ -984,6 +1181,8 @@ export const StandaloneWriterApp: React.FC = () => {
           setHabitLogs({});
           setWritingEntries([]);
           setWritingProfile(createEmptyWritingProfile());
+          setWisdomState(createEmptyWisdomState());
+          setNotificationsInbox([]);
         }}
         onExportVaultZip={handleExportVaultZip}
         onSyncTurso={handleSyncTurso}

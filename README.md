@@ -17,8 +17,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.3.0">
-      <img src="https://img.shields.io/badge/release-v0.3.0-8b5cf6?style=flat-square" alt="Release v0.3.0" />
+    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.4.0">
+      <img src="https://img.shields.io/badge/release-v0.4.0-8b5cf6?style=flat-square" alt="Release v0.4.0" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License" />
@@ -33,7 +33,7 @@
     &nbsp;·&nbsp;
     <a href="https://solis-writer.vercel.app"><strong>Launch Solis ☀</strong></a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.3.0">Release Notes</a>
+    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.4.0">Release Notes</a>
     &nbsp;·&nbsp;
     <a href="SECURITY.md">Security Policy</a>
     &nbsp;·&nbsp;
@@ -48,7 +48,7 @@
 - [Twin Apps at a Glance](#--twin-apps-at-a-glance)
 - [How the Reading-to-Writing Loop Works](#-how-the-reading-to-writing-loop-works)
 - [Screenshots](#-screenshots)
-- [What's New in v0.3.0](#-whats-new-in-v030)
+- [What's New in v0.4.0](#-whats-new-in-v040)
 - [Key Features](#-key-features)
 - [Security & Privacy Model](#-security--privacy-model)
 - [Tech Stack & Project Structure](#-tech-stack--project-structure)
@@ -65,8 +65,8 @@ Both installable PWAs are built from this single repository via `NEXT_PUBLIC_APP
 
 | App | Mode & Default Theme | Purpose | Offline Manifest | Live App |
 | --- | --- | --- | --- | --- |
-| **☾ Lunaris** | `reader` · `lunaris-dark` (midnight obsidian) | Multi-format reader (**EPUB, PDF, Audiobooks, CBZ/CBR, Markdown**), `[[wikilink]]` vault, Reading Status & Favorites shelves, flashcards, and linked book reflections | `/manifest.webmanifest` | [lunaris-reader.vercel.app](https://lunaris-reader.vercel.app) |
-| **☀ Solis** | `writer` · `solis-light` (sunlit ivory) | Calm distraction-free writing studio with **Sunlit Focus Mode**, sprint timers, live word milestones, stylometric coaching, Linked Lunaris Citations, and `.md` / `.html` / PDF export | `/writer-manifest.webmanifest` | [solis-writer.vercel.app](https://solis-writer.vercel.app) |
+| **☾ Lunaris** | `reader` · `lunaris-dark` (midnight obsidian) | Multi-format reader (**EPUB, PDF, Audiobooks, CBZ/CBR, Markdown**), `[[wikilink]]` vault, **Commonplace Highlights Hub**, **AI Book Wisdom**, Reading Status & Favorites shelves, flashcards, and linked book reflections | `/manifest.webmanifest` | [lunaris-reader.vercel.app](https://lunaris-reader.vercel.app) |
+| **☀ Solis** | `writer` · `solis-light` (sunlit ivory) | Calm distraction-free writing studio with **Sunlit Focus Mode**, sprint timers, live word milestones, stylometric coaching, Linked Lunaris Citations, gentle reminders, and `.md` / `.html` / PDF export | `/writer-manifest.webmanifest` | [solis-writer.vercel.app](https://solis-writer.vercel.app) |
 
 Six additional built-in themes work across both apps: **Obsidian Classic**, **Obsidian OLED** (`#000000`), **Nord Polar**, **Dracula**, **Warm Sepia**, and **Clean Light**.
 
@@ -79,7 +79,7 @@ flowchart LR
   L["☾ Lunaris Reader<br/>(EPUB · PDF · Audio · Vault)"]
   H["#reflect= URL Hash<br/>(client-only · scrubbed on arrival)"]
   S["☀ Solis Studio<br/>(Focus Mode · Milestones · Coaching)"]
-  R["Book Details → Reflections Tab<br/>(Deduplicated list + 1-click .md export)"]
+  R["Book Details → Reflections &<br/>Vault → Commonplace Highlights"]
   T[("Optional BYOK Turso DB<br/>AES-256-GCM Ciphertext")]
   Q["OBSYNC2_ Encrypted QR<br/>(In-app camera / image scanner)"]
 
@@ -113,14 +113,14 @@ No account or cloud server is required to read, write, or hand off passages betw
 
 ---
 
-## 🆕 What's New in v0.3.0
+## 🆕 What's New in v0.4.0
 
-> Full details live in the [v0.3.0 Release Notes](https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.3.0) and inside the in-app **Settings → What's New** dialog.
+> Full details live in the [v0.4.0 Release Notes](https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.4.0) and inside the in-app **Settings → What's New** dialog.
 
-- **Serverless `OBSYNC2_` Encrypted QR Pairing & In-App Scanner:** Generate self-contained, 10-minute expiring `OBSYNC2_` AES-256-GCM payloads (`PBKDF2-HMAC-SHA256`, 600,000 iterations) locked with a **Strong 16-Char Auto** key (`~80-bit` CSPRNG, default), a **Custom 12+ Char** passphrase, or a **6-Digit Quick PIN**—with an opt-in checkbox to bundle your BYOK Gemini key and theme. Scan live inside the installed PWA (`BarcodeDetector` with lazy `jsQR` fallback + camera switch) or upload a QR screenshot.
-- **Linked `Reflections` Tab & 1-Click Markdown Export:** `BookDetailsDrawer` now closes the Lunaris ↔ Solis loop with a deduplicated **Reflections** tab displaying linked Solis reflections and `[[wikilink]]` vault notes, inline expand/collapse, quick open in Vault or Solis, and 1-click **Export Highlights & Reflections (`.md`)**.
-- **Controlled Service Worker Updates (`lunaris-solis-v15`):** Background updates never reload mid-chapter or mid-sentence—instead, a persistent top-layer **Update ready — Refresh** prompt waits for your tap, paired with a native `<dialog>` **What's New** sheet shown once after upgrading.
-- **Retired Legacy Relay & Open-Source Release:** Retired `/api/device-sync` (`410 Gone`), scoped `Permissions-Policy` to `camera=(self)`, added `LICENSE` (MIT) & `SECURITY.md`, and added a **Creator & Acknowledgments** section in **Settings**.
+- **Commonplace Highlights Hub (`Vault → Highlights`) & Daily Quote Resurface:** Browse, search, and filter highlights across every book by title, color, or `#tag`; edit margin notes & recolor inline; jump directly back to the book/page; turn any quote into an SM-2 flashcard or Solis reflection; bulk-export grouped Markdown; and revisit 3 deterministic daily quotes right on Library Home (with Shuffle & Dismiss).
+- **AI Automatic Wisdom from Books Read + Permanent Deletion (`Growth → Wisdom`):** Automatically synthesizes 1–2 personal Wisdom cards once per book once you've read `≥10%`, highlighted a passage, or finished it—using a 3-tier Pure BYOK cascade (**BYOK Gemini Flash → Chrome on-device AI → offline book synthesis**), plus on-demand **Generate More** per book. Delete any AI or starter Wisdom card with an **Undo** toast; deletions persist via tombstones across encrypted Turso sync, and built-in starter cards auto-yield once personal Wisdoms exist (with **Show/Restore Starters** anytime).
+- **100% Local-First Notification Center & `.ics` Calendar Reminders (Lunaris & Solis):** Viewport-aware Bell inbox with unread badge and opt-in Service Worker OS alerts (`notificationclick` deep-linking, zero push server or VAPID secrets). Independently toggle **Daily Highlight & AI Wisdom Digest**, **Reading & Writing Streak Nudge**, **Flashcards Due**, and **Live Solis Sprint / Audiobook Sleep Timers**, backed by **Quiet Hours**, a **Test Notification** button, and 1-click recurring **`.ics` calendar export** for guaranteed closed-app lock-screen alerts on iOS/Android.
+- **Controlled PWA Cache (`lunaris-solis-v16`):** Non-disruptive **Update ready — Refresh** toast and updated **What's New** sheet across both Lunaris and Solis.
 
 ---
 
@@ -179,11 +179,11 @@ To report a security issue privately, see [SECURITY.md](SECURITY.md).
 | Layer | Technology |
 | --- | --- |
 | Framework | Next.js `16.4.6` (App Router, Turbopack, Cache Components) & React `19.3` |
-| Styling | Tailwind CSS `4`, CSS custom properties, `@starting-style`, `::details-content`, Popover API |
-| Offline & Storage | IndexedDB (`idb-keyval`), Service Worker ([`public/sw.js`](public/sw.js) — `lunaris-solis-v15`), Web App Manifests |
+| Styling | Tailwind CSS `4`, CSS custom properties, `@starting-style`, `::details-content`, Popover API, CSS Anchor Positioning |
+| Offline & Storage | IndexedDB (`idb-keyval`), Service Worker ([`public/sw.js`](public/sw.js) — `lunaris-solis-v16`), Web App Manifests |
 | Document & QR Engines | `pdfjs-dist` `6.5`, `JSZip`, `qrcode`, `jsqr` (lazy fallback), HTML5 Audio + MediaSession API |
 | Cloud Sync & Crypto | `@libsql/client/web` (BYOK Turso), Web Crypto API (`AES-256-GCM` / `PBKDF2` 600k) in Web Workers |
-| Sanitization & Polyfills | Native `setHTML()` + lazy `dompurify`, `@oddbird/popover-polyfill`, `invokers-polyfill`, `temporal-polyfill` |
+| Sanitization & Polyfills | Native `setHTML()` + lazy `dompurify`, `@oddbird/popover-polyfill`, `invokers-polyfill`, `input-switch-polyfill`, `temporal-polyfill` |
 | Icons | `lucide-react` + custom Lunaris & Solis SVG brand marks |
 
 <details>
@@ -196,15 +196,15 @@ To report a security issue privately, see [SECURITY.md](SECURITY.md).
 │   ├── icons/               # Lunaris & Solis SVG PWA icons
 │   ├── manifest.webmanifest # Lunaris PWA manifest
 │   ├── writer-manifest.webmanifest # Solis standalone PWA manifest
-│   └── sw.js                # Controlled-update Service Worker (lunaris-solis-v15)
+│   └── sw.js                # Controlled-update & notificationclick Service Worker (lunaris-solis-v16)
 ├── src/
 │   ├── app/
 │   │   ├── api/             # BYOK Gemini endpoints, locked vault-sync, retired device-sync (410)
 │   │   ├── writer/          # Embedded /writer route for Solis when running Lunaris locally
 │   │   ├── globals.css      # Theme tokens & modern web primitive styles (.mwg-*)
 │   │   └── page.tsx         # Lunaris workspace root (switches to Solis when APP_MODE=writer)
-│   ├── components/          # Modular UI (readers, writing, notes, modals, pwa, habits, ai, layout)
-│   ├── lib/                 # Storage, crypto worker bridge, Turso client, parsers, export, security
+│   ├── components/          # Modular UI (readers, writing, notes, notifications, modals, pwa, habits, ai, layout)
+│   ├── lib/                 # Storage, crypto worker bridge, Turso client, AI wisdom, notifications, parsers, export, security
 │   ├── types/               # Shared TypeScript models (book, vault, writing, sync, habit, workspace)
 │   └── workers/             # Dedicated Web Worker for AES-256-GCM encryption/decryption
 ├── LICENSE                  # MIT License
@@ -277,7 +277,7 @@ Created and maintained by **[Anderson Torres (`@And3rsonTorres`)](https://github
 
 ### Acknowledgments
 - Inspired by **[Obsidian](https://obsidian.md)** and the broader local-first, plain-text `[[wikilink]]` knowledge community.
-- Built on top of outstanding open-source projects: **[Next.js](https://nextjs.org)**, **[React](https://react.dev)**, **[Tailwind CSS](https://tailwindcss.com)**, **[Mozilla PDF.js](https://mozilla.github.io/pdf.js/)**, **[Turso / libSQL](https://turso.tech)**, **[JSZip](https://stuk.github.io/jszip/)**, **[DOMPurify](https://github.com/cure53/DOMPurify)**, **[idb-keyval](https://github.com/jakearchibald/idb-keyval)**, **[node-qrcode](https://github.com/soldair/node-qrcode)**, **[jsQR](https://github.com/cozmo/jsQR)**, **[Lucide](https://lucide.dev)**, **[OddBird Popover Polyfill](https://github.com/oddbird/popover-polyfill)**, **[Invokers Polyfill](https://github.com/keithamus/invokers-polyfill)**, and **[temporal-polyfill](https://github.com/fullcalendar/temporal-polyfill)**.
+- Built on top of outstanding open-source projects: **[Next.js](https://nextjs.org)**, **[React](https://react.dev)**, **[Tailwind CSS](https://tailwindcss.com)**, **[Mozilla PDF.js](https://mozilla.github.io/pdf.js/)**, **[Turso / libSQL](https://turso.tech)**, **[JSZip](https://stuk.github.io/jszip/)**, **[DOMPurify](https://github.com/cure53/DOMPurify)**, **[idb-keyval](https://github.com/jakearchibald/idb-keyval)**, **[node-qrcode](https://github.com/soldair/node-qrcode)**, **[jsQR](https://github.com/cozmo/jsQR)**, **[Lucide](https://lucide.dev)**, **[OddBird Popover Polyfill](https://github.com/oddbird/popover-polyfill)**, **[Invokers Polyfill](https://github.com/keithamus/invokers-polyfill)**, **[input-switch-polyfill](https://github.com/nicolo-ribaudo/input-switch-polyfill)**, and **[temporal-polyfill](https://github.com/fullcalendar/temporal-polyfill)**.
 - Optional book cover & synopsis enrichment via Open Library and the iTunes Search API.
 
 ### License

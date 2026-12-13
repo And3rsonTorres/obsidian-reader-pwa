@@ -52,6 +52,7 @@ interface ActiveReaderProps {
   isLoadingBookContent?: boolean;
   cloudDownloadPercent?: number | null;
   onManageSeries?: (book: Book) => void;
+  onAudioSleepTimerFinished?: (book: Book, minutes: number) => void;
 }
 
 export const ActiveReader: React.FC<ActiveReaderProps> = ({
@@ -87,7 +88,8 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
   autoPlayAudio = false,
   isLoadingBookContent = false,
   cloudDownloadPercent = null,
-  onManageSeries
+  onManageSeries,
+  onAudioSleepTimerFinished
 }) => {
   // Ordered list of all connected parts in the same series
   const seriesParts = useMemo(() => {
@@ -250,6 +252,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         onManageSeries={onManageSeries ? () => onManageSeries(book) : undefined}
         onUpdateProgress={handleAudioProgress}
         onCacheRecentQuotes={onCacheRecentQuotes}
+        onSleepTimerFinished={onAudioSleepTimerFinished}
       />
     );
   }

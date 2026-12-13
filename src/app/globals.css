@@ -488,6 +488,55 @@ details.mwg-details:not([open])::details-content {
   }
 }
 
+/* 2c. Accessible Native Switch Control (<input type="checkbox" switch> + input-switch-polyfill) */
+input[type="checkbox"][switch] {
+  accent-color: var(--accent, #8b5cf6);
+  margin: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+input[type="checkbox"][switch]:focus-visible {
+  outline: 3px solid var(--accent, #8b5cf6);
+  outline-offset: 3px;
+}
+
+/* 2d. Viewport-Aware Notification Bell Popover (Popover API + CSS Anchor Positioning progressive enhancement) */
+[popover].mwg-notif-popover {
+  border: 1px solid var(--border-focus);
+  background: var(--surface-pane, var(--bg-secondary));
+  color: var(--text-normal);
+  border-radius: 1rem;
+  box-shadow: 0 22px 48px rgb(0 0 0 / 0.45);
+  width: min(92vw, 23rem);
+  max-height: min(76dvh, 32rem);
+  padding: 0;
+  overflow: hidden;
+  flex-direction: column;
+}
+
+[popover].mwg-notif-popover:is(:popover-open, .\:popover-open) {
+  display: flex;
+}
+
+@supports (position-area: block-end) {
+  [popover].mwg-notif-popover {
+    inset: auto;
+    margin: 0;
+    margin-block-start: 0.5rem;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  [popover].mwg-notif-popover {
+    position: fixed;
+    inset: 3.5rem 1rem auto auto;
+    margin: 0;
+  }
+}
+
 /* 3. Native <progress> ring using @property + conic-gradient + mask fallback */
 @property --ring-value {
   syntax: '<number>';

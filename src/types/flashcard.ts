@@ -19,14 +19,35 @@ export interface Flashcard {
   lastReviewedDate?: string;
 }
 
+export type WisdomCategory =
+  | 'Productivity'
+  | 'Philosophy'
+  | 'Mindset'
+  | 'Systems'
+  | 'Focus'
+  | 'Literature'
+  | 'Craft'
+  | 'Insight';
+
 export interface HeadwayInspiration {
   id: string;
+  bookId?: string;
   bookTitle: string;
   author: string;
-  category: 'Productivity' | 'Philosophy' | 'Mindset' | 'Systems' | 'Focus';
+  category: WisdomCategory;
   headline: string;
   insight: string;
   quote: string;
   actionableStep: string;
   gradient: string;
+  source?: 'starter' | 'ai-gemini' | 'ai-local' | 'heuristic';
+  createdAt?: number;
+}
+
+export interface WisdomState {
+  items: HeadwayInspiration[];
+  deletedIds: string[];
+  suppressedBookIds: string[];
+  generatedBookIds: string[];
+  showStarters?: boolean;
 }

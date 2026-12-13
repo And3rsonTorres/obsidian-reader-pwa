@@ -132,6 +132,7 @@ interface WritingStudioProps {
   onOpenVaultNote: (noteId: string) => void;
   onToggleStarEntry: (entryId: string) => Promise<void>;
   onDeleteEntry?: (entryId: string) => Promise<void> | void;
+  onSprintComplete?: (wordCount: number, minutes: number) => void;
 }
 
 const WORD_GOALS = [50, 100, 150, 250, 500, 1000] as const;
@@ -178,6 +179,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   onOpenVaultNote,
   onToggleStarEntry,
   onDeleteEntry,
+  onSprintComplete,
 }) => {
   // Live Temporal clock & date awareness (updates on mount + every 30s and tracks day rollover)
   const [temporalCtx, setTemporalCtx] = useState<TemporalContext>(() => createInitialTemporalContext());
@@ -664,13 +666,14 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
         if (prev <= 1) {
           setSprintRunning(false);
           showToast(`☀️ Writing sprint complete! You showed up and wrote ${liveWordCount} real words — well done.`, { background: true });
+          onSprintComplete?.(liveWordCount, sprintPresetMin);
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [sprintRunning, showToast, liveWordCount]);
+  }, [sprintRunning, showToast, liveWordCount, sprintPresetMin, onSprintComplete]);
 
   // Escape key exits Focus Mode or Citation Drawer
   useEffect(() => {

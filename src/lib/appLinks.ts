@@ -18,7 +18,7 @@ export interface SolisReflectionPayload {
   isFinished?: boolean;
   quoteText?: string;
   quoteLocation?: string;
-  source?: 'home' | 'finish' | 'selection' | 'details' | 'reader';
+  source?: 'home' | 'finish' | 'selection' | 'details' | 'reader' | 'highlight' | 'wisdom';
 }
 
 export interface CrossAppLinkOptions {

@@ -9,11 +9,36 @@ export interface ChangelogRelease {
   }>;
 }
 
-export const CURRENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || '0.3.0';
-export const CURRENT_SW_CACHE = process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v15';
+export const CURRENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || '0.4.0';
+export const CURRENT_SW_CACHE = process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v16';
 export const LAST_SEEN_VERSION_KEY = 'lunaris_last_seen_version_v1';
 
 export const APP_CHANGELOG: readonly ChangelogRelease[] = [
+  {
+    version: '0.4.0',
+    date: 'December 2026',
+    headline: 'Commonplace Highlights Hub, AI Book Wisdom & Calm Local Notifications',
+    highlights: [
+      {
+        badge: 'New',
+        title: 'Commonplace Highlights Hub & Daily Quote Resurface',
+        detail:
+          'Browse, search, and filter highlights across every book inside Vault → Highlights—edit margin notes, recolor, tag, jump to the source page, convert to SM-2 flashcards, export Markdown, and revisit 3 daily quotes right on Library Home.',
+      },
+      {
+        badge: 'New',
+        title: 'AI Automatic Wisdom from Books You Read + Delete',
+        detail:
+          'Lunaris now distills personalized Wisdom cards from books you read or highlight (BYOK Gemini → on-device AI → offline book synthesis), lets you delete any AI or starter card with Undo, and syncs deletions encrypted via Turso.',
+      },
+      {
+        badge: 'New',
+        title: 'Local-First Notification Center & .ics Reminders',
+        detail:
+          'Calm opt-in reminders in both Lunaris and Solis for daily highlights/wisdom, streak protection, flashcards due, and live Sprint/Sleep timer completions—with Quiet Hours, a Test button, and 1-click .ics calendar export.',
+      },
+    ],
+  },
   {
     version: '0.3.0',
     date: 'December 2026',

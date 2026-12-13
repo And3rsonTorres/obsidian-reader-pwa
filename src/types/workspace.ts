@@ -2,6 +2,7 @@ export type ActiveView =
   | 'library' 
   | 'reader' 
   | 'note-editor' 
+  | 'highlights'
   | 'split-reader-note' 
   | 'audio-transcripts' 
   | 'habits' 
@@ -22,6 +23,20 @@ export type WorkspaceTheme =
   | 'dracula'
   | 'paper'
   | 'light';
+
+export interface NotificationPreferences {
+  enabled: boolean;
+  osNotificationsEnabled: boolean;
+  dailyDigest: boolean;
+  streakNudge: boolean;
+  flashcardsDue: boolean;
+  timerCompletions: boolean;
+  reminderTime: string; // HH:MM (24-hour local time)
+  eveningStreakTime: string; // HH:MM (24-hour local time)
+  quietHoursEnabled: boolean;
+  quietStart: string; // HH:MM
+  quietEnd: string; // HH:MM
+}
 
 export interface WorkspaceSettings {
   theme: WorkspaceTheme;
@@ -45,4 +60,6 @@ export interface WorkspaceSettings {
   lastTursoSync?: number;
   // AI & Summarization Engine
   geminiApiKey?: string;
+  // Local-first gentle reminders & notification preferences
+  notifications?: NotificationPreferences;
 }

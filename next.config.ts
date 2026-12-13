@@ -42,7 +42,7 @@ const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_APP_VERSION: pkg.version,
     NEXT_PUBLIC_APP_BUILD: resolveBuildSha(),
-    NEXT_PUBLIC_SW_CACHE: "lunaris-solis-v15",
+    NEXT_PUBLIC_SW_CACHE: "lunaris-solis-v16",
   },
   experimental: {
     optimizePackageImports: ["lucide-react"],

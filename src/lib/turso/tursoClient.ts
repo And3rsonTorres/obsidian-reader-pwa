@@ -4,6 +4,8 @@ import { Book, BookHighlight } from '@/types/book';
 import { HabitDayLog } from '@/types/habit';
 import { SyncCodePayload } from '@/types/sync';
 import { WritingEntry, WritingProfile } from '@/types/writing';
+import { WisdomState } from '@/types/flashcard';
+import { NotificationPreferences } from '@/types/workspace';
 import { EncryptedPayload } from '@/lib/crypto/vaultCrypto';
 import {
   workerEncryptData,
@@ -782,10 +784,12 @@ export async function fetchHighlightsFromTurso(
   return decrypted;
 }
 
-// Writing Studio State Sync (Solis Atelier Entries + RPG Profile)
+// Writing Studio, Personal Wisdom & Notification Preferences Sync Bundle
 export interface EncryptedWritingStateBundle {
   entries: WritingEntry[];
   profile: WritingProfile;
+  wisdom?: WisdomState;
+  notifications?: NotificationPreferences;
 }
 
 export async function syncWritingStateToTurso(

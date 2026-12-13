@@ -62,6 +62,7 @@ interface AudioBookPlayerProps {
   onPrevEpisode?: () => void;
   onSelectPart?: (partBook: Book, autoPlay?: boolean) => void;
   onManageSeries?: () => void;
+  onSleepTimerFinished?: (book: Book, minutes: number) => void;
 }
 
 export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
@@ -82,7 +83,8 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   onNextEpisode,
   onPrevEpisode,
   onSelectPart,
-  onManageSeries
+  onManageSeries,
+  onSleepTimerFinished
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(book.currentAudioTime || 0);
@@ -327,16 +329,18 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
   // Sleep Timer countdown
   useEffect(() => {
     if (sleepTimerMinutes !== null && sleepTimerMinutes > 0) {
+      const minutes = sleepTimerMinutes;
       sleepTimerRef.current = setTimeout(() => {
         setIsPlaying(false);
         setSleepTimerMinutes(null);
         reportProgressThrottled(latestTimeRef.current, latestDurationRef.current, true);
-      }, sleepTimerMinutes * 60 * 1000);
+        onSleepTimerFinished?.(book, minutes);
+      }, minutes * 60 * 1000);
     }
     return () => {
       if (sleepTimerRef.current) clearTimeout(sleepTimerRef.current);
     };
-  }, [sleepTimerMinutes]);
+  }, [sleepTimerMinutes, book, onSleepTimerFinished]);
 
   const handleSeekCue = (cue: TranscriptCue) => {
     handleSeek(cue.startTime);

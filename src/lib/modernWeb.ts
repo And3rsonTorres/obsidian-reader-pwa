@@ -75,6 +75,31 @@ export function ensureModernWebPolyfills(): Promise<void> {
       );
     }
 
+    // 4. HTML <input type="checkbox" switch> polyfill (MANDATORY feature detect on HTMLInputElement.prototype).
+    // Loaded as a native same-origin ES module so `import.meta.resolve('./input-switch-polyfill.css')`
+    // resolves cleanly in Chrome/Edge/Firefox without bundler rewriting and under strict CSP (`script-src 'self'`).
+    if (
+      typeof HTMLInputElement !== 'undefined' &&
+      !('switch' in HTMLInputElement.prototype) &&
+      typeof document !== 'undefined' &&
+      !document.querySelector('script[data-input-switch-polyfill="true"]')
+    ) {
+      tasks.push(
+        new Promise<void>((resolve) => {
+          const script = document.createElement('script');
+          script.type = 'module';
+          script.src = '/vendor/input-switch-polyfill/input-switch-polyfill.js';
+          script.dataset.inputSwitchPolyfill = 'true';
+          script.onload = () => resolve();
+          script.onerror = (err) => {
+            console.warn('Input switch polyfill failed to load:', err);
+            resolve();
+          };
+          document.head.appendChild(script);
+        })
+      );
+    }
+
     await Promise.allSettled(tasks);
     polyfillsInitialized = true;
   })();
@@ -96,7 +121,6 @@ function getTemporal(): any | null {
  */
 export async function yieldToMain(): Promise<void> {
   if (typeof window !== 'undefined') {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const sched = (window as unknown as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
     if (sched && typeof sched.yield === 'function') {
       await sched.yield();

@@ -187,6 +187,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       action: () => { onClose(); onStartTour(); }
     },
     {
+      id: 'cmd-highlights-hub',
+      title: 'Open Commonplace Highlights Hub (Vault)',
+      category: 'Commands',
+      icon: <BookOpen className="w-4 h-4 text-amber-400" />,
+      action: () => { setActiveView('highlights'); onClose(); }
+    },
+    {
+      id: 'cmd-wisdom-hub',
+      title: 'Open AI Daily Book Wisdom (Growth)',
+      category: 'Commands',
+      icon: <Sparkles className="w-4 h-4 text-purple-400" />,
+      action: () => { setActiveView('inspirations'); onClose(); }
+    },
+    {
       id: 'cmd-settings',
       title: 'Open Settings & Theme Preferences',
       category: 'Commands',

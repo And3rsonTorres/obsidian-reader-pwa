@@ -39,7 +39,8 @@ import {
   ArrowRight,
   Command,
   Download,
-  X
+  X,
+  Bookmark
 } from 'lucide-react';
 
 // Types
@@ -48,7 +49,7 @@ import { VaultNote } from '@/types/vault';
 import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { PrimaryHub, ActiveView, SidebarTab, WorkspaceSettings } from '@/types/workspace';
 import { HabitGoal, HabitStats, HabitDayLog } from '@/types/habit';
-import { Flashcard, FlashcardGrade, HeadwayInspiration } from '@/types/flashcard';
+import { Flashcard, FlashcardGrade, HeadwayInspiration, WisdomState } from '@/types/flashcard';
 import { WritingEntry, WritingProfile } from '@/types/writing';
 import { SearchIndexItem } from '@/workers/cryptoSearchWorker';
 import { workerBuildSearchIndex, workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
@@ -113,6 +114,10 @@ import {
   saveWritingEntries as dbSaveWritingEntries,
   getWritingProfile,
   saveWritingProfile as dbSaveWritingProfile,
+  getWisdomState,
+  saveWisdomState as dbSaveWisdomState,
+  getNotificationsInbox,
+  saveNotificationsInbox as dbSaveNotificationsInbox,
   getLastOpenedBook,
   saveLastOpenedBook,
   clearLastOpenedBook,
@@ -125,6 +130,20 @@ import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT, getDemoEpubKafka } from '@/lib
 import type { ParsedEpub } from '@/lib/parsers/epubParser';
 import { connectSeriesEpisodes, normalizeSeriesKey, compareNatural } from '@/lib/metadata/seriesDetector';
 import { autoEnrichBook } from '@/lib/metadata/metadataService';
+import {
+  createEmptyWisdomState,
+  mergeWisdomStates,
+  selectBooksEligibleForAutoWisdom,
+  synthesizeBookWisdoms,
+} from '@/lib/ai/wisdomService';
+import {
+  AppNotificationItem,
+  deliverOsNotification,
+  evaluateScheduledNotifications,
+  normalizeNotificationPrefs,
+  requestOsNotificationPermission,
+  trimNotificationInbox,
+} from '@/lib/notifications/notificationEngine';
 import { 
   getHabitLogs,
   saveHabitLogs,
@@ -172,9 +191,11 @@ import { BookFormatBadge } from '@/components/common/BookFormatBadge';
 import { LunarisLogo, SolisLogo } from '@/components/common/BrandMark';
 import { OverflowMenu, OverflowMenuItem } from '@/components/common/OverflowMenu';
 import { ContinueReadingBanner } from '@/components/readers/ContinueReadingBanner';
+import { DailyHighlightResurfaceCard } from '@/components/readers/DailyHighlightResurfaceCard';
 import { LibrarySortControl } from '@/components/readers/LibrarySortControl';
 import { WarmNoticeStrip } from '@/components/common/WarmNoticeStrip';
 import { PwaUpdateManager } from '@/components/pwa/PwaUpdateManager';
+import { NotificationBell } from '@/components/notifications/NotificationBell';
 
 // Code-Split Heavy Views & On-Demand Modals (modern-web-guidance: dynamic imports for faster LCP/TTI)
 const ViewLoader = () => (
@@ -191,6 +212,7 @@ const CommandPalette = dynamic(() => import('@/components/layout/CommandPalette'
 const GuidedTour = dynamic(() => import('@/components/layout/GuidedTour').then(m => m.GuidedTour), { ssr: false });
 const ActiveReader = dynamic(() => import('@/components/readers/ActiveReader').then(m => m.ActiveReader), { ssr: false, loading: ViewLoader });
 const MarkdownEditor = dynamic(() => import('@/components/notes/MarkdownEditor').then(m => m.MarkdownEditor), { ssr: false, loading: ViewLoader });
+const CommonplaceHighlightsHub = dynamic(() => import('@/components/notes/CommonplaceHighlightsHub').then(m => m.CommonplaceHighlightsHub), { ssr: false, loading: ViewLoader });
 const WritingStudio = dynamic(() => import('@/components/writing/WritingStudio').then(m => m.WritingStudio), { ssr: false, loading: ViewLoader });
 const StandaloneWriterApp = dynamic(() => import('@/components/writing/StandaloneWriterApp').then(m => m.StandaloneWriterApp), { ssr: false, loading: ViewLoader });
 const HabitMeter = dynamic(() => import('@/components/habits/HabitMeter').then(m => m.HabitMeter), { ssr: false, loading: ViewLoader });
@@ -230,6 +252,12 @@ function ObsidianReaderWorkspace() {
   const [isWhispersyncActive, setIsWhispersyncActive] = useState(false);
   const [isSpotlightOpen, setIsSpotlightOpen] = useState(false);
   const [isWhatsNewOpen, setIsWhatsNewOpen] = useState(false);
+  const [wisdomState, setWisdomState] = useState<WisdomState>(() => createEmptyWisdomState());
+  const [isGeneratingWisdom, setIsGeneratingWisdom] = useState(false);
+  const [notificationsInbox, setNotificationsInbox] = useState<AppNotificationItem[]>([]);
+  const wisdomStateRef = useRef<WisdomState>(wisdomState);
+  const notificationsInboxRef = useRef<AppNotificationItem[]>([]);
+  const autoWisdomRanRef = useRef<Set<string>>(new Set());
   const [isLoaded, setIsLoaded] = useState(false);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
   const clearSlateDialogRef = React.useRef<HTMLDialogElement>(null);
@@ -756,6 +784,10 @@ function ObsidianReaderWorkspace() {
       const storedWritingProfile = await getWritingProfile();
       const storedAllHighlights = await getAllHighlights();
       const storedLastOpened = await getLastOpenedBook();
+      const [storedWisdom, storedNotifs] = await Promise.all([
+        getWisdomState(),
+        getNotificationsInbox(),
+      ]);
 
       setBooks(linkedBooks);
       setNotes(storedNotes);
@@ -765,6 +797,10 @@ function ObsidianReaderWorkspace() {
       setWritingEntries(storedWritingEntries);
       setWritingProfile(storedWritingProfile);
       setAllHighlights(storedAllHighlights);
+      setWisdomState(storedWisdom);
+      wisdomStateRef.current = storedWisdom;
+      setNotificationsInbox(storedNotifs);
+      notificationsInboxRef.current = storedNotifs;
       setTimePhase(getTemporalContext().phase);
       setClientNowMs(Date.now());
 
@@ -846,6 +882,15 @@ function ObsidianReaderWorkspace() {
         } else if (viewParam === 'habits') {
           setPrimaryHub('growth');
           setActiveView('habits');
+        } else if (viewParam === 'flashcards') {
+          setPrimaryHub('growth');
+          setActiveView('flashcards');
+        } else if (viewParam === 'inspirations' || viewParam === 'wisdom') {
+          setPrimaryHub('growth');
+          setActiveView('inspirations');
+        } else if (viewParam === 'highlights') {
+          setPrimaryHub('vault');
+          setActiveView('highlights');
         } else if (viewParam === 'note-editor') {
           setPrimaryHub('vault');
           setActiveView('note-editor');
@@ -937,6 +982,21 @@ function ObsidianReaderWorkspace() {
             await dbSaveWritingProfile(pulledWriting.profile);
             setWritingEntries(pulledWriting.entries);
             setWritingProfile(pulledWriting.profile);
+            if (pulledWriting.wisdom) {
+              const mergedWisdom = mergeWisdomStates(wisdomStateRef.current, pulledWriting.wisdom);
+              wisdomStateRef.current = mergedWisdom;
+              setWisdomState(mergedWisdom);
+              await dbSaveWisdomState(mergedWisdom);
+            }
+            if (pulledWriting.notifications) {
+              const nextCfg = {
+                ...settingsRef.current,
+                notifications: normalizeNotificationPrefs(pulledWriting.notifications),
+              };
+              settingsRef.current = nextCfg;
+              setSettings(nextCfg);
+              await dbSaveSettings(nextCfg);
+            }
           }
         } catch (err) {
           console.warn('Silent cross-app handoff pull warning:', err);
@@ -1003,19 +1063,119 @@ function ObsidianReaderWorkspace() {
     }
   }, [habitLogs, habitGoal, isLoaded]);
 
+  useEffect(() => { wisdomStateRef.current = wisdomState; }, [wisdomState]);
+  useEffect(() => { notificationsInboxRef.current = notificationsInbox; }, [notificationsInbox]);
+
   // Synchronize primaryHub with activeView
   useEffect(() => {
     if (activeView === 'library' || activeView === 'reader' || activeView === 'split-reader-note' || activeView === 'audio-transcripts') {
       setPrimaryHub('reader');
-    } else if (activeView === 'note-editor') {
+    } else if (activeView === 'note-editor' || activeView === 'highlights') {
       setPrimaryHub('vault');
-      setSidebarTab('explorer');
+      if (activeView === 'note-editor') setSidebarTab('explorer');
     } else if (activeView === 'writing-studio') {
       setPrimaryHub('writing');
     } else if (activeView === 'habits' || activeView === 'flashcards' || activeView === 'inspirations') {
       setPrimaryHub('growth');
     }
   }, [activeView]);
+
+  // Background AI Automatic Wisdom synthesis for books read (>=10% / finished / highlighted)
+  useEffect(() => {
+    if (!isLoaded || books.length === 0) return;
+    const eligible = selectBooksEligibleForAutoWisdom(books, allHighlights, wisdomStateRef.current, 2)
+      .filter((b) => !autoWisdomRanRef.current.has(b.id));
+    if (eligible.length === 0) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
+      for (const b of eligible) autoWisdomRanRef.current.add(b.id);
+      setIsGeneratingWisdom(true);
+      try {
+        let nextState = wisdomStateRef.current;
+        for (const targetBook of eligible) {
+          if (cancelled) break;
+          const generated = await synthesizeBookWisdoms(targetBook, {
+            apiKey: settingsRef.current.geminiApiKey,
+            highlights: allHighlights,
+            reflections: writingEntries,
+            count: 2,
+            existingHeadlines: nextState.items.map((w) => w.headline),
+          });
+          if (generated.length > 0) {
+            const deletedSet = new Set(nextState.deletedIds);
+            const fresh = generated.filter((g) => !deletedSet.has(g.id));
+            nextState = {
+              ...nextState,
+              items: [...fresh, ...nextState.items],
+              generatedBookIds: Array.from(new Set([...nextState.generatedBookIds, targetBook.id])),
+            };
+          } else {
+            nextState = {
+              ...nextState,
+              generatedBookIds: Array.from(new Set([...nextState.generatedBookIds, targetBook.id])),
+            };
+          }
+        }
+        if (!cancelled) {
+          wisdomStateRef.current = nextState;
+          setWisdomState(nextState);
+          await dbSaveWisdomState(nextState);
+        }
+      } catch (err) {
+        console.warn('Background auto-wisdom generation skipped:', err);
+      } finally {
+        if (!cancelled) setIsGeneratingWisdom(false);
+      }
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isLoaded, books, allHighlights, writingEntries]);
+
+  // Evaluate local-first scheduled gentle notifications on load & visibility return
+  useEffect(() => {
+    if (!isLoaded) return;
+    const runCheck = () => {
+      const prefs = normalizeNotificationPrefs(settingsRef.current.notifications);
+      const { created, osPayloads } = evaluateScheduledNotifications({
+        app: 'lunaris',
+        prefs,
+        books,
+        highlights: allHighlights,
+        wisdomItems: wisdomStateRef.current.items.filter(
+          (w) => !wisdomStateRef.current.deletedIds.includes(w.id)
+        ),
+        cards,
+        habitLogs,
+        habitStats,
+      });
+      if (created.length > 0) {
+        const merged = trimNotificationInbox([...created, ...notificationsInboxRef.current]);
+        notificationsInboxRef.current = merged;
+        setNotificationsInbox(merged);
+        void dbSaveNotificationsInbox(merged);
+        if (prefs.osNotificationsEnabled) {
+          for (const p of osPayloads) {
+            void deliverOsNotification(p.title, p.body, { tag: p.tag, url: p.url, icon: p.icon });
+          }
+        }
+      }
+    };
+
+    const timer = window.setTimeout(runCheck, 1500);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') runCheck();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [isLoaded, books, allHighlights, cards, habitLogs, habitStats, settings.notifications]);
 
   // Background Web Worker Search Index Builder (debounced + yields every 50ms via scheduler.yield() for low INP)
   useEffect(() => {
@@ -1188,6 +1348,11 @@ function ObsidianReaderWorkspace() {
     setHabitLogs({});
     setWritingEntries([]);
     setWritingProfile(createEmptyWritingProfile());
+    setWisdomState(createEmptyWisdomState());
+    wisdomStateRef.current = createEmptyWisdomState();
+    setNotificationsInbox([]);
+    notificationsInboxRef.current = [];
+    autoWisdomRanRef.current.clear();
     setSelectedBook(null);
     setLastOpenedBookId(null);
     setResumeWelcomeNotice(null);
@@ -1609,6 +1774,224 @@ function ObsidianReaderWorkspace() {
     setAllHighlights(prev => prev.filter(h => h.id !== highlightId));
   }, []);
 
+  // Delete or restore any highlight by explicit bookId (used by Commonplace Highlights Hub)
+  const handleDeleteHighlightByBook = useCallback(async (bookId: string, highlightId: string) => {
+    await dbDeleteHighlight(bookId, highlightId);
+    setHighlights(prev => prev.filter(h => h.id !== highlightId));
+    setAllHighlights(prev => prev.filter(h => h.id !== highlightId));
+  }, []);
+
+  const handleRestoreHighlight = useCallback(async (hl: BookHighlight) => {
+    await dbSaveHighlight(hl);
+    setAllHighlights(prev => [hl, ...prev.filter(h => h.id !== hl.id)]);
+    if (selectedBookRef.current?.id === hl.bookId) {
+      setHighlights(prev => [hl, ...prev.filter(h => h.id !== hl.id)]);
+    }
+  }, []);
+
+  // AI Automatic & On-Demand Book Wisdom Handlers
+  const handleGenerateWisdomForBook = useCallback(async (targetBook: Book) => {
+    setIsGeneratingWisdom(true);
+    try {
+      const generated = await synthesizeBookWisdoms(targetBook, {
+        apiKey: settingsRef.current.geminiApiKey,
+        highlights: allHighlights,
+        reflections: writingEntries,
+        count: 2,
+        existingHeadlines: wisdomStateRef.current.items.map((w) => w.headline),
+      });
+      if (generated.length > 0) {
+        const nextState: WisdomState = {
+          ...wisdomStateRef.current,
+          items: [...generated, ...wisdomStateRef.current.items],
+          suppressedBookIds: wisdomStateRef.current.suppressedBookIds.filter((id) => id !== targetBook.id),
+          generatedBookIds: Array.from(new Set([...wisdomStateRef.current.generatedBookIds, targetBook.id])),
+        };
+        wisdomStateRef.current = nextState;
+        setWisdomState(nextState);
+        await dbSaveWisdomState(nextState);
+      }
+    } finally {
+      setIsGeneratingWisdom(false);
+    }
+  }, [allHighlights, writingEntries]);
+
+  const handleGenerateAutoWisdomBatch = useCallback(async () => {
+    setIsGeneratingWisdom(true);
+    try {
+      let eligible = selectBooksEligibleForAutoWisdom(books, allHighlights, wisdomStateRef.current, 3);
+      if (eligible.length === 0 && books.length > 0) {
+        eligible = [...books].sort((a, b) => (b.lastReadAt || 0) - (a.lastReadAt || 0)).slice(0, 2);
+      }
+      let nextState = wisdomStateRef.current;
+      for (const b of eligible) {
+        const generated = await synthesizeBookWisdoms(b, {
+          apiKey: settingsRef.current.geminiApiKey,
+          highlights: allHighlights,
+          reflections: writingEntries,
+          count: 1,
+          existingHeadlines: nextState.items.map((w) => w.headline),
+        });
+        if (generated.length > 0) {
+          nextState = {
+            ...nextState,
+            items: [...generated, ...nextState.items],
+            generatedBookIds: Array.from(new Set([...nextState.generatedBookIds, b.id])),
+          };
+        }
+      }
+      wisdomStateRef.current = nextState;
+      setWisdomState(nextState);
+      await dbSaveWisdomState(nextState);
+    } finally {
+      setIsGeneratingWisdom(false);
+    }
+  }, [books, allHighlights, writingEntries]);
+
+  const handleDeleteWisdom = useCallback((item: HeadwayInspiration) => {
+    const prev = wisdomStateRef.current;
+    const nextState: WisdomState = {
+      ...prev,
+      items: prev.items.filter((w) => w.id !== item.id),
+      deletedIds: Array.from(new Set([...prev.deletedIds, item.id])),
+      suppressedBookIds: item.bookId
+        ? Array.from(new Set([...prev.suppressedBookIds, item.bookId]))
+        : prev.suppressedBookIds,
+    };
+    wisdomStateRef.current = nextState;
+    setWisdomState(nextState);
+    void dbSaveWisdomState(nextState);
+  }, []);
+
+  const handleUndoDeleteWisdom = useCallback((_item: HeadwayInspiration, prevState: WisdomState) => {
+    wisdomStateRef.current = prevState;
+    setWisdomState(prevState);
+    void dbSaveWisdomState(prevState);
+  }, []);
+
+  const handleRestoreWisdomStarters = useCallback(() => {
+    const starterIds = new Set(HEADWAY_INSPIRATIONS.map((s) => s.id));
+    const prev = wisdomStateRef.current;
+    const nextState: WisdomState = {
+      ...prev,
+      deletedIds: prev.deletedIds.filter((id) => !starterIds.has(id)),
+      showStarters: true,
+    };
+    wisdomStateRef.current = nextState;
+    setWisdomState(nextState);
+    void dbSaveWisdomState(nextState);
+  }, []);
+
+  const handleToggleShowStarters = useCallback((show: boolean) => {
+    const nextState: WisdomState = { ...wisdomStateRef.current, showStarters: show };
+    wisdomStateRef.current = nextState;
+    setWisdomState(nextState);
+    void dbSaveWisdomState(nextState);
+  }, []);
+
+  // Local-First Notifications & Live Timer Alerts
+  const pushLocalNotification = useCallback(
+    async (item: AppNotificationItem, osUrl?: string) => {
+      const merged = trimNotificationInbox([item, ...notificationsInboxRef.current]);
+      notificationsInboxRef.current = merged;
+      setNotificationsInbox(merged);
+      await dbSaveNotificationsInbox(merged);
+      const prefs = normalizeNotificationPrefs(settingsRef.current.notifications);
+      if (prefs.enabled && prefs.osNotificationsEnabled) {
+        await deliverOsNotification(item.title, item.body, {
+          tag: item.id,
+          url: osUrl || '/',
+          icon: '/icons/lunaris-icon.svg',
+        });
+      }
+    },
+    []
+  );
+
+  const handleAudioSleepTimerFinished = useCallback(
+    (book: Book, minutes: number) => {
+      const prefs = normalizeNotificationPrefs(settingsRef.current.notifications);
+      if (!prefs.enabled || !prefs.timerCompletions) return;
+      void pushLocalNotification(
+        {
+          id: `notif-sleep-${Date.now()}`,
+          category: 'timer-complete',
+          app: 'lunaris',
+          title: `Sleep timer paused "${book.title}"`,
+          body: `Your ${minutes}-minute listening session ended cleanly and saved your exact bookmark.`,
+          createdAt: Date.now(),
+          read: false,
+          badgeLabel: 'Sleep Timer',
+          action: { kind: 'book', bookId: book.id },
+        },
+        '/'
+      );
+    },
+    [pushLocalNotification]
+  );
+
+  const handleSprintCompleteNotification = useCallback(
+    (wordCount: number, minutes: number) => {
+      const prefs = normalizeNotificationPrefs(settingsRef.current.notifications);
+      if (!prefs.enabled || !prefs.timerCompletions) return;
+      void pushLocalNotification(
+        {
+          id: `notif-sprint-${Date.now()}`,
+          category: 'timer-complete',
+          app: 'lunaris',
+          title: `Writing sprint complete (${minutes}m)`,
+          body: `You wrote ${wordCount} words in this calm sprint. Save or polish whenever you're ready.`,
+          createdAt: Date.now(),
+          read: false,
+          badgeLabel: 'Sprint Done',
+          action: { kind: 'studio' },
+        },
+        '/?view=writing-studio'
+      );
+    },
+    [pushLocalNotification]
+  );
+
+  const handleEnableOsAlerts = useCallback(async () => {
+    const nextPerm = await requestOsNotificationPermission();
+    const prefs = normalizeNotificationPrefs(settingsRef.current.notifications);
+    const updated: WorkspaceSettings = {
+      ...settingsRef.current,
+      notifications: {
+        ...prefs,
+        enabled: true,
+        osNotificationsEnabled: nextPerm === 'granted',
+      },
+    };
+    settingsRef.current = updated;
+    setSettings(updated);
+    await dbSaveSettings(updated);
+    return nextPerm;
+  }, []);
+
+  const handleSendTestNotification = useCallback(async () => {
+    const item: AppNotificationItem = {
+      id: `notif-test-${Date.now()}`,
+      category: 'test',
+      app: 'lunaris',
+      title: 'Lunaris reminders are ready',
+      body: 'Calm local notifications are working. Tap to jump into your Commonplace Highlights.',
+      createdAt: Date.now(),
+      read: false,
+      badgeLabel: 'Test',
+      action: { kind: 'highlights' },
+    };
+    const merged = trimNotificationInbox([item, ...notificationsInboxRef.current]);
+    notificationsInboxRef.current = merged;
+    setNotificationsInbox(merged);
+    await dbSaveNotificationsInbox(merged);
+    await deliverOsNotification(item.title, item.body, {
+      tag: item.id,
+      url: '/?view=highlights',
+      icon: '/icons/lunaris-icon.svg',
+    });
+  }, []);
+
   // Add a persistent bookmark for the active book
   const handleToggleBookmark = useCallback(async (bm: Omit<BookBookmark, 'id' | 'createdAt'>) => {
     const newBookmark: BookBookmark = {
@@ -1928,7 +2311,16 @@ function ObsidianReaderWorkspace() {
       const bookCount = await syncBooksToTurso(client, books, passphrase);
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogs), passphrase);
       await syncHighlightsToTurso(client, allHighlights, passphrase);
-      await syncWritingStateToTurso(client, { entries: writingEntries, profile: writingProfile }, passphrase);
+      await syncWritingStateToTurso(
+        client,
+        {
+          entries: writingEntries,
+          profile: writingProfile,
+          wisdom: wisdomStateRef.current,
+          notifications: settingsRef.current.notifications,
+        },
+        passphrase
+      );
 
       // Detect which non-demo books still need encrypted binary chunks uploaded
       const syncedIds = await getSyncedBookIdsFromTurso(client);
@@ -2013,6 +2405,21 @@ function ObsidianReaderWorkspace() {
         await dbSaveWritingProfile(pulledWriting.profile);
         setWritingEntries(pulledWriting.entries);
         setWritingProfile(pulledWriting.profile);
+        if (pulledWriting.wisdom) {
+          const mergedWisdom = mergeWisdomStates(wisdomStateRef.current, pulledWriting.wisdom);
+          wisdomStateRef.current = mergedWisdom;
+          setWisdomState(mergedWisdom);
+          await dbSaveWisdomState(mergedWisdom);
+        }
+        if (pulledWriting.notifications) {
+          const nextCfg = {
+            ...settingsRef.current,
+            notifications: normalizeNotificationPrefs(pulledWriting.notifications),
+          };
+          settingsRef.current = nextCfg;
+          setSettings(nextCfg);
+          await dbSaveSettings(nextCfg);
+        }
       }
 
       setIsTursoConnected(true);
@@ -2765,7 +3172,9 @@ function ObsidianReaderWorkspace() {
               aria-current={primaryHub === 'vault' ? 'page' : undefined}
               onClick={() => {
                 setPrimaryHub('vault');
-                setActiveView('note-editor');
+                if (activeView !== 'highlights') {
+                  setActiveView('note-editor');
+                }
               }}
               className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
                 primaryHub === 'vault'
@@ -2797,7 +3206,7 @@ function ObsidianReaderWorkspace() {
             </button>
           </nav>
 
-          {/* Right: 4 Calm Controls (+ Upload + Search + ⋯ OverflowMenu + Solis ↗ on desktop) */}
+          {/* Right: Calm Controls (+ Upload + Search + Bell + ⋯ OverflowMenu + Solis ↗ on desktop) */}
           <div className="flex items-center justify-end gap-1.5 shrink-0">
             <button
               type="button"
@@ -2819,6 +3228,56 @@ function ObsidianReaderWorkspace() {
             >
               <Search className="w-4 h-4" aria-hidden="true" />
             </button>
+
+            <NotificationBell
+              appName="Lunaris"
+              items={notificationsInbox}
+              prefs={settings.notifications}
+              onSelectItem={(item) => {
+                const next = notificationsInboxRef.current.map((n) =>
+                  n.id === item.id ? { ...n, read: true } : n
+                );
+                notificationsInboxRef.current = next;
+                setNotificationsInbox(next);
+                void dbSaveNotificationsInbox(next);
+                const action = item.action;
+                if (!action) return;
+                if (action.kind === 'highlights') {
+                  setPrimaryHub('vault');
+                  setActiveView('highlights');
+                } else if (action.kind === 'wisdom') {
+                  setPrimaryHub('growth');
+                  setActiveView('inspirations');
+                } else if (action.kind === 'flashcards') {
+                  setPrimaryHub('growth');
+                  setActiveView('flashcards');
+                } else if (action.kind === 'habits') {
+                  setPrimaryHub('growth');
+                  setActiveView('habits');
+                } else if (action.kind === 'studio') {
+                  setPrimaryHub('writing');
+                  setActiveView('writing-studio');
+                } else if (action.kind === 'book') {
+                  const target = books.find((b) => b.id === action.bookId);
+                  if (target) handleSelectBook(target);
+                } else if (action.kind === 'solis-reflect') {
+                  handleReflectInSolis(action.reflection);
+                }
+              }}
+              onMarkAllRead={() => {
+                const next = notificationsInboxRef.current.map((n) => ({ ...n, read: true }));
+                notificationsInboxRef.current = next;
+                setNotificationsInbox(next);
+                void dbSaveNotificationsInbox(next);
+              }}
+              onClearAll={() => {
+                notificationsInboxRef.current = [];
+                setNotificationsInbox([]);
+                void dbSaveNotificationsInbox([]);
+              }}
+              onEnableOsAlerts={handleEnableOsAlerts}
+              onOpenSettings={() => setIsSettingsModalOpen(true)}
+            />
 
             <OverflowMenu
               label="Lunaris tools and settings"
@@ -3008,33 +3467,63 @@ function ObsidianReaderWorkspace() {
             </div>
           )}
 
-          {/* Contextual Slim Sub-Bar 2: Vault Note Header & Backlinks Toggle */}
-          {!isImmersiveReading && primaryHub === 'vault' && activeView === 'note-editor' && (
+          {/* Contextual Slim Sub-Bar 2: Vault Sub-Tabs (Notes | Highlights) & Backlinks Toggle */}
+          {!isImmersiveReading && primaryHub === 'vault' && (activeView === 'note-editor' || activeView === 'highlights') && (
             <div className="h-10 bg-[var(--bg-primary)]/90 border-b border-[var(--border-subtle)] px-3 sm:px-4 flex items-center justify-between gap-2 text-xs select-none shrink-0 z-10">
-              <div className="flex items-center gap-1.5 text-[var(--text-normal)] font-medium min-w-0">
-                <FileText className="w-3.5 h-3.5 text-purple-400 shrink-0" aria-hidden="true" />
-                <span className="max-w-[200px] sm:max-w-[320px] truncate">
-                  {selectedNote ? selectedNote.title : 'Vault Notes'}
-                </span>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center bg-[var(--bg-secondary)] p-0.5 rounded-lg border border-[var(--border-subtle)] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('note-editor')}
+                    className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                      activeView === 'note-editor'
+                        ? 'bg-purple-600 text-white'
+                        : 'text-[var(--text-muted)] hover:text-purple-300'
+                    }`}
+                  >
+                    <FileText className="w-3 h-3" aria-hidden="true" />
+                    <span>Notes</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('highlights')}
+                    className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                      activeView === 'highlights'
+                        ? 'bg-amber-600 text-white'
+                        : 'text-[var(--text-muted)] hover:text-amber-300'
+                    }`}
+                  >
+                    <Bookmark className="w-3 h-3" aria-hidden="true" />
+                    <span>Highlights ({allHighlights.length})</span>
+                  </button>
+                </div>
+
+                {activeView === 'note-editor' && selectedNote && (
+                  <span className="hidden sm:inline max-w-[260px] truncate text-[var(--text-muted)] font-medium">
+                    {selectedNote.title}
+                  </span>
+                )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
-                  isRightSidebarOpen
-                    ? 'text-purple-400 bg-purple-950/40'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
-                }`}
-                title={isRightSidebarOpen ? 'Hide Backlinks' : 'Show Backlinks'}
-              >
-                {isRightSidebarOpen ? (
-                  <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
-                ) : (
-                  <PanelRightOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                <span className="hidden sm:inline">Backlinks</span>
-              </button>
+              {activeView === 'note-editor' && (
+                <button
+                  type="button"
+                  onClick={() => setIsRightSidebarOpen(!isRightSidebarOpen)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                    isRightSidebarOpen
+                      ? 'text-purple-400 bg-purple-950/40'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
+                  }`}
+                  title={isRightSidebarOpen ? 'Hide Backlinks' : 'Show Backlinks'}
+                >
+                  {isRightSidebarOpen ? (
+                    <PanelRightClose className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <PanelRightOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span className="hidden sm:inline">Backlinks</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -3217,6 +3706,25 @@ function ObsidianReaderWorkspace() {
                         onReflectInSolis={handleReflectInSolis}
                       />
                     )}
+
+                    {/* Daily Highlight Resurface (deterministic 3-quote rotation across books) */}
+                    <DailyHighlightResurfaceCard
+                      books={books}
+                      highlights={allHighlights}
+                      onOpenHighlightsHub={() => {
+                        setPrimaryHub('vault');
+                        setActiveView('highlights');
+                      }}
+                      onOpenBook={(book, quote) => {
+                        if (quote?.pageNumber && book.format === 'pdf') {
+                          const withPage = { ...book, currentPage: quote.pageNumber };
+                          handleSelectBook(withPage);
+                        } else {
+                          handleSelectBook(book);
+                        }
+                      }}
+                      onReflectInSolis={handleReflectInSolis}
+                    />
 
                     {/* Reading Status & Favorites Shelf Pills (swipeable with native scroll-snap) */}
                     <div
@@ -3580,6 +4088,7 @@ function ObsidianReaderWorkspace() {
                       setMetadataTargetBook(b);
                       setIsMetadataModalOpen(true);
                     },
+                    onAudioSleepTimerFinished: handleAudioSleepTimerFinished,
                   }
                 : null;
 
@@ -3867,14 +4376,46 @@ function ObsidianReaderWorkspace() {
               </div>
             )}
 
-            {/* 9. HEADWAY DAILY INSPIRATIONS & WISDOM */}
+            {/* 8b. COMMONPLACE HIGHLIGHTS HUB (Vault -> Highlights) */}
+            {activeView === 'highlights' && (
+              <CommonplaceHighlightsHub
+                books={books}
+                highlights={allHighlights}
+                onUpdateHighlight={handleUpdateHighlight}
+                onDeleteHighlight={handleDeleteHighlightByBook}
+                onRestoreHighlight={handleRestoreHighlight}
+                onCreateFlashcard={async (card) => {
+                  await dbSaveFlashcard(card);
+                  setCards(prev => [card, ...prev]);
+                }}
+                onOpenBookAtHighlight={(book, hl) => {
+                  if (hl.pageNumber && book.format === 'pdf') {
+                    handleSelectBook({ ...book, currentPage: hl.pageNumber });
+                  } else {
+                    handleSelectBook(book);
+                  }
+                }}
+                onReflectInSolis={handleReflectInSolis}
+              />
+            )}
+
+            {/* 9. AI AUTOMATIC BOOK WISDOM & DAILY INSPIRATIONS */}
             {activeView === 'inspirations' && (
-              <div className="h-full overflow-y-auto">
-                <DailyInspirations
-                  onAddCardToDeck={handleAddInspirationToDeck}
-                  onSaveQuoteToNote={(quote, source) => handleSaveQuoteToNote(quote, source)}
-                />
-              </div>
+              <DailyInspirations
+                books={books}
+                wisdomState={wisdomState}
+                isGenerating={isGeneratingWisdom}
+                onGenerateForBook={handleGenerateWisdomForBook}
+                onGenerateAutoBatch={handleGenerateAutoWisdomBatch}
+                onDeleteWisdom={handleDeleteWisdom}
+                onUndoDeleteWisdom={handleUndoDeleteWisdom}
+                onRestoreStarters={handleRestoreWisdomStarters}
+                onToggleShowStarters={handleToggleShowStarters}
+                onAddCardToDeck={handleAddInspirationToDeck}
+                onSaveQuoteToNote={(quote, source) => handleSaveQuoteToNote(quote, source)}
+                onOpenBook={(book) => handleSelectBook(book)}
+                onReflectInSolis={handleReflectInSolis}
+              />
             )}
 
             {/* 10. ATELIER GAMIFIED WRITING STUDIO (Quests, Oracle, RPG Levels, Weekly Trial & Vault Sync) */}
@@ -3886,6 +4427,7 @@ function ObsidianReaderWorkspace() {
                 writingEntries={writingEntries}
                 writingProfile={writingProfile}
                 habitStats={habitStats}
+                geminiApiKey={settings.geminiApiKey}
                 onSaveWritingDraft={handleSaveWritingDraft}
                 onOpenVaultNote={(noteId) => {
                   const target = notes.find(n => n.id === noteId);
@@ -3897,6 +4439,7 @@ function ObsidianReaderWorkspace() {
                 }}
                 onToggleStarEntry={handleToggleStarEntry}
                 onDeleteEntry={handleDeleteWritingEntry}
+                onSprintComplete={handleSprintCompleteNotification}
               />
             )}
           </div>
@@ -4076,6 +4619,8 @@ function ObsidianReaderWorkspace() {
             setIsDeviceSyncModalOpen(true);
           }}
           onOpenWhatsNew={() => setIsWhatsNewOpen(true)}
+          appMode="lunaris"
+          onSendTestNotification={handleSendTestNotification}
         />
       )}
 
