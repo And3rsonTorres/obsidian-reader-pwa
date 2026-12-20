@@ -9,11 +9,36 @@ export interface ChangelogRelease {
   }>;
 }
 
-export const CURRENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || '0.4.1';
-export const CURRENT_SW_CACHE = process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v0.4.1';
+export const CURRENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || '0.5.0';
+export const CURRENT_SW_CACHE = process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v0.5.0';
 export const LAST_SEEN_VERSION_KEY = 'lunaris_last_seen_version_v1';
 
 export const APP_CHANGELOG: readonly ChangelogRelease[] = [
+  {
+    version: '0.5.0',
+    date: 'December 2026',
+    headline: 'Solis Podcast Studio & Lunaris Spoiler-Free Audio Briefings',
+    highlights: [
+      {
+        badge: 'New',
+        title: 'Solis Audio Reflections / Podcast Studio (Podcasts Tab)',
+        detail:
+          'Expand your active draft (or 1–5 selected archive reflections + optional Lunaris highlights) into a Two-Host Deep Dive, Solo Reflective Essay, or Socratic Critique—with editable turns, 10-voice BYOK WAV stitching + Web Speech fallback, Show Notes (Core Thesis, Insights & Blind Spots), .wav/.md export, and a 1-click "Start Follow-Up Draft" loop.',
+      },
+      {
+        badge: 'New',
+        title: 'Lunaris "Previously On…" & Two-Host Book Club Audio Briefings',
+        detail:
+          'Launch spoiler-free "Previously On…" catch-ups (strictly capped at your current page/chapter) from Continue Reading or Book Details, or turn 1–3 books & filtered Commonplace highlights into a 2-host Book Club discussion inside Growth → Briefings—with a persistent mini-player while browsing.',
+      },
+      {
+        badge: 'Improved',
+        title: 'User-Selectable Sources, Cross-App Episode Sync & SW v0.5.0',
+        detail:
+          'Compact checkbox pickers let you choose exact drafts, books, highlights, and follow-up angles without suggestion overload; scripts & show notes sync encrypted via Turso with an All / Lunaris / Solis filter pill and version-matched SW cache (lunaris-solis-v0.5.0).',
+      },
+    ],
+  },
   {
     version: '0.4.1',
     date: 'December 2026',

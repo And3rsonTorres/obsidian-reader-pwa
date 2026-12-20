@@ -50,7 +50,7 @@ import { AudiobookTranscript, TranscriptCue } from '@/types/transcript';
 import { PrimaryHub, ActiveView, SidebarTab, WorkspaceSettings } from '@/types/workspace';
 import { HabitGoal, HabitStats, HabitDayLog } from '@/types/habit';
 import { Flashcard, FlashcardGrade, HeadwayInspiration, WisdomState } from '@/types/flashcard';
-import { WritingEntry, WritingProfile } from '@/types/writing';
+import { WritingEntry, WritingProfile, PodcastEpisode, PodcastFormat } from '@/types/writing';
 import { SearchIndexItem } from '@/workers/cryptoSearchWorker';
 import { workerBuildSearchIndex, workerEncryptData, workerDecryptData } from '@/lib/workers/workerBridge';
 import { formatTime } from '@/lib/parsers/audioParser';
@@ -128,8 +128,15 @@ import {
   recordHighlightDeletionTombstone,
   clearHighlightDeletionTombstone,
   replaceAllHighlights as dbReplaceAllHighlights,
+  getPodcastEpisodes,
+  savePodcastEpisode as dbSavePodcastEpisode,
+  savePodcastEpisodes as dbSavePodcastEpisodes,
+  deletePodcastEpisode as dbDeletePodcastEpisode,
   defaultSettings
 } from '@/lib/storage/idb';
+import { mergePodcastLists } from '@/lib/audio/podcastScriptService';
+import type { PodcastSeedRequest } from '@/components/audio/PodcastStudioView';
+import { PodcastMiniPlayer, ActiveMiniPodcastState } from '@/components/audio/PodcastMiniPlayer';
 import { deleteNoteEverywhere, deleteWritingEntryEverywhere } from '@/lib/vault/noteMutations';
 import type { ReaderJumpTarget } from '@/components/readers/HighlightPreviewPill';
 import { pickVaultDirectory, readMarkdownFilesFromDir, writeMarkdownFileToDir } from '@/lib/storage/fsa';
@@ -222,6 +229,7 @@ const GuidedTour = dynamic(() => import('@/components/layout/GuidedTour').then(m
 const ActiveReader = dynamic(() => import('@/components/readers/ActiveReader').then(m => m.ActiveReader), { ssr: false, loading: ViewLoader });
 const MarkdownEditor = dynamic(() => import('@/components/notes/MarkdownEditor').then(m => m.MarkdownEditor), { ssr: false, loading: ViewLoader });
 const CommonplaceHighlightsHub = dynamic(() => import('@/components/notes/CommonplaceHighlightsHub').then(m => m.CommonplaceHighlightsHub), { ssr: false, loading: ViewLoader });
+const PodcastStudioView = dynamic(() => import('@/components/audio/PodcastStudioView').then(m => m.PodcastStudioView), { ssr: false, loading: ViewLoader });
 const WritingStudio = dynamic(() => import('@/components/writing/WritingStudio').then(m => m.WritingStudio), { ssr: false, loading: ViewLoader });
 const StandaloneWriterApp = dynamic(() => import('@/components/writing/StandaloneWriterApp').then(m => m.StandaloneWriterApp), { ssr: false, loading: ViewLoader });
 const HabitMeter = dynamic(() => import('@/components/habits/HabitMeter').then(m => m.HabitMeter), { ssr: false, loading: ViewLoader });
@@ -270,6 +278,15 @@ function ObsidianReaderWorkspace() {
   const [isLoaded, setIsLoaded] = useState(false);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
   const [readerJumpTarget, setReaderJumpTarget] = useState<ReaderJumpTarget | null>(null);
+  const [podcastEpisodes, setPodcastEpisodes] = useState<PodcastEpisode[]>([]);
+  const podcastEpisodesRef = useRef<PodcastEpisode[]>([]);
+  const [podcastSeed, setPodcastSeed] = useState<PodcastSeedRequest | null>(null);
+  const [hasVisitedBriefings, setHasVisitedBriefings] = useState(false);
+  const [miniPodcast, setMiniPodcast] = useState<(ActiveMiniPodcastState & {
+    togglePlay: () => void;
+    skip: (deltaSec: number) => void;
+    stop: () => void;
+  }) | null>(null);
   const clearSlateDialogRef = React.useRef<HTMLDialogElement>(null);
 
   // 4-Hub Architecture & View Selection
@@ -1086,7 +1103,7 @@ function ObsidianReaderWorkspace() {
       if (activeView === 'note-editor') setSidebarTab('explorer');
     } else if (activeView === 'writing-studio') {
       setPrimaryHub('writing');
-    } else if (activeView === 'habits' || activeView === 'flashcards' || activeView === 'inspirations') {
+    } else if (activeView === 'habits' || activeView === 'flashcards' || activeView === 'inspirations' || activeView === 'briefings') {
       setPrimaryHub('growth');
     }
   }, [activeView]);
@@ -1201,6 +1218,10 @@ function ObsidianReaderWorkspace() {
         } else if (view === 'habits') {
           setPrimaryHub('growth');
           setActiveView('habits');
+        } else if (view === 'briefings') {
+          setPrimaryHub('growth');
+          setHasVisitedBriefings(true);
+          setActiveView('briefings');
         }
       } catch {
         // ignore invalid URL
@@ -1397,6 +1418,9 @@ function ObsidianReaderWorkspace() {
     wisdomStateRef.current = createEmptyWisdomState();
     setNotificationsInbox([]);
     notificationsInboxRef.current = [];
+    setPodcastEpisodes([]);
+    podcastEpisodesRef.current = [];
+    setMiniPodcast(null);
     autoWisdomRanRef.current.clear();
     setSelectedBook(null);
     setLastOpenedBookId(null);
@@ -1593,6 +1617,21 @@ function ObsidianReaderWorkspace() {
       setReaderJumpTarget({ bookId: book.id, page, chapterIndex, highlightId: loc.highlightId, nonce: Date.now() });
     },
     [handleSelectBook]
+  );
+
+  const handleOpenAudioBriefing = useCallback(
+    (opts: { format: PodcastFormat; bookIds?: string[]; highlightIds?: string[] }) => {
+      setPodcastSeed({
+        nonce: Date.now(),
+        format: opts.format,
+        bookIds: opts.bookIds,
+        highlightIds: opts.highlightIds,
+      });
+      setHasVisitedBriefings(true);
+      setPrimaryHub('growth');
+      setActiveView('briefings');
+    },
+    []
   );
 
   // Toggle Zen Immersive Read-Only Mode (Content-First, No Split Screen)
@@ -2436,6 +2475,7 @@ function ObsidianReaderWorkspace() {
           profile: writingProfile,
           wisdom: wisdomStateRef.current,
           notifications: settingsRef.current.notifications,
+          podcasts: podcastEpisodesRef.current.map(({ hasLocalAudio: _h, ...rest }) => rest),
           tombstones: localTombstones,
         },
         passphrase
@@ -2499,6 +2539,7 @@ function ObsidianReaderWorkspace() {
       const mergedTombstones = {
         deletedBookIds: { ...localTombstones.deletedBookIds, ...(pulledWriting?.tombstones?.deletedBookIds || {}) },
         deletedHighlightIds: { ...localTombstones.deletedHighlightIds, ...(pulledWriting?.tombstones?.deletedHighlightIds || {}) },
+        deletedPodcastIds: { ...(localTombstones.deletedPodcastIds || {}), ...(pulledWriting?.tombstones?.deletedPodcastIds || {}) },
       };
       await saveSyncTombstones(mergedTombstones);
 
@@ -2536,6 +2577,16 @@ function ObsidianReaderWorkspace() {
         await dbSaveWritingProfile(pulledWriting.profile);
         setWritingEntries(pulledWriting.entries);
         setWritingProfile(pulledWriting.profile);
+        if (pulledWriting.podcasts || pulledWriting.tombstones?.deletedPodcastIds) {
+          const mergedPods = mergePodcastLists(
+            podcastEpisodesRef.current,
+            pulledWriting.podcasts,
+            mergedTombstones.deletedPodcastIds || {}
+          );
+          await dbSavePodcastEpisodes(mergedPods);
+          podcastEpisodesRef.current = mergedPods;
+          setPodcastEpisodes(mergedPods);
+        }
         if (pulledWriting.wisdom) {
           const mergedWisdom = mergeWisdomStates(wisdomStateRef.current, pulledWriting.wisdom);
           wisdomStateRef.current = mergedWisdom;
@@ -3659,7 +3710,7 @@ function ObsidianReaderWorkspace() {
           )}
 
           {/* Contextual Slim Sub-Bar 3: Growth Sub-Tabs (Habits / Flashcards / Daily Wisdom) */}
-          {!isImmersiveReading && primaryHub === 'growth' && (activeView === 'habits' || activeView === 'flashcards' || activeView === 'inspirations') && (
+          {!isImmersiveReading && primaryHub === 'growth' && (activeView === 'habits' || activeView === 'flashcards' || activeView === 'inspirations' || activeView === 'briefings') && (
             <div className="h-10 bg-[var(--bg-primary)]/90 border-b border-[var(--border-subtle)] px-3 sm:px-4 flex items-center gap-2 text-xs select-none shrink-0 z-10">
               <div className="flex items-center bg-[var(--bg-secondary)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
                 <button
@@ -3697,6 +3748,22 @@ function ObsidianReaderWorkspace() {
                 >
                   <Lightbulb className="w-3 h-3" aria-hidden="true" />
                   <span>Wisdom</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="growth-tab-briefings"
+                  onClick={() => {
+                    setHasVisitedBriefings(true);
+                    setActiveView('briefings');
+                  }}
+                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                    activeView === 'briefings'
+                      ? 'bg-purple-600 text-white'
+                      : 'text-[var(--text-muted)] hover:text-purple-300'
+                  }`}
+                >
+                  <Headphones className="w-3 h-3" aria-hidden="true" />
+                  <span>Briefings</span>
                 </button>
               </div>
             </div>
@@ -3835,6 +3902,9 @@ function ObsidianReaderWorkspace() {
                         onRestore={() => setIsContinueBannerDismissed(false)}
                         onContinueBook={(book) => handleSelectBook(book)}
                         onReflectInSolis={handleReflectInSolis}
+                        onOpenAudioBriefing={(book) =>
+                          handleOpenAudioBriefing({ format: 'previously-on', bookIds: [book.id] })
+                        }
                       />
                     )}
 
@@ -4527,6 +4597,13 @@ function ObsidianReaderWorkspace() {
                   });
                 }}
                 onReflectInSolis={handleReflectInSolis}
+                onCreateBookClubAudio={(hls, bookIds) =>
+                  handleOpenAudioBriefing({
+                    format: 'book-club',
+                    bookIds,
+                    highlightIds: hls.map((h) => h.id),
+                  })
+                }
               />
             )}
 
@@ -4547,6 +4624,32 @@ function ObsidianReaderWorkspace() {
                 onOpenBook={(book) => handleSelectBook(book)}
                 onReflectInSolis={handleReflectInSolis}
               />
+            )}
+
+            {/* 9b. LUNARIS AUDIO BRIEFINGS (Previously On... & Two-Host Book Club) */}
+            {(activeView === 'briefings' || hasVisitedBriefings || miniPodcast !== null) && (
+              <div className={activeView === 'briefings' ? 'h-full' : 'hidden'}>
+                <PodcastStudioView
+                  appOrigin="lunaris"
+                  episodes={podcastEpisodes}
+                  onSaveEpisode={async (ep) => {
+                    const next = await dbSavePodcastEpisode(ep);
+                    podcastEpisodesRef.current = next;
+                    setPodcastEpisodes(next);
+                  }}
+                  onDeleteEpisode={async (id) => {
+                    const next = await dbDeletePodcastEpisode(id);
+                    podcastEpisodesRef.current = next;
+                    setPodcastEpisodes(next);
+                  }}
+                  books={books}
+                  highlights={allHighlights}
+                  geminiApiKey={settings.geminiApiKey}
+                  seedRequest={podcastSeed}
+                  onReflectInSolis={handleReflectInSolis}
+                  onActivePlaybackChange={setMiniPodcast}
+                />
+              </div>
             )}
 
             {/* 10. ATELIER GAMIFIED WRITING STUDIO (Quests, Oracle, RPG Levels, Weekly Trial & Vault Sync) */}
@@ -5005,6 +5108,27 @@ function ObsidianReaderWorkspace() {
             }
           }}
           onReflectInSolis={handleReflectInSolis}
+          onOpenAudioBriefing={(book, format) =>
+            handleOpenAudioBriefing({ format, bookIds: [book.id] })
+          }
+        />
+      )}
+
+      {/* Persistent Audio Briefing Mini-Player (shown while browsing other Lunaris views) */}
+      {activeView !== 'briefings' && miniPodcast && (
+        <PodcastMiniPlayer
+          state={miniPodcast}
+          onTogglePlay={miniPodcast.togglePlay}
+          onSkip={miniPodcast.skip}
+          onOpenStudio={() => {
+            setHasVisitedBriefings(true);
+            setPrimaryHub('growth');
+            setActiveView('briefings');
+          }}
+          onClose={() => {
+            miniPodcast.stop();
+            setMiniPodcast(null);
+          }}
         />
       )}
 

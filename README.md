@@ -17,8 +17,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.4.1">
-      <img src="https://img.shields.io/badge/release-v0.4.1-8b5cf6?style=flat-square" alt="Release v0.4.1" />
+    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.5.0">
+      <img src="https://img.shields.io/badge/release-v0.5.0-8b5cf6?style=flat-square" alt="Release v0.5.0" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License" />
@@ -33,7 +33,7 @@
     &nbsp;·&nbsp;
     <a href="https://solis-writer.vercel.app"><strong>Launch Solis ☀</strong></a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.4.1">Release Notes</a>
+    <a href="https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.5.0">Release Notes</a>
     &nbsp;·&nbsp;
     <a href="SECURITY.md">Security Policy</a>
     &nbsp;·&nbsp;
@@ -48,7 +48,7 @@
 - [Twin Apps at a Glance](#--twin-apps-at-a-glance)
 - [How the Reading-to-Writing Loop Works](#-how-the-reading-to-writing-loop-works)
 - [Screenshots](#-screenshots)
-- [What's New in v0.4.1](#-whats-new-in-v041)
+- [What's New in v0.5.0](#-whats-new-in-v050)
 - [Key Features](#-key-features)
 - [Security & Privacy Model](#-security--privacy-model)
 - [Tech Stack & Project Structure](#-tech-stack--project-structure)
@@ -113,14 +113,13 @@ No account or cloud server is required to read, write, or hand off passages betw
 
 ---
 
-## 🆕 What's New in v0.4.1
+## 🆕 What's New in v0.5.0
 
-> Full details live in the [v0.4.1 Release Notes](https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.4.1) and inside the in-app **Settings → What's New** dialog.
+> Full details live in the [v0.5.0 Release Notes](https://github.com/And3rsonTorres/obsidian-reader-pwa/releases/tag/v0.5.0) and inside the in-app **Settings → What's New** dialog.
 
-- **Strict Nonce CSP, PBKDF2 v2 Chunks & Zero-Network Import:** Dynamic SSR per-request nonce CSP via Next.js 16 `src/proxy.ts` (zero `'unsafe-inline'` in `script-src`, externalized `/boot-init.js`), retired plaintext `OBSYNC1_` handoffs, PBKDF2 `600,000`-iteration v2 binary book chunks (backward-compatible with v1), and opt-in external cover/metadata lookup with a manual **Get Cover Only** button inside Thumbnail & Metadata.
-- **Reliable Wall-Clock Timers & Non-Destructive Highlight Jumps:** Fixed the Solis writing sprint timer freezing while typing and the audiobook sleep timer resetting on progress saves; jumping to a highlight from Commonplace or Daily Resurface now previews the PDF page or EPUB chapter with a **Return / Stay here** pill without overwriting saved reading progress.
-- **True Clean Slate & Turso Deletion Sync:** **Clear All Local Data** now wipes every book file, highlight, bookmark, transcript, notification ledger, and (by default, toggleable) saved Gemini/Turso credentials; deleting books or highlights records tombstones and propagates deletions to Turso so they never resurrect on pull.
-- **RFC 5545 `.ics`, LWW Wisdom Sync & Version-Matched Cache (`lunaris-solis-v0.4.1`):** `.ics` calendar exports fold lines to `≤75` octets with `TZID` and `-PT0M` triggers, Wisdom restores survive Turso pulls via LWW timestamps, and the Service Worker cache matches the app version (`lunaris-solis-v0.4.1`).
+- **☀ Solis Audio Reflections / Podcast Studio (`Podcasts` Tab):** Expand your active draft (or 1–5 selected archive reflections + optional Lunaris highlights) into a **Two-Host Deep Dive**, **Solo Reflective Essay**, or **Socratic Critique** episode—complete with **Show Notes** (Core Thesis, Key Insights & Blind Spots), editable dialogue turns, 10-voice BYOK `.wav` stitching (plus instant Web Speech fallback), `.wav` / `.md` export, and a 1-click **"Start Follow-Up Draft"** loop.
+- **☾ Lunaris Audio Briefings (`Growth → Briefings` & Persistent Mini-Player):** Trigger **Spoiler-Free "Previously On…"** catch-ups (strictly capped at your current page/chapter) from Continue Reading or Book Details, or synthesize 1–3 books & filtered Commonplace highlights into a **Two-Host Book Club** episode—with a persistent mini-player while you browse Lunaris.
+- **User-Selectable Sources & Cross-App Sync:** Compact checkbox pickers let you choose exact drafts, books, highlights, and follow-up angles without suggestion overload; scripts & show notes sync encrypted via Turso with an **All · Lunaris · Solis** filter pill and version-matched PWA cache (`lunaris-solis-v0.5.0`).
 
 ---
 
@@ -180,7 +179,7 @@ To report a security issue privately, see [SECURITY.md](SECURITY.md).
 | --- | --- |
 | Framework | Next.js `16.4.6` (App Router, Turbopack, Dynamic SSR + `proxy.ts` Nonce CSP) & React `19.3` |
 | Styling | Tailwind CSS `4`, CSS custom properties, `@starting-style`, `::details-content`, Popover API, CSS Anchor Positioning |
-| Offline & Storage | IndexedDB (`idb-keyval`), Service Worker ([`public/sw.js`](public/sw.js) — `lunaris-solis-v0.4.1`), Web App Manifests |
+| Offline & Storage | IndexedDB (`idb-keyval`), Service Worker ([`public/sw.js`](public/sw.js) — `lunaris-solis-v0.5.0`), Web App Manifests |
 | Document & QR Engines | `pdfjs-dist` `6.5`, `JSZip`, `qrcode`, `jsqr` (lazy fallback), HTML5 Audio + MediaSession API |
 | Cloud Sync & Crypto | `@libsql/client/web` (BYOK Turso), Web Crypto API (`AES-256-GCM` / `PBKDF2` 600k) in Web Workers |
 | Sanitization & Polyfills | Native `setHTML()` + lazy `dompurify`, `@oddbird/popover-polyfill`, `invokers-polyfill`, `input-switch-polyfill`, `temporal-polyfill` |
@@ -197,7 +196,7 @@ To report a security issue privately, see [SECURITY.md](SECURITY.md).
 │   ├── icons/               # Lunaris & Solis SVG PWA icons
 │   ├── manifest.webmanifest # Lunaris PWA manifest
 │   ├── writer-manifest.webmanifest # Solis standalone PWA manifest
-│   └── sw.js                # Controlled-update & notificationclick Service Worker (lunaris-solis-v0.4.1)
+│   └── sw.js                # Controlled-update & notificationclick Service Worker (lunaris-solis-v0.5.0)
 ├── src/
 │   ├── proxy.ts             # Next.js 16 per-request cryptographic nonce CSP proxy
 │   ├── app/

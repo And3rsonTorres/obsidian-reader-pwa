@@ -16,6 +16,7 @@ import {
   BookOpen,
   X,
   Filter,
+  Headphones,
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { Flashcard } from '@/types/flashcard';
@@ -37,6 +38,7 @@ interface CommonplaceHighlightsHubProps {
   onCreateFlashcard: (card: Flashcard) => Promise<void>;
   onOpenBookAtHighlight: (book: Book, highlight: BookHighlight) => void;
   onReflectInSolis?: (payload: SolisReflectionPayload) => void;
+  onCreateBookClubAudio?: (highlights: BookHighlight[], bookIds: string[]) => void;
 }
 
 const HIGHLIGHT_COLORS: ReadonlyArray<{
@@ -96,6 +98,7 @@ export const CommonplaceHighlightsHub: React.FC<CommonplaceHighlightsHubProps> =
   onCreateFlashcard,
   onOpenBookAtHighlight,
   onReflectInSolis,
+  onCreateBookClubAudio,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedBookId, setSelectedBookId] = useState<string>('all');
@@ -311,9 +314,25 @@ export const CommonplaceHighlightsHub: React.FC<CommonplaceHighlightsHubProps> =
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportMarkdown}
+        <div className="flex flex-wrap items-center gap-2">
+          {onCreateBookClubAudio && (
+            <button
+              type="button"
+              data-testid="commonplace-book-club-btn"
+              disabled={filteredHighlights.length === 0}
+              onClick={() => {
+                const uniqueBookIds = Array.from(new Set(filteredHighlights.map((h) => h.bookId))).slice(0, 3);
+                onCreateBookClubAudio(filteredHighlights.slice(0, 6), uniqueBookIds);
+              }}
+              className="touch-target sm:min-h-0 px-3 py-1.5 rounded-xl border border-purple-700/50 bg-purple-950/40 hover:bg-purple-900/50 text-purple-200 text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-45"
+            >
+              <Headphones className="w-3.5 h-3.5 text-purple-300" aria-hidden="true" />
+              <span>Book Club Audio</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleExportMarkdown}
           disabled={filteredHighlights.length === 0}
           className={`touch-target sm:min-h-0 px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-45 ${
             exportedFeedback
@@ -332,6 +351,7 @@ export const CommonplaceHighlightsHub: React.FC<CommonplaceHighlightsHubProps> =
               : `Export ${hasActiveFilters ? 'Filtered' : 'All'} (.md)`}
           </span>
         </button>
+        </div>
       </div>
 
       {/* Undo banner for deleted highlight */}

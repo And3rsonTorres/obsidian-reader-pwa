@@ -8,6 +8,7 @@ export type ActiveView =
   | 'habits' 
   | 'flashcards' 
   | 'inspirations' 
+  | 'briefings'
   | 'writing-studio';
 
 export type PrimaryHub = 'reader' | 'vault' | 'writing' | 'growth';

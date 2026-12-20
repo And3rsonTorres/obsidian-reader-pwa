@@ -21,6 +21,7 @@ interface ContinueReadingBannerProps {
   onRestore: () => void;
   onContinueBook: (book: Book) => void;
   onReflectInSolis?: (payload: SolisReflectionPayload) => void;
+  onOpenAudioBriefing?: (book: Book) => void;
 }
 
 const TOUCH_BTN = 'touch-target sm:min-w-0 sm:min-h-0 flex items-center justify-center transition-all';
@@ -34,6 +35,7 @@ export const ContinueReadingBanner: React.FC<ContinueReadingBannerProps> = ({
   onRestore,
   onContinueBook,
   onReflectInSolis,
+  onOpenAudioBriefing,
 }) => {
   const [dismissedReflectBookId, setDismissedReflectBookId] = useState<string | null>(null);
   const { primary, nextInSeries, alsoInProgress } = suggestions;
@@ -163,6 +165,18 @@ export const ContinueReadingBanner: React.FC<ContinueReadingBannerProps> = ({
               <span>{primary.ctaLabel}</span>
               <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
+            {onOpenAudioBriefing && primary.progressPct > 0 && (
+              <button
+                type="button"
+                data-testid="continue-previously-on-btn"
+                onClick={() => onOpenAudioBriefing(primary.book)}
+                className={`${TOUCH_BTN} px-3 py-2 rounded-xl bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] text-xs font-semibold gap-1.5`}
+                title="Generate a spoiler-free Previously On… audio catch-up capped at your current progress"
+              >
+                <Headphones className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                <span>Previously On…</span>
+              </button>
+            )}
             {promoteNext && nextInSeries && (
               <button
                 type="button"

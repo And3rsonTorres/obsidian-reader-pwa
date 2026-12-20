@@ -208,7 +208,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Palette className="w-4 h-4 text-purple-400 shrink-0" />
             <h2 className="text-base font-bold text-[var(--text-normal)] truncate">Preferences &amp; Database Settings</h2>
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-muted)] shrink-0">
-              v{process.env.NEXT_PUBLIC_APP_VERSION || '0.4.1'}
+              v{process.env.NEXT_PUBLIC_APP_VERSION || '0.5.0'}
             </span>
           </div>
           <button
@@ -780,13 +780,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[var(--text-normal)]">
-                  <span>v{process.env.NEXT_PUBLIC_APP_VERSION || '0.4.1'}</span>
+                  <span>v{process.env.NEXT_PUBLIC_APP_VERSION || '0.5.0'}</span>
                   <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-[var(--bg-tertiary)] text-[var(--text-muted)]">
                     build {process.env.NEXT_PUBLIC_APP_BUILD || 'local'}
                   </span>
                 </div>
                 <div className="text-[11px] font-mono text-[var(--text-faint)]">
-                  Cache {process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v0.4.1'}
+                  Cache {process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v0.5.0'}
                 </div>
               </div>
 

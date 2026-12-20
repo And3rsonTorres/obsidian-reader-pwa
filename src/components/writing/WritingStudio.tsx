@@ -29,6 +29,7 @@ import {
   Pause,
   RotateCcw,
   Quote,
+  Headphones,
   Plus,
   FileText,
   Printer,
@@ -133,6 +134,7 @@ interface WritingStudioProps {
   onToggleStarEntry: (entryId: string) => Promise<void>;
   onDeleteEntry?: (entryId: string) => Promise<void> | void;
   onSprintComplete?: (wordCount: number, minutes: number) => void;
+  onExpandToPodcast?: (draft: { id: string; title: string; content: string }) => void;
 }
 
 const WORD_GOALS = [50, 100, 150, 250, 500, 1000] as const;
@@ -180,6 +182,7 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
   onToggleStarEntry,
   onDeleteEntry,
   onSprintComplete,
+  onExpandToPodcast,
 }) => {
   // Live Temporal clock & date awareness (updates on mount + every 30s and tracks day rollover)
   const [temporalCtx, setTemporalCtx] = useState<TemporalContext>(() => createInitialTemporalContext());
@@ -1781,6 +1784,26 @@ Include 2 high-impact rewrites.`;
                         <RotateCcw className="w-3 h-3" />
                       </button>
                     </div>
+
+                    {/* Expand active draft into a Solis Podcast Episode */}
+                    {onExpandToPodcast && (
+                      <button
+                        type="button"
+                        data-testid="expand-to-podcast-btn"
+                        onClick={() =>
+                          onExpandToPodcast({
+                            id: activeDraftId,
+                            title: draftTitle || 'Untitled Reflection',
+                            content: draftText,
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-amber-950/40 border border-amber-700/40 text-amber-300 font-medium flex items-center gap-1.5 hover:opacity-90 transition-all"
+                        title="Expand this draft into a 1- or 2-host audio reflection with insights"
+                      >
+                        <Headphones className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span className="hidden sm:inline">Podcast</span>
+                      </button>
+                    )}
 
                     {/* Linked Lunaris Highlights & Citations Drawer Button */}
                     <button

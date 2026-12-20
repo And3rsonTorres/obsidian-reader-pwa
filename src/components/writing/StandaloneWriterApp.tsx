@@ -14,13 +14,14 @@ import {
   CloudUpload,
   Sun,
   Moon,
-  Download
+  Download,
+  Headphones
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { HabitDayLog, HabitGoal, HabitStats } from '@/types/habit';
 import { Flashcard, WisdomState } from '@/types/flashcard';
-import { WritingEntry, WritingProfile } from '@/types/writing';
+import { WritingEntry, WritingProfile, PodcastEpisode } from '@/types/writing';
 import { WorkspaceSettings, WorkspaceTheme } from '@/types/workspace';
 import {
   getBooks,
@@ -43,8 +44,16 @@ import {
   getNotificationsInbox,
   saveNotificationsInbox as dbSaveNotificationsInbox,
   clearAllData as dbClearAllData,
+  getPodcastEpisodes,
+  savePodcastEpisode as dbSavePodcastEpisode,
+  savePodcastEpisodes as dbSavePodcastEpisodes,
+  deletePodcastEpisode as dbDeletePodcastEpisode,
+  getSyncTombstones,
+  saveSyncTombstones,
   defaultSettings
 } from '@/lib/storage/idb';
+import { mergePodcastLists } from '@/lib/audio/podcastScriptService';
+import { PodcastStudioView, PodcastSeedRequest } from '@/components/audio/PodcastStudioView';
 import {
   getHabitLogs,
   saveHabitLogs,
@@ -104,7 +113,7 @@ import { DeviceSyncModal } from '@/components/modals/DeviceSyncModal';
 import { SettingsModal } from '@/components/modals/SettingsModal';
 import { PwaUpdateManager } from '@/components/pwa/PwaUpdateManager';
 
-type WriterView = 'studio' | 'habits';
+type WriterView = 'studio' | 'podcasts' | 'habits';
 
 function applyThemeToDocument(theme: WorkspaceTheme) {
   if (typeof document === 'undefined') return;
@@ -135,6 +144,9 @@ export const StandaloneWriterApp: React.FC = () => {
   });
 
   const [activeView, setActiveView] = useState<WriterView>('studio');
+  const [podcastEpisodes, setPodcastEpisodes] = useState<PodcastEpisode[]>([]);
+  const podcastEpisodesRef = useRef<PodcastEpisode[]>([]);
+  const [podcastSeed, setPodcastSeed] = useState<PodcastSeedRequest | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -197,6 +209,7 @@ export const StandaloneWriterApp: React.FC = () => {
       const bookCount = await syncBooksToTurso(client, booksRef.current, passphrase);
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogsRef.current), passphrase);
       await syncHighlightsToTurso(client, highlightsRef.current, passphrase);
+      const localTombstones = await getSyncTombstones();
       await syncWritingStateToTurso(
         client,
         {
@@ -204,6 +217,8 @@ export const StandaloneWriterApp: React.FC = () => {
           profile: writingProfileRef.current,
           wisdom: wisdomStateRef.current,
           notifications: settingsRef.current.notifications,
+          podcasts: podcastEpisodesRef.current.map(({ hasLocalAudio: _h, ...rest }) => rest),
+          tombstones: localTombstones,
         },
         passphrase
       );
@@ -292,6 +307,22 @@ export const StandaloneWriterApp: React.FC = () => {
         const mergedEntries = Array.from(entryMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         await dbSaveWritingEntries(mergedEntries);
         setWritingEntries(mergedEntries);
+        if (pulledWriting.podcasts || pulledWriting.tombstones?.deletedPodcastIds) {
+          const localTomb = await getSyncTombstones();
+          const mergedDeletedPods = {
+            ...(localTomb.deletedPodcastIds || {}),
+            ...(pulledWriting.tombstones?.deletedPodcastIds || {}),
+          };
+          await saveSyncTombstones({ ...localTomb, deletedPodcastIds: mergedDeletedPods });
+          const mergedPods = mergePodcastLists(
+            podcastEpisodesRef.current,
+            pulledWriting.podcasts,
+            mergedDeletedPods
+          );
+          await dbSavePodcastEpisodes(mergedPods);
+          podcastEpisodesRef.current = mergedPods;
+          setPodcastEpisodes(mergedPods);
+        }
 
         if (
           pulledWriting.profile &&
@@ -372,7 +403,8 @@ export const StandaloneWriterApp: React.FC = () => {
         storedEntries,
         storedProfile,
         storedWisdom,
-        storedNotifs
+        storedNotifs,
+        storedPodcasts
       ] = await Promise.all([
         getBooks(),
         getNotes(),
@@ -383,7 +415,8 @@ export const StandaloneWriterApp: React.FC = () => {
         getWritingEntries(),
         getWritingProfile(),
         getWisdomState(),
-        getNotificationsInbox()
+        getNotificationsInbox(),
+        getPodcastEpisodes()
       ]);
 
       const linkedBooks = connectSeriesEpisodes(storedBooks);
@@ -393,6 +426,8 @@ export const StandaloneWriterApp: React.FC = () => {
       notesRef.current = storedNotes;
       setHighlights(storedHighlights);
       highlightsRef.current = storedHighlights;
+      setPodcastEpisodes(storedPodcasts);
+      podcastEpisodesRef.current = storedPodcasts;
       setHabitLogs(storedHabits);
       habitLogsRef.current = storedHabits;
       setWisdomState(storedWisdom);
@@ -416,7 +451,7 @@ export const StandaloneWriterApp: React.FC = () => {
         const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
 
         const tabParam = urlParams.get('tab');
-        if (tabParam === 'habits' || tabParam === 'studio') {
+        if (tabParam === 'habits' || tabParam === 'studio' || tabParam === 'podcasts') {
           setActiveView(tabParam);
         }
 
@@ -803,7 +838,7 @@ export const StandaloneWriterApp: React.FC = () => {
       try {
         const parsed = new URL(event.data.url, window.location.origin);
         const tab = parsed.searchParams.get('tab');
-        if (tab === 'habits' || tab === 'studio') {
+        if (tab === 'habits' || tab === 'studio' || tab === 'podcasts') {
           setActiveView(tab);
         }
       } catch {
@@ -956,6 +991,20 @@ export const StandaloneWriterApp: React.FC = () => {
           </button>
           <button
             type="button"
+            aria-current={activeView === 'podcasts' ? 'page' : undefined}
+            onClick={() => setActiveView('podcasts')}
+            data-testid="solis-nav-podcasts"
+            className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
+              activeView === 'podcasts'
+                ? 'bg-[var(--bg-secondary)] text-amber-400 shadow-xs'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+            }`}
+          >
+            <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Podcasts</span>
+          </button>
+          <button
+            type="button"
             aria-current={activeView === 'habits' ? 'page' : undefined}
             onClick={() => setActiveView('habits')}
             className={`topbar-nav-tab px-3 py-1 rounded-lg text-xs flex items-center gap-1.5 transition-colors ${
@@ -999,6 +1048,8 @@ export const StandaloneWriterApp: React.FC = () => {
             onClearAll={() => {
               notificationsInboxRef.current = [];
               setNotificationsInbox([]);
+          setPodcastEpisodes([]);
+          podcastEpisodesRef.current = [];
               void dbSaveNotificationsInbox([]);
             }}
             onEnableOsAlerts={handleEnableOsAlerts}
@@ -1071,6 +1122,40 @@ export const StandaloneWriterApp: React.FC = () => {
             onToggleStarEntry={handleToggleStarEntry}
             onDeleteEntry={handleDeleteWritingEntry}
             onSprintComplete={handleSprintComplete}
+            onExpandToPodcast={(draft) => {
+              setPodcastSeed({ nonce: Date.now(), format: 'deep-dive', draft });
+              setActiveView('podcasts');
+            }}
+          />
+        )}
+
+        {activeView === 'podcasts' && (
+          <PodcastStudioView
+            appOrigin="solis"
+            episodes={podcastEpisodes}
+            onSaveEpisode={async (ep) => {
+              const next = await dbSavePodcastEpisode(ep);
+              podcastEpisodesRef.current = next;
+              setPodcastEpisodes(next);
+            }}
+            onDeleteEpisode={async (id) => {
+              const next = await dbDeletePodcastEpisode(id);
+              podcastEpisodesRef.current = next;
+              setPodcastEpisodes(next);
+            }}
+            writingEntries={writingEntries}
+            books={books}
+            highlights={highlights}
+            geminiApiKey={settings.geminiApiKey}
+            seedRequest={podcastSeed}
+            onStartFollowUpDraft={(title, promptText) => {
+              setIncomingReflection({
+                bookTitle: title,
+                quoteText: promptText,
+                source: 'wisdom',
+              });
+              setActiveView('studio');
+            }}
           />
         )}
 
@@ -1099,7 +1184,7 @@ export const StandaloneWriterApp: React.FC = () => {
       {/* Calm 3-Tab Mobile Bottom Navigation Bar (< md) */}
       <nav
         aria-label="Solis Mobile Navigation"
-        className="md:hidden bg-[var(--bg-secondary)]/95 backdrop-blur-md border-t border-[var(--border-subtle)] px-2 pt-1 safe-bottom grid grid-cols-3 gap-1 shrink-0 z-30 select-none"
+        className="md:hidden bg-[var(--bg-secondary)]/95 backdrop-blur-md border-t border-[var(--border-subtle)] px-2 pt-1 safe-bottom grid grid-cols-4 gap-1 shrink-0 z-30 select-none"
       >
         <button
           type="button"
@@ -1111,6 +1196,18 @@ export const StandaloneWriterApp: React.FC = () => {
         >
           <Feather className="w-5 h-5 mb-0.5" aria-hidden="true" />
           <span>Studio</span>
+        </button>
+
+        <button
+          type="button"
+          aria-current={activeView === 'podcasts' ? 'page' : undefined}
+          onClick={() => setActiveView('podcasts')}
+          className={`touch-target flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-medium ${
+            activeView === 'podcasts' ? 'text-amber-400 bg-amber-950/40 font-semibold' : 'text-[var(--text-muted)]'
+          }`}
+        >
+          <Headphones className="w-5 h-5 mb-0.5" aria-hidden="true" />
+          <span>Podcasts</span>
         </button>
 
         <button

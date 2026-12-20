@@ -3,7 +3,7 @@ import { VaultNote } from '@/types/vault';
 import { Book, BookHighlight } from '@/types/book';
 import { HabitDayLog } from '@/types/habit';
 import { SyncCodePayload } from '@/types/sync';
-import { WritingEntry, WritingProfile } from '@/types/writing';
+import { WritingEntry, WritingProfile, PodcastEpisode } from '@/types/writing';
 import { WisdomState } from '@/types/flashcard';
 import { NotificationPreferences } from '@/types/workspace';
 import { EncryptedPayload } from '@/lib/crypto/vaultCrypto';
@@ -824,9 +824,11 @@ export interface EncryptedWritingStateBundle {
   profile: WritingProfile;
   wisdom?: WisdomState;
   notifications?: NotificationPreferences;
+  podcasts?: PodcastEpisode[];
   tombstones?: {
     deletedBookIds: Record<string, number>;
     deletedHighlightIds: Record<string, number>;
+    deletedPodcastIds?: Record<string, number>;
   };
 }
 

@@ -57,6 +57,7 @@ interface BookDetailsDrawerProps {
   onOpenReader: (book: Book) => void;
   onOpenVaultNote?: (noteId: string) => void;
   onReflectInSolis?: (payload: SolisReflectionPayload) => void;
+  onOpenAudioBriefing?: (book: Book, format: 'previously-on' | 'book-club') => void;
 }
 
 export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
@@ -72,7 +73,8 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
   onAddFlashcards,
   onOpenReader,
   onOpenVaultNote,
-  onReflectInSolis
+  onReflectInSolis,
+  onOpenAudioBriefing
 }) => {
   const [summaryResult, setSummaryResult] = useState<BookSummaryResult | null>(null);
   const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
@@ -741,6 +743,35 @@ export const BookDetailsDrawer: React.FC<BookDetailsDrawerProps> = ({
               <SolisLogo className="w-4 h-4 shrink-0" />
               <span>Write Your Thoughts in Solis</span>
             </button>
+          )}
+
+          {onOpenAudioBriefing && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="drawer-previously-on-btn"
+                onClick={() => {
+                  onClose();
+                  onOpenAudioBriefing(book, 'previously-on');
+                }}
+                className="touch-target sm:min-h-0 py-2 px-3 rounded-xl bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Headphones className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                <span>Previously On…</span>
+              </button>
+              <button
+                type="button"
+                data-testid="drawer-book-club-btn"
+                onClick={() => {
+                  onClose();
+                  onOpenAudioBriefing(book, 'book-club');
+                }}
+                className="touch-target sm:min-h-0 py-2 px-3 rounded-xl bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Headphones className="w-3.5 h-3.5 text-purple-400" aria-hidden="true" />
+                <span>Book Club Audio</span>
+              </button>
+            </div>
           )}
 
           {/* Primary CTA: Open in Reader */}

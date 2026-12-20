@@ -4,7 +4,7 @@ import { VaultNote } from '@/types/vault';
 import { AudiobookTranscript } from '@/types/transcript';
 import { WorkspaceSettings } from '@/types/workspace';
 import { Flashcard, WisdomState } from '@/types/flashcard';
-import { WritingEntry, WritingProfile } from '@/types/writing';
+import { WritingEntry, WritingProfile, PodcastEpisode } from '@/types/writing';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 import { createEmptyWisdomState } from '@/lib/ai/wisdomService';
 import { clearDerivedKeyCache } from '@/lib/crypto/vaultCrypto';
@@ -31,6 +31,8 @@ const KEYS = {
   WISDOM_STATE: 'obsidian_wisdom_state',
   NOTIFICATIONS_INBOX: 'obsidian_notifications_inbox',
   SYNC_TOMBSTONES: 'obsidian_sync_tombstones',
+  PODCAST_EPISODES: 'obsidian_solis_podcasts',
+  PODCAST_AUDIO_PREFIX: 'obsidian_podcast_audio_',
 };
 
 const LAST_OPENED_BOOK_LS_KEY = 'lunaris_last_opened_book_v1';
@@ -495,10 +497,11 @@ export async function saveNotificationsInbox(items: AppNotificationItem[]): Prom
   await set(KEYS.NOTIFICATIONS_INBOX, trimNotificationInbox(items));
 }
 
-// Sync Deletion Tombstones (prevents deleted books/highlights from resurrecting on Turso pull)
+// Sync Deletion Tombstones (prevents deleted books/highlights/podcasts from resurrecting on Turso pull)
 export interface SyncTombstones {
   deletedBookIds: Record<string, number>;
   deletedHighlightIds: Record<string, number>;
+  deletedPodcastIds?: Record<string, number>;
 }
 
 export async function getSyncTombstones(): Promise<SyncTombstones> {
@@ -506,6 +509,7 @@ export async function getSyncTombstones(): Promise<SyncTombstones> {
   return {
     deletedBookIds: stored?.deletedBookIds ? { ...stored.deletedBookIds } : {},
     deletedHighlightIds: stored?.deletedHighlightIds ? { ...stored.deletedHighlightIds } : {},
+    deletedPodcastIds: stored?.deletedPodcastIds ? { ...stored.deletedPodcastIds } : {},
   };
 }
 
@@ -525,12 +529,77 @@ export async function recordHighlightDeletionTombstone(highlightId: string): Pro
   await saveSyncTombstones(current);
 }
 
+export async function recordPodcastDeletionTombstone(episodeId: string): Promise<void> {
+  const current = await getSyncTombstones();
+  current.deletedPodcastIds = { ...(current.deletedPodcastIds || {}), [episodeId]: Date.now() };
+  await saveSyncTombstones(current);
+}
+
 export async function clearHighlightDeletionTombstone(highlightId: string): Promise<void> {
   const current = await getSyncTombstones();
   if (highlightId in current.deletedHighlightIds) {
     delete current.deletedHighlightIds[highlightId];
     await saveSyncTombstones(current);
   }
+}
+
+// Solis & Lunaris Podcast Episodes + Local WAV Audio Blobs
+export async function getPodcastEpisodes(): Promise<PodcastEpisode[]> {
+  const stored = await get<PodcastEpisode[]>(KEYS.PODCAST_EPISODES);
+  if (!Array.isArray(stored)) return [];
+  const allKeys = new Set((await keys()).map((k) => String(k)));
+  return stored
+    .map((ep) => ({
+      ...ep,
+      hasLocalAudio: allKeys.has(`${KEYS.PODCAST_AUDIO_PREFIX}${ep.id}`),
+    }))
+    .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+}
+
+export async function savePodcastEpisodes(episodes: PodcastEpisode[]): Promise<void> {
+  const stripped = episodes.map(({ hasLocalAudio: _h, ...rest }) => rest);
+  await set(KEYS.PODCAST_EPISODES, stripped);
+}
+
+export async function savePodcastEpisode(episode: PodcastEpisode): Promise<PodcastEpisode[]> {
+  const existing = await getPodcastEpisodes();
+  const next = [episode, ...existing.filter((e) => e.id !== episode.id)].sort(
+    (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+  );
+  await savePodcastEpisodes(next);
+  return next;
+}
+
+export async function deletePodcastEpisode(episodeId: string): Promise<PodcastEpisode[]> {
+  const existing = await getPodcastEpisodes();
+  const next = existing.filter((e) => e.id !== episodeId);
+  await savePodcastEpisodes(next);
+  await del(`${KEYS.PODCAST_AUDIO_PREFIX}${episodeId}`);
+  await recordPodcastDeletionTombstone(episodeId);
+  return next;
+}
+
+export async function savePodcastAudioBlob(episodeId: string, blob: Blob): Promise<void> {
+  try {
+    await set(`${KEYS.PODCAST_AUDIO_PREFIX}${episodeId}`, blob);
+  } catch {
+    const buf = await blob.arrayBuffer();
+    await set(`${KEYS.PODCAST_AUDIO_PREFIX}${episodeId}`, buf);
+  }
+}
+
+export async function getPodcastAudioBlob(episodeId: string): Promise<Blob | undefined> {
+  const stored = await get<Blob | ArrayBuffer>(`${KEYS.PODCAST_AUDIO_PREFIX}${episodeId}`);
+  if (!stored) return undefined;
+  if (stored instanceof Blob) {
+    return stored.type ? stored : stored.slice(0, stored.size, 'audio/wav');
+  }
+  return new Blob([stored], { type: 'audio/wav' });
+}
+
+export async function hasPodcastAudioBlob(episodeId: string): Promise<boolean> {
+  const allKeys = await keys();
+  return allKeys.includes(`${KEYS.PODCAST_AUDIO_PREFIX}${episodeId}`);
 }
 
 export async function replaceAllHighlights(highlights: BookHighlight[]): Promise<void> {

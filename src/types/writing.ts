@@ -175,3 +175,61 @@ export interface CraftPrescription {
 
 export type OracleMood = 'analytical' | 'reflective' | 'creative' | 'persuasive';
 export type OracleFormat = 'micro-essay' | 'vault-synthesis' | 'story-scene' | 'letter';
+
+// Shared Solis Audio Reflections & Lunaris Book Briefings (v0.5.0)
+export type PodcastAppOrigin = 'solis' | 'lunaris';
+
+export type PodcastFormat =
+  | 'deep-dive'
+  | 'solo-essay'
+  | 'socratic'
+  | 'previously-on'
+  | 'book-club';
+
+export type PodcastLength = 'short' | 'standard' | 'deep';
+
+export type PodcastSpeakerRole = 'hostA' | 'hostB';
+
+export interface PodcastTurn {
+  id: string;
+  speaker: PodcastSpeakerRole;
+  speakerName: string;
+  text: string;
+  /** Exact start offset in seconds when rendered to WAV */
+  startTime?: number;
+  /** Exact end offset in seconds when rendered to WAV */
+  endTime?: number;
+}
+
+export interface PodcastShowNotes {
+  coreThesis: string;
+  keyInsights: string[];
+  blindSpots: string[];
+  /** 2–3 selectable follow-up angles so the user picks the one they want */
+  followUpPrompts: string[];
+  /** Shown on Lunaris "Previously On..." episodes (e.g. "Spoiler-Free · Capped at Page 112 (48%)") */
+  spoilerCapLabel?: string;
+}
+
+export interface PodcastEpisode {
+  id: string;
+  appOrigin: PodcastAppOrigin;
+  title: string;
+  format: PodcastFormat;
+  length: PodcastLength;
+  sourceIds: string[];
+  sourceTitles: string[];
+  linkedHighlightIds: string[];
+  hostAVoice: string;
+  hostBVoice: string;
+  hostAName: string;
+  hostBName: string;
+  turns: PodcastTurn[];
+  showNotes: PodcastShowNotes;
+  durationSec?: number;
+  /** Transient local flag indicating an IndexedDB WAV blob exists on this device */
+  hasLocalAudio?: boolean;
+  engineUsed: 'ai-gemini' | 'ai-local' | 'heuristic';
+  createdAt: number;
+  updatedAt: number;
+}
