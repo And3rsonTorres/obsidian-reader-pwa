@@ -1314,7 +1314,7 @@ Include 2 high-impact rewrites.`;
                 why: String(r.why || 'Sharper rhythm & clarity'),
               }))
           : [],
-        model: res.model || 'gemini-2.5-flash',
+        model: res.model || 'gemini-4-hydrogen',
       });
     } catch (err) {
       console.warn('Solis AI Coach error:', err);

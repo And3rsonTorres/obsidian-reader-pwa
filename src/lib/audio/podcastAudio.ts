@@ -100,6 +100,8 @@ export async function synthesizePodcastWav(
   options: {
     onProgress?: (p: SynthesizeWavProgress) => void;
     signal?: AbortSignal;
+    /** When true (default for multi-turn episodes), tries native 1-call Gemini 3.8 multi-speaker TTS first, falling back to per-turn stitching if needed */
+    fastMultiSpeaker?: boolean;
   } = {}
 ): Promise<{ blob: Blob; durationSec: number; timedTurns: PodcastTurn[] }> {
   const cleanKey = apiKey.trim();
@@ -116,6 +118,67 @@ export async function synthesizePodcastWav(
       : undefined;
   if (!AudioCtx) {
     throw new Error('Web Audio API is unavailable in this browser.');
+  }
+
+  // Fast Multi-Speaker path: 1 expressive Gemini 3.8 TTS Interactions call for the whole episode
+  const useFastMulti = options.fastMultiSpeaker !== false && episode.turns.length > 1;
+  if (useFastMulti) {
+    try {
+      options.onProgress?.({
+        completedTurns: 0,
+        totalTurns: episode.turns.length,
+        statusMessage: `Synthesizing ${episode.turns.length}-turn multi-speaker dialogue via Gemini 3.8 TTS…`,
+      });
+      const multiRes = await fetch('/api/gemini/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          turns: episode.turns.map((t) => ({
+            speaker: t.speakerName,
+            voice: t.speaker === 'hostB' ? episode.hostBVoice : episode.hostAVoice,
+            text: t.text,
+          })),
+          userApiKey: cleanKey,
+        }),
+        signal: options.signal,
+      });
+
+      if (multiRes.ok) {
+        const rawBuf = await multiRes.arrayBuffer();
+        const blob = new Blob([rawBuf], { type: multiRes.headers.get('Content-Type') || 'audio/wav' });
+        const probeCtx = new AudioCtx();
+        let durationSec = 0;
+        try {
+          const decoded = await probeCtx.decodeAudioData(rawBuf.slice(0));
+          durationSec = Number(decoded.duration.toFixed(2));
+        } finally {
+          await probeCtx.close().catch(() => {});
+        }
+        // Distribute proportional turn timestamps across the unified audio duration
+        const totalChars = episode.turns.reduce((sum, t) => sum + Math.max(1, t.text.length), 0) || 1;
+        let cursor = 0;
+        const timedTurns: PodcastTurn[] = episode.turns.map((t) => {
+          const span = (Math.max(1, t.text.length) / totalChars) * durationSec;
+          const startTime = Number(cursor.toFixed(2));
+          cursor += span;
+          const endTime = Number(Math.min(durationSec, cursor).toFixed(2));
+          return { ...t, startTime, endTime };
+        });
+        options.onProgress?.({
+          completedTurns: episode.turns.length,
+          totalTurns: episode.turns.length,
+          statusMessage: 'Podcast audio ready!',
+        });
+        return { blob, durationSec, timedTurns };
+      }
+      if (multiRes.status === 401 || multiRes.status === 403) {
+        const errBody = await multiRes.json().catch(() => ({}));
+        throw new Error((errBody as { error?: string })?.error || 'Gemini API key rejected.');
+      }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') throw err;
+      // Fall through to per-turn WAV stitching for resilience
+    }
   }
 
   const audioCtx = new AudioCtx();

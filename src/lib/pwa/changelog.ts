@@ -9,11 +9,36 @@ export interface ChangelogRelease {
   }>;
 }
 
-export const CURRENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || '0.5.0';
-export const CURRENT_SW_CACHE = process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v0.5.0';
+export const CURRENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || '0.6.0';
+export const CURRENT_SW_CACHE = process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v0.6.0';
 export const LAST_SEEN_VERSION_KEY = 'lunaris_last_seen_version_v1';
 
 export const APP_CHANGELOG: readonly ChangelogRelease[] = [
+  {
+    version: '0.6.0',
+    date: 'December 2026',
+    headline: 'Gemini 4 Hydrogen, Multi-Speaker 3.8 TTS & Transcribe 1 Upgrade',
+    highlights: [
+      {
+        badge: 'Improved',
+        title: 'Migrated to @google/genai Interactions API + Gemini 4 Hydrogen',
+        detail:
+          'Upgraded all BYOK AI routes from legacy :generateContent REST calls to @google/genai >= 3.12 Interactions API with gemini-4-hydrogen (1M unified context) and gemini-3.5-flash-lite fallback, store: false privacy, optional SSE streaming, and zero deprecated gemini-2.5-* models.',
+      },
+      {
+        badge: 'New',
+        title: 'Fast Multi-Speaker Podcast TTS (Gemini 3.8 TTS)',
+        detail:
+          'Solis Deep Dives and Lunaris Book Club episodes now use native Gemini 3.8 speech_metadata multi-speaker dialogue synthesis (rendering in 1 expressive WAV call with per-turn fallback).',
+      },
+      {
+        badge: 'Improved',
+        title: 'Dedicated Gemini Transcribe 1 for Audiobooks + SW v0.6.0',
+        detail:
+          'Upgraded audiobook transcription to gemini-transcribe-1 (v1beta, 37% cheaper) with verbatim UTF-8 word timestamps and native speaker diarization, paired with version-matched SW cache lunaris-solis-v0.6.0.',
+      },
+    ],
+  },
   {
     version: '0.5.0',
     date: 'December 2026',

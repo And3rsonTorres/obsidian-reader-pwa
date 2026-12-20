@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { GoogleGenAI } from '@google/genai';
 import {
   applyApiSecurityHeaders,
   checkRateLimit,
@@ -7,21 +8,24 @@ import {
   validateByokGeminiKey,
 } from '@/lib/security/apiGuard';
 
-type GatewayKind = 'ai-studio' | 'vertex-express';
-
 const MODEL_CANDIDATES = [
-  'gemini-flash-latest',
+  'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
-  'gemini-3.6-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
 ] as const;
 
-function buildEndpointUrl(gateway: GatewayKind, model: string): string {
-  if (gateway === 'vertex-express') {
-    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
+type ThinkingLevel = 'low' | 'medium' | 'high';
+
+function extractHttpStatus(err: unknown): number {
+  if (err && typeof err === 'object') {
+    const rec = err as { status?: number; statusCode?: number; code?: number };
+    const code = rec.status ?? rec.statusCode ?? rec.code;
+    if (typeof code === 'number' && code >= 400 && code < 600) return code;
   }
-  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (/\b401\b|API_KEY_INVALID|UNAUTHENTICATED/i.test(msg)) return 401;
+  if (/\b403\b|PERMISSION_DENIED/i.test(msg)) return 403;
+  if (/\b429\b|RESOURCE_EXHAUSTED|RATE_LIMIT/i.test(msg)) return 429;
+  return 502;
 }
 
 export async function GET(request: NextRequest) {
@@ -34,6 +38,7 @@ export async function GET(request: NextRequest) {
       configured: false,
       mode: 'byok',
       model: MODEL_CANDIDATES[0],
+      api: 'interactions-v1',
     })
   );
 }
@@ -68,16 +73,11 @@ export async function POST(request: NextRequest) {
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
     const systemInstruction =
       typeof body?.systemInstruction === 'string' ? body.systemInstruction.trim().slice(0, 8_000) : '';
-    const responseMimeType =
-      body?.responseMimeType === 'application/json' ? 'application/json' : undefined;
-    const temperature =
-      typeof body?.temperature === 'number' && Number.isFinite(body.temperature)
-        ? Math.min(1.5, Math.max(0, body.temperature))
-        : 0.7;
-    const maxOutputTokens =
-      typeof body?.maxOutputTokens === 'number' && Number.isFinite(body.maxOutputTokens)
-        ? Math.min(4096, Math.max(128, Math.round(body.maxOutputTokens)))
-        : 1600;
+    const wantsJson = body?.responseMimeType === 'application/json';
+    const wantsStream = body?.stream === true && !wantsJson;
+    const rawLevel = body?.thinkingLevel;
+    const thinkingLevel: ThinkingLevel =
+      rawLevel === 'low' || rawLevel === 'medium' || rawLevel === 'high' ? rawLevel : 'low';
 
     if (!prompt) {
       return applyApiSecurityHeaders(
@@ -90,88 +90,88 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const payload: Record<string, unknown> = {
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: prompt }],
+    const ai = new GoogleGenAI({
+      apiKey: activeKey,
+      httpOptions: { timeout: 25_000 },
+    });
+
+    // Optional SSE streaming path for progressive answers (e.g. Ask-Book AI)
+    if (wantsStream) {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream({
+        async start(controller) {
+          try {
+            const events = await ai.interactions.create({
+              model: MODEL_CANDIDATES[0],
+              input: prompt,
+              ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
+              generation_config: {
+                thinking_level: thinkingLevel,
+                max_output_tokens: 32_768,
+              },
+              store: false,
+              stream: true,
+            });
+            for await (const ev of events) {
+              const e = ev as { event_type?: string; delta?: { type?: string; text?: string } };
+              if (e.event_type === 'content.delta' && e.delta?.type === 'text' && e.delta.text) {
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta: e.delta.text })}\n\n`));
+              }
+            }
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Stream error';
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: msg })}\n\n`));
+          } finally {
+            controller.close();
+          }
         },
-      ],
-      generationConfig: {
-        temperature,
-        maxOutputTokens,
-        ...(responseMimeType ? { responseMimeType } : {}),
-      },
-    };
-
-    if (systemInstruction) {
-      payload.systemInstruction = {
-        parts: [{ text: systemInstruction }],
-      };
+      });
+      return new NextResponse(stream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+          'Vary': 'Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site',
+        },
+      });
     }
 
-    const candidates: Array<{ gateway: GatewayKind; model: string }> = [];
-    for (const gateway of ['ai-studio', 'vertex-express'] as const) {
-      for (const model of MODEL_CANDIDATES) {
-        candidates.push({ gateway, model });
-      }
-    }
-
+    // Standard Interactions API call (no deprecated temperature/top_p/top_k; store: false for Pure BYOK privacy)
     let lastStatus = 502;
-    let skipAiStudio = false;
-    let skipVertexExpress = false;
-
-    for (const candidate of candidates) {
-      if (skipAiStudio && candidate.gateway === 'ai-studio') continue;
-      if (skipVertexExpress && candidate.gateway === 'vertex-express') continue;
-
-      const url = buildEndpointUrl(candidate.gateway, candidate.model);
-      let res: Response;
+    for (const model of MODEL_CANDIDATES) {
       try {
-        res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': activeKey,
+        const interaction = await ai.interactions.create({
+          model,
+          input: wantsJson
+            ? `${prompt}\n\nRespond with valid JSON only (no markdown fences).`
+            : prompt,
+          ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
+          generation_config: {
+            thinking_level: thinkingLevel,
+            // Gemini 4 Hydrogen shares one 1M window across input, thinking, and output; keep >= 32,768
+            max_output_tokens: 32_768,
           },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(15_000),
+          store: false,
         });
-      } catch {
-        lastStatus = 504;
-        continue;
-      }
 
-      if (res.ok) {
-        const data = await res.json();
-        const parts = data?.candidates?.[0]?.content?.parts;
-        const text = Array.isArray(parts)
-          ? parts
-              .map((p: { text?: string; thought?: boolean }) =>
-                !p?.thought && typeof p?.text === 'string' ? p.text : ''
-              )
-              .join('')
-              .trim()
-          : '';
+        const text = (interaction.output_text || '').trim();
         if (text) {
           return applyApiSecurityHeaders(
             NextResponse.json({
               text,
-              model: candidate.model,
-              gateway: candidate.gateway,
+              model,
+              gateway: 'ai-studio',
               engineUsed: 'gemini',
             })
           );
         }
-      }
-
-      lastStatus = res.status;
-      if (res.status === 401 || res.status === 403) {
-        if (candidate.gateway === 'ai-studio') skipAiStudio = true;
-        else skipVertexExpress = true;
-      }
-      if (res.status === 429) {
-        break;
+      } catch (err) {
+        lastStatus = extractHttpStatus(err);
+        if (lastStatus === 401 || lastStatus === 403 || lastStatus === 429) {
+          break;
+        }
       }
     }
 

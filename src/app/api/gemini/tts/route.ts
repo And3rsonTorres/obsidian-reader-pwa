@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { GoogleGenAI } from '@google/genai';
 import {
   applyApiSecurityHeaders,
   checkRateLimit,
@@ -6,13 +7,16 @@ import {
   getClientIp,
   validateByokGeminiKey,
 } from '@/lib/security/apiGuard';
+import { buildTtsInteractionsPayload, SpeechTurnInput } from '@/lib/ai/geminiHelpers';
 
-type GatewayKind = 'ai-studio' | 'vertex-express';
-type SchemaVariant = 'v38-voice' | 'prebuilt-voice';
-
-const TTS_MODELS = [
+const SINGLE_TTS_MODELS = [
   'gemini-3.8-flash-lite-tts',
   'gemini-3.8-flash-tts',
+] as const;
+
+const MULTI_SPEAKER_TTS_MODELS = [
+  'gemini-3.8-flash-tts',
+  'gemini-3.8-flash-lite-tts',
 ] as const;
 
 const ALLOWED_VOICES = new Set([
@@ -28,39 +32,32 @@ const ALLOWED_VOICES = new Set([
   'Algieba',
 ]);
 
-function buildEndpointUrl(gateway: GatewayKind, model: string): string {
-  if (gateway === 'vertex-express') {
-    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
-  }
-  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-}
-
 /**
- * Wrap raw 16-bit signed little-endian PCM bytes in a standard 44-byte RIFF WAV header
- * when upstream returns headerless audio/L16 or audio/pcm so HTML5 <audio> plays natively everywhere.
+ * Defensive RIFF WAV header wrapper ONLY if upstream returns headerless audio/l16 or audio/pcm.
+ * Gemini 3.8 TTS unary Interactions requests default to standard `audio/wav`.
  */
-function ensureWavBuffer(rawBytes: Buffer, mimeType: string): Buffer {
+function ensureWavBuffer(rawBuffer: Buffer, mimeType: string): Buffer {
   if (
-    rawBytes.length >= 12 &&
-    rawBytes.toString('ascii', 0, 4) === 'RIFF' &&
-    rawBytes.toString('ascii', 8, 12) === 'WAVE'
+    rawBuffer.length >= 12 &&
+    rawBuffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    rawBuffer.subarray(8, 12).toString('ascii') === 'WAVE'
   ) {
-    return rawBytes;
+    return rawBuffer;
   }
 
-  const rateMatch = /rate=(\d+)/i.exec(mimeType);
-  const sampleRate = rateMatch ? Math.max(8000, Math.min(48000, parseInt(rateMatch[1], 10))) : 24000;
+  const rateMatch = mimeType.match(/rate=(\d+)/i);
+  const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
   const numChannels = 1;
   const bitsPerSample = 16;
   const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
   const blockAlign = (numChannels * bitsPerSample) / 8;
-  const dataSize = rawBytes.length;
+  const dataSize = rawBuffer.length;
 
   const header = Buffer.alloc(44);
-  header.write('RIFF', 0, 'ascii');
+  header.write('RIFF', 0, 4, 'ascii');
   header.writeUInt32LE(36 + dataSize, 4);
-  header.write('WAVE', 8, 'ascii');
-  header.write('fmt ', 12, 'ascii');
+  header.write('WAVE', 8, 4, 'ascii');
+  header.write('fmt ', 12, 4, 'ascii');
   header.writeUInt32LE(16, 16);
   header.writeUInt16LE(1, 20);
   header.writeUInt16LE(numChannels, 22);
@@ -68,32 +65,23 @@ function ensureWavBuffer(rawBytes: Buffer, mimeType: string): Buffer {
   header.writeUInt32LE(byteRate, 28);
   header.writeUInt16LE(blockAlign, 32);
   header.writeUInt16LE(bitsPerSample, 34);
-  header.write('data', 36, 'ascii');
+  header.write('data', 36, 4, 'ascii');
   header.writeUInt32LE(dataSize, 40);
 
-  return Buffer.concat([header, rawBytes]);
+  return Buffer.concat([header, rawBuffer]);
 }
 
-function buildPayload(text: string, voice: string, variant: SchemaVariant): Record<string, unknown> {
-  const voiceConfig =
-    variant === 'v38-voice'
-      ? { voice }
-      : { prebuiltVoiceConfig: { voiceName: voice } };
-
-  return {
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text }],
-      },
-    ],
-    generationConfig: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig,
-      },
-    },
-  };
+function extractHttpStatus(err: unknown): number {
+  if (err && typeof err === 'object') {
+    const rec = err as { status?: number; statusCode?: number; code?: number };
+    const code = rec.status ?? rec.statusCode ?? rec.code;
+    if (typeof code === 'number' && code >= 400 && code < 600) return code;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (/\b401\b|API_KEY_INVALID|UNAUTHENTICATED/i.test(msg)) return 401;
+  if (/\b403\b|PERMISSION_DENIED/i.test(msg)) return 403;
+  if (/\b429\b|RESOURCE_EXHAUSTED|RATE_LIMIT/i.test(msg)) return 429;
+  return 502;
 }
 
 export async function POST(request: NextRequest) {
@@ -123,85 +111,104 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const rawText = typeof body?.text === 'string' ? body.text.trim() : '';
-    const requestedVoice = typeof body?.voice === 'string' ? body.voice.trim() : 'Kore';
-    const voice = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : 'Kore';
-
-    if (!rawText) {
-      return applyApiSecurityHeaders(
-        NextResponse.json({ error: 'Text is required for TTS synthesis.' }, { status: 400 })
-      );
-    }
-    if (rawText.length > 2000) {
-      return applyApiSecurityHeaders(
-        NextResponse.json({ error: 'TTS segment exceeds 2,000 character limit.' }, { status: 413 })
-      );
-    }
-
-    const candidates: Array<{ gateway: GatewayKind; model: string; variant: SchemaVariant }> = [];
-    for (const gateway of ['ai-studio', 'vertex-express'] as const) {
-      for (const model of TTS_MODELS) {
-        for (const variant of ['v38-voice', 'prebuilt-voice'] as const) {
-          candidates.push({ gateway, model, variant });
-        }
+    // Support both single-turn `{ text, voice, style }` and native multi-speaker `{ turns: [...] }`
+    const rawTurns: SpeechTurnInput[] = [];
+    if (Array.isArray(body?.turns) && body.turns.length > 0) {
+      let totalChars = 0;
+      for (const t of body.turns.slice(0, 24)) {
+        const text = typeof t?.text === 'string' ? t.text.trim() : '';
+        if (!text) continue;
+        totalChars += text.length;
+        rawTurns.push({
+          speaker: typeof t?.speaker === 'string' && t.speaker.trim() ? t.speaker.trim() : 'Host',
+          voice: typeof t?.voice === 'string' && ALLOWED_VOICES.has(t.voice.trim()) ? t.voice.trim() : 'Kore',
+          text,
+          style: typeof t?.style === 'string' ? t.style.trim() : undefined,
+        });
       }
+      if (totalChars > 12_000) {
+        return applyApiSecurityHeaders(
+          NextResponse.json({ error: 'Multi-speaker TTS script exceeds 12,000 character limit.' }, { status: 413 })
+        );
+      }
+    } else {
+      const rawText = typeof body?.text === 'string' ? body.text.trim() : '';
+      const requestedVoice = typeof body?.voice === 'string' ? body.voice.trim() : 'Kore';
+      const voice = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : 'Kore';
+      const speaker = typeof body?.speaker === 'string' && body.speaker.trim() ? body.speaker.trim() : 'Narrator';
+      const style = typeof body?.style === 'string' ? body.style.trim() : undefined;
+
+      if (!rawText) {
+        return applyApiSecurityHeaders(
+          NextResponse.json({ error: 'Text is required for TTS synthesis.' }, { status: 400 })
+        );
+      }
+      if (rawText.length > 2000) {
+        return applyApiSecurityHeaders(
+          NextResponse.json({ error: 'TTS segment exceeds 2,000 character limit.' }, { status: 413 })
+        );
+      }
+      rawTurns.push({ speaker, voice, text: rawText, style });
     }
+
+    if (rawTurns.length === 0) {
+      return applyApiSecurityHeaders(
+        NextResponse.json({ error: 'At least one non-empty speech turn is required.' }, { status: 400 })
+      );
+    }
+
+    const isMultiSpeaker = new Set(rawTurns.map((t) => t.speaker)).size > 1 || rawTurns.length > 1;
+    const { input, speechConfig } = buildTtsInteractionsPayload(rawTurns, ALLOWED_VOICES);
+    const models = isMultiSpeaker ? MULTI_SPEAKER_TTS_MODELS : SINGLE_TTS_MODELS;
+
+    const ai = new GoogleGenAI({
+      apiKey: activeKey,
+      httpOptions: { timeout: isMultiSpeaker ? 60_000 : 25_000 },
+    });
 
     let lastStatus = 502;
-    let skipAiStudio = false;
+    for (const model of models) {
+      try {
+        const interaction = await ai.interactions.create({
+          model,
+          input,
+          response_modalities: ['audio'],
+          generation_config: {
+            speech_config: speechConfig,
+          },
+          store: false,
+        });
 
-    for (const candidate of candidates) {
-      if (skipAiStudio && candidate.gateway === 'ai-studio') continue;
+        const audio = interaction.output_audio;
+        if (audio?.data) {
+          const mimeType = String(audio.mime_type || 'audio/wav');
+          const rawBuffer = Buffer.from(audio.data, 'base64');
+          const isCompressed =
+            mimeType.includes('mpeg') ||
+            mimeType.includes('mp3') ||
+            mimeType.includes('ogg') ||
+            mimeType.includes('mp4');
 
-      const res = await fetch(buildEndpointUrl(candidate.gateway, candidate.model), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': activeKey,
-        },
-        body: JSON.stringify(buildPayload(rawText, voice, candidate.variant)),
-      });
+          const finalBuffer = isCompressed ? rawBuffer : ensureWavBuffer(rawBuffer, mimeType);
+          const finalMime = isCompressed ? mimeType : 'audio/wav';
 
-      if (res.ok) {
-        const data = await res.json();
-        const parts = data?.candidates?.[0]?.content?.parts;
-        if (Array.isArray(parts)) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const audioPart = parts.find((p: any) => p?.inlineData?.data);
-          if (audioPart?.inlineData?.data) {
-            const mimeType = String(audioPart.inlineData.mimeType || 'audio/wav');
-            const rawBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
-            const isCompressed =
-              mimeType.includes('mpeg') ||
-              mimeType.includes('mp3') ||
-              mimeType.includes('ogg') ||
-              mimeType.includes('mp4');
-
-            const finalBuffer = isCompressed ? rawBuffer : ensureWavBuffer(rawBuffer, mimeType);
-            const finalMime = isCompressed ? mimeType : 'audio/wav';
-
-            const audioRes = new NextResponse(new Uint8Array(finalBuffer), {
-              status: 200,
-              headers: {
-                'Content-Type': finalMime,
-                'Cache-Control': 'private, max-age=300',
-                'Cross-Origin-Resource-Policy': 'same-origin',
-                'Vary': 'Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site',
-                'X-Lunaris-Tts-Model': candidate.model,
-                'X-Lunaris-Tts-Voice': voice,
-              },
-            });
-            return audioRes;
-          }
+          return new NextResponse(new Uint8Array(finalBuffer), {
+            status: 200,
+            headers: {
+              'Content-Type': finalMime,
+              'Cache-Control': 'private, max-age=300',
+              'Cross-Origin-Resource-Policy': 'same-origin',
+              'Vary': 'Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site',
+              'X-Lunaris-Tts-Model': model,
+              'X-Lunaris-Tts-Voice': speechConfig.map((s) => s.voice).join(','),
+            },
+          });
         }
-      }
-
-      lastStatus = res.status;
-      if (candidate.gateway === 'ai-studio' && (res.status === 401 || res.status === 403)) {
-        skipAiStudio = true;
-      }
-      if (res.status === 429) {
-        break;
+      } catch (err) {
+        lastStatus = extractHttpStatus(err);
+        if (lastStatus === 401 || lastStatus === 403 || lastStatus === 429) {
+          break;
+        }
       }
     }
 
