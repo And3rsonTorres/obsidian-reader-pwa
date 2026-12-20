@@ -109,7 +109,8 @@ self.onmessage = async (e: MessageEvent) => {
     chunkBuffer,
     saltBytes,
     ivBytes,
-    aadString
+    aadString,
+    chunkVersion
   } = e.data;
 
   try {
@@ -164,7 +165,9 @@ self.onmessage = async (e: MessageEvent) => {
         const salt = new Uint8Array(saltBytes);
         // Always generate a fresh 12-byte IV per chunk (never reuse iv + key)
         const iv = self.crypto.getRandomValues(new Uint8Array(12));
-        const key = await deriveKeyCached(passphrase, salt);
+        const ver = typeof chunkVersion === 'number' ? chunkVersion : 2;
+        const iterations = ver >= 2 ? PBKDF2_ITERATIONS_V2 : PBKDF2_ITERATIONS_V1;
+        const key = await deriveKeyCached(passphrase, salt, iterations);
         const additionalData = new TextEncoder().encode(aadString || '');
 
         const cipherBuffer = await self.crypto.subtle.encrypt(
@@ -183,7 +186,8 @@ self.onmessage = async (e: MessageEvent) => {
             id,
             ciphertextBuffer: cipherBuffer,
             ivBuffer: iv.buffer,
-            saltBuffer: salt.buffer
+            saltBuffer: salt.buffer,
+            chunkVersion: ver
           },
           [cipherBuffer, iv.buffer, salt.buffer]
         );
@@ -193,7 +197,9 @@ self.onmessage = async (e: MessageEvent) => {
       case 'DECRYPT_CHUNK': {
         const salt = new Uint8Array(saltBytes);
         const iv = new Uint8Array(ivBytes);
-        const key = await deriveKeyCached(passphrase, salt);
+        const ver = typeof chunkVersion === 'number' ? chunkVersion : 1;
+        const iterations = ver >= 2 ? PBKDF2_ITERATIONS_V2 : PBKDF2_ITERATIONS_V1;
+        const key = await deriveKeyCached(passphrase, salt, iterations);
         const additionalData = new TextEncoder().encode(aadString || '');
 
         const plainBuffer = await self.crypto.subtle.decrypt(

@@ -94,10 +94,12 @@ function hardenSanitizedContainer(container: HTMLElement, profile: SanitizerProf
 
   const anchors = container.querySelectorAll('a');
   anchors.forEach((a) => {
-    const href = a.getAttribute('href') || '';
-    if (!isSafeHref(href)) {
+    const rawHref = a.getAttribute('href') || '';
+    const normHref = rawHref.trim().toLowerCase();
+    if (!isSafeHref(rawHref)) {
       a.removeAttribute('href');
-    } else if (href.startsWith('http://') || href.startsWith('https://')) {
+    } else if (normHref.startsWith('http://') || normHref.startsWith('https://')) {
+      a.setAttribute('href', rawHref.trim());
       a.setAttribute('target', '_blank');
       a.setAttribute('rel', 'noopener noreferrer');
     }

@@ -11,6 +11,7 @@ import { EpubReader } from './EpubReader';
 import { PdfReader } from './PdfReader';
 import { ComicReader } from './ComicReader';
 import { AudioBookPlayer } from './AudioBookPlayer';
+import type { ReaderJumpTarget } from './HighlightPreviewPill';
 
 interface ActiveReaderProps {
   book: Book;
@@ -53,6 +54,8 @@ interface ActiveReaderProps {
   cloudDownloadPercent?: number | null;
   onManageSeries?: (book: Book) => void;
   onAudioSleepTimerFinished?: (book: Book, minutes: number) => void;
+  /** Non-destructive highlight preview target (PDF page / EPUB chapter) */
+  jumpTarget?: ReaderJumpTarget | null;
 }
 
 export const ActiveReader: React.FC<ActiveReaderProps> = ({
@@ -89,7 +92,8 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
   isLoadingBookContent = false,
   cloudDownloadPercent = null,
   onManageSeries,
-  onAudioSleepTimerFinished
+  onAudioSleepTimerFinished,
+  jumpTarget = null
 }) => {
   // Ordered list of all connected parts in the same series
   const seriesParts = useMemo(() => {
@@ -186,6 +190,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         onReuploadEpub={onReuploadEpub}
         onOpenAskAi={onOpenAskAi}
         onReflectInSolis={onReflectInSolis}
+        jumpTarget={jumpTarget}
       />
     );
   }
@@ -215,6 +220,7 @@ export const ActiveReader: React.FC<ActiveReaderProps> = ({
         onReuploadPdf={onReuploadPdf}
         onOpenAskAi={onOpenAskAi}
         onReflectInSolis={onReflectInSolis}
+        jumpTarget={jumpTarget}
       />
     );
   }

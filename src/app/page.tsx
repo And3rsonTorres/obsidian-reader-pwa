@@ -122,9 +122,16 @@ import {
   saveLastOpenedBook,
   clearLastOpenedBook,
   clearAllData as dbClearAllData,
+  getSyncTombstones,
+  saveSyncTombstones,
+  recordBookDeletionTombstone,
+  recordHighlightDeletionTombstone,
+  clearHighlightDeletionTombstone,
+  replaceAllHighlights as dbReplaceAllHighlights,
   defaultSettings
 } from '@/lib/storage/idb';
 import { deleteNoteEverywhere, deleteWritingEntryEverywhere } from '@/lib/vault/noteMutations';
+import type { ReaderJumpTarget } from '@/components/readers/HighlightPreviewPill';
 import { pickVaultDirectory, readMarkdownFilesFromDir, writeMarkdownFileToDir } from '@/lib/storage/fsa';
 import { DEMO_BOOKS, DEMO_NOTES, DEMO_TRANSCRIPT, getDemoEpubKafka } from '@/lib/demoData';
 import type { ParsedEpub } from '@/lib/parsers/epubParser';
@@ -171,6 +178,8 @@ import {
   getSyncedBookIdsFromTurso,
   syncWritingStateToTurso,
   fetchWritingStateFromTurso,
+  deleteBookFromTurso,
+  deleteHighlightFromTurso,
   decodeDirectSyncCode,
   MANAGED_TURSO_URL
 } from '@/lib/turso/tursoClient';
@@ -260,6 +269,7 @@ function ObsidianReaderWorkspace() {
   const autoWisdomRanRef = useRef<Set<string>>(new Set());
   const [isLoaded, setIsLoaded] = useState(false);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
+  const [readerJumpTarget, setReaderJumpTarget] = useState<ReaderJumpTarget | null>(null);
   const clearSlateDialogRef = React.useRef<HTMLDialogElement>(null);
 
   // 4-Hub Architecture & View Selection
@@ -538,9 +548,10 @@ function ObsidianReaderWorkspace() {
     });
   }, []);
 
-  // Non-blocking background cover/metadata enrichment (deduplicated per series, 4s timeout)
+  // Non-blocking background cover/metadata enrichment (opt-in only; deduplicated per series, 4s timeout)
   const enqueueBackgroundEnrichment = useCallback(async (targetBooks: Book[]) => {
     if (targetBooks.length === 0) return;
+    if (settingsRef.current.allowExternalMetadataLookup !== true) return;
 
     // Group by series key so a 20-part audiobook only enriches 1 representative query
     const remaining = [...targetBooks];
@@ -1167,13 +1178,41 @@ function ObsidianReaderWorkspace() {
     };
 
     const timer = window.setTimeout(runCheck, 1500);
+    const interval = window.setInterval(runCheck, 60_000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') runCheck();
     };
     document.addEventListener('visibilitychange', onVisible);
+
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type !== 'LUNARIS_NOTIFICATION_NAVIGATE' || typeof event.data.url !== 'string') return;
+      try {
+        const parsed = new URL(event.data.url, window.location.origin);
+        const view = parsed.searchParams.get('view');
+        if (view === 'highlights') {
+          setPrimaryHub('vault');
+          setActiveView('highlights');
+        } else if (view === 'inspirations') {
+          setPrimaryHub('growth');
+          setActiveView('inspirations');
+        } else if (view === 'flashcards') {
+          setPrimaryHub('growth');
+          setActiveView('flashcards');
+        } else if (view === 'habits') {
+          setPrimaryHub('growth');
+          setActiveView('habits');
+        }
+      } catch {
+        // ignore invalid URL
+      }
+    };
+    navigator.serviceWorker?.addEventListener('message', onSwMessage);
+
     return () => {
       window.clearTimeout(timer);
+      window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
+      navigator.serviceWorker?.removeEventListener('message', onSwMessage);
     };
   }, [isLoaded, books, allHighlights, cards, habitLogs, habitStats, settings.notifications]);
 
@@ -1336,8 +1375,14 @@ function ObsidianReaderWorkspace() {
   }, []);
 
   // Clear all data (Clean Slate)
-  const handleClearAll = useCallback(async () => {
-    await dbClearAllData();
+  const handleClearAll = useCallback(async (options?: { includeCredentials?: boolean }) => {
+    const includeCredentials = options?.includeCredentials ?? false;
+    await dbClearAllData({ includeCredentials });
+    if (includeCredentials) {
+      setSettings(await getSettings());
+      setIsTursoConnected(false);
+    }
+    setDirHandle(null);
     setBooks([]);
     setNotes([]);
     setHighlights([]);
@@ -1484,6 +1529,7 @@ function ObsidianReaderWorkspace() {
     }
     const now = Date.now();
     const touchedBook: Book = { ...book, lastReadAt: now };
+    setReaderJumpTarget(null);
     setAutoPlayNextAudio(autoPlayAudio);
     setSelectedBook(touchedBook);
     selectedBookRef.current = touchedBook;
@@ -1532,6 +1578,22 @@ function ObsidianReaderWorkspace() {
       setIsLeftSidebarOpen(false);
     }
   }, [activeView]);
+
+  // Open a book at a highlight WITHOUT overwriting the saved reading position.
+  // The reader shows a "Return to … / Stay here" pill and suppresses progress saves until the user chooses.
+  const handleOpenBookAtLocation = useCallback(
+    (book: Book, loc: { page?: number; chapterIndex?: number; highlightId?: string }) => {
+      handleSelectBook(book);
+      const page = book.format === 'pdf' && loc.page && loc.page > 0 ? loc.page : undefined;
+      const chapterIndex =
+        book.format === 'epub' && typeof loc.chapterIndex === 'number' && loc.chapterIndex >= 0
+          ? loc.chapterIndex
+          : undefined;
+      if (page === undefined && chapterIndex === undefined) return;
+      setReaderJumpTarget({ bookId: book.id, page, chapterIndex, highlightId: loc.highlightId, nonce: Date.now() });
+    },
+    [handleSelectBook]
+  );
 
   // Toggle Zen Immersive Read-Only Mode (Content-First, No Split Screen)
   const toggleImmersiveReading = useCallback((enable?: boolean) => {
@@ -1636,9 +1698,14 @@ function ObsidianReaderWorkspace() {
     setSelectedNote(curr => (curr?.id === noteId ? fallback : curr));
   }, [notes]);
 
-  // Delete Book
+  // Delete Book (local IndexedDB + tombstone + best-effort Turso deletion)
   const handleDeleteBook = useCallback(async (bookId: string) => {
     await dbDeleteBook(bookId);
+    await recordBookDeletionTombstone(bookId);
+    const { tursoUrl, tursoAuthToken } = settingsRef.current;
+    if (tursoUrl?.trim() && tursoAuthToken?.trim()) {
+      void deleteBookFromTurso(getTursoClient(tursoUrl.trim(), tursoAuthToken.trim()), bookId).catch(() => {});
+    }
     const updated = connectSeriesEpisodes(booksRef.current.filter(b => b.id !== bookId));
     setBooks(updated);
     await saveBooksList(updated);
@@ -1770,6 +1837,11 @@ function ObsidianReaderWorkspace() {
     const activeBookId = selectedBookRef.current?.id;
     if (!activeBookId) return;
     await dbDeleteHighlight(activeBookId, highlightId);
+    await recordHighlightDeletionTombstone(highlightId);
+    const { tursoUrl, tursoAuthToken } = settingsRef.current;
+    if (tursoUrl?.trim() && tursoAuthToken?.trim()) {
+      void deleteHighlightFromTurso(getTursoClient(tursoUrl.trim(), tursoAuthToken.trim()), highlightId).catch(() => {});
+    }
     setHighlights(prev => prev.filter(h => h.id !== highlightId));
     setAllHighlights(prev => prev.filter(h => h.id !== highlightId));
   }, []);
@@ -1777,12 +1849,18 @@ function ObsidianReaderWorkspace() {
   // Delete or restore any highlight by explicit bookId (used by Commonplace Highlights Hub)
   const handleDeleteHighlightByBook = useCallback(async (bookId: string, highlightId: string) => {
     await dbDeleteHighlight(bookId, highlightId);
+    await recordHighlightDeletionTombstone(highlightId);
+    const { tursoUrl, tursoAuthToken } = settingsRef.current;
+    if (tursoUrl?.trim() && tursoAuthToken?.trim()) {
+      void deleteHighlightFromTurso(getTursoClient(tursoUrl.trim(), tursoAuthToken.trim()), highlightId).catch(() => {});
+    }
     setHighlights(prev => prev.filter(h => h.id !== highlightId));
     setAllHighlights(prev => prev.filter(h => h.id !== highlightId));
   }, []);
 
   const handleRestoreHighlight = useCallback(async (hl: BookHighlight) => {
     await dbSaveHighlight(hl);
+    await clearHighlightDeletionTombstone(hl.id);
     setAllHighlights(prev => [hl, ...prev.filter(h => h.id !== hl.id)]);
     if (selectedBookRef.current?.id === hl.bookId) {
       setHighlights(prev => [hl, ...prev.filter(h => h.id !== hl.id)]);
@@ -1790,7 +1868,7 @@ function ObsidianReaderWorkspace() {
   }, []);
 
   // AI Automatic & On-Demand Book Wisdom Handlers
-  const handleGenerateWisdomForBook = useCallback(async (targetBook: Book) => {
+  const handleGenerateWisdomForBook = useCallback(async (targetBook: Book): Promise<string> => {
     setIsGeneratingWisdom(true);
     try {
       const generated = await synthesizeBookWisdoms(targetBook, {
@@ -1801,29 +1879,46 @@ function ObsidianReaderWorkspace() {
         existingHeadlines: wisdomStateRef.current.items.map((w) => w.headline),
       });
       if (generated.length > 0) {
+        const now = Date.now();
         const nextState: WisdomState = {
           ...wisdomStateRef.current,
           items: [...generated, ...wisdomStateRef.current.items],
           suppressedBookIds: wisdomStateRef.current.suppressedBookIds.filter((id) => id !== targetBook.id),
           generatedBookIds: Array.from(new Set([...wisdomStateRef.current.generatedBookIds, targetBook.id])),
+          unsuppressedBookAt: {
+            ...(wisdomStateRef.current.unsuppressedBookAt || {}),
+            [targetBook.id]: now,
+          },
         };
         wisdomStateRef.current = nextState;
         setWisdomState(nextState);
         await dbSaveWisdomState(nextState);
+        return `Added ${generated.length} new wisdom card${generated.length === 1 ? '' : 's'} from "${targetBook.title}".`;
       }
+      return `No new unique insights available for "${targetBook.title}". Add more highlights or configure a Gemini API key in Settings for fresh AI cards.`;
     } finally {
       setIsGeneratingWisdom(false);
     }
   }, [allHighlights, writingEntries]);
 
-  const handleGenerateAutoWisdomBatch = useCallback(async () => {
+  const handleGenerateAutoWisdomBatch = useCallback(async (): Promise<string> => {
     setIsGeneratingWisdom(true);
     try {
+      const suppressedSet = new Set(wisdomStateRef.current.suppressedBookIds);
       let eligible = selectBooksEligibleForAutoWisdom(books, allHighlights, wisdomStateRef.current, 3);
       if (eligible.length === 0 && books.length > 0) {
-        eligible = [...books].sort((a, b) => (b.lastReadAt || 0) - (a.lastReadAt || 0)).slice(0, 2);
+        eligible = [...books]
+          .filter((b) => b.id && b.title?.trim() && !suppressedSet.has(b.id))
+          .sort((a, b) => (b.lastReadAt || 0) - (a.lastReadAt || 0))
+          .slice(0, 2);
+      }
+      if (eligible.length === 0) {
+        return books.length === 0
+          ? 'Add a book to your library first to generate wisdom cards.'
+          : 'All books in your library are currently suppressed from auto-scan. Pick a specific book above and tap "Generate More" to re-enable it.';
       }
       let nextState = wisdomStateRef.current;
+      let totalAdded = 0;
       for (const b of eligible) {
         const generated = await synthesizeBookWisdoms(b, {
           apiKey: settingsRef.current.geminiApiKey,
@@ -1833,6 +1928,7 @@ function ObsidianReaderWorkspace() {
           existingHeadlines: nextState.items.map((w) => w.headline),
         });
         if (generated.length > 0) {
+          totalAdded += generated.length;
           nextState = {
             ...nextState,
             items: [...generated, ...nextState.items],
@@ -1843,6 +1939,10 @@ function ObsidianReaderWorkspace() {
       wisdomStateRef.current = nextState;
       setWisdomState(nextState);
       await dbSaveWisdomState(nextState);
+      if (totalAdded > 0) {
+        return `Synthesized ${totalAdded} new wisdom card${totalAdded === 1 ? '' : 's'} from your library.`;
+      }
+      return 'All eligible books already have their offline wisdom cards. Add new highlights or set a Gemini API key in Settings to generate fresh cards.';
     } finally {
       setIsGeneratingWisdom(false);
     }
@@ -1850,6 +1950,7 @@ function ObsidianReaderWorkspace() {
 
   const handleDeleteWisdom = useCallback((item: HeadwayInspiration) => {
     const prev = wisdomStateRef.current;
+    const now = Date.now();
     const nextState: WisdomState = {
       ...prev,
       items: prev.items.filter((w) => w.id !== item.id),
@@ -1857,6 +1958,10 @@ function ObsidianReaderWorkspace() {
       suppressedBookIds: item.bookId
         ? Array.from(new Set([...prev.suppressedBookIds, item.bookId]))
         : prev.suppressedBookIds,
+      deletedAt: { ...(prev.deletedAt || {}), [item.id]: now },
+      suppressedBookAt: item.bookId
+        ? { ...(prev.suppressedBookAt || {}), [item.bookId]: now }
+        : prev.suppressedBookAt,
     };
     wisdomStateRef.current = nextState;
     setWisdomState(nextState);
@@ -1872,9 +1977,15 @@ function ObsidianReaderWorkspace() {
   const handleRestoreWisdomStarters = useCallback(() => {
     const starterIds = new Set(HEADWAY_INSPIRATIONS.map((s) => s.id));
     const prev = wisdomStateRef.current;
+    const now = Date.now();
+    const nextRestoredAt: Record<string, number> = { ...(prev.restoredAt || {}) };
+    starterIds.forEach((id) => {
+      nextRestoredAt[id] = now;
+    });
     const nextState: WisdomState = {
       ...prev,
       deletedIds: prev.deletedIds.filter((id) => !starterIds.has(id)),
+      restoredAt: nextRestoredAt,
       showStarters: true,
     };
     wisdomStateRef.current = nextState;
@@ -2307,6 +2418,13 @@ function ObsidianReaderWorkspace() {
     try {
       const client = getTursoClient(url, token);
       await initTursoSchema(client);
+      const localTombstones = await getSyncTombstones();
+      for (const deletedBookId of Object.keys(localTombstones.deletedBookIds)) {
+        await deleteBookFromTurso(client, deletedBookId).catch(() => {});
+      }
+      for (const deletedHighlightId of Object.keys(localTombstones.deletedHighlightIds)) {
+        await deleteHighlightFromTurso(client, deletedHighlightId).catch(() => {});
+      }
       const noteCount = await syncNotesToTurso(client, notes, passphrase);
       const bookCount = await syncBooksToTurso(client, books, passphrase);
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogs), passphrase);
@@ -2318,6 +2436,7 @@ function ObsidianReaderWorkspace() {
           profile: writingProfile,
           wisdom: wisdomStateRef.current,
           notifications: settingsRef.current.notifications,
+          tombstones: localTombstones,
         },
         passphrase
       );
@@ -2376,8 +2495,16 @@ function ObsidianReaderWorkspace() {
         fetchWritingStateFromTurso(client, passphrase)
       ]);
 
+      const localTombstones = await getSyncTombstones();
+      const mergedTombstones = {
+        deletedBookIds: { ...localTombstones.deletedBookIds, ...(pulledWriting?.tombstones?.deletedBookIds || {}) },
+        deletedHighlightIds: { ...localTombstones.deletedHighlightIds, ...(pulledWriting?.tombstones?.deletedHighlightIds || {}) },
+      };
+      await saveSyncTombstones(mergedTombstones);
+
+      const liveBooks = pulledBooks.filter(b => !(b.id in mergedTombstones.deletedBookIds));
       const flaggedBooks = connectSeriesEpisodes(
-        pulledBooks.map(b => ({
+        liveBooks.map(b => ({
           ...b,
           cloudSyncStatus: syncedBookIds.has(b.id) ? ('synced' as const) : b.cloudSyncStatus || 'local',
           cloudSyncProgress: syncedBookIds.has(b.id) ? 100 : b.cloudSyncProgress
@@ -2390,9 +2517,13 @@ function ObsidianReaderWorkspace() {
       setNotes(pulledNotes);
       setBooks(flaggedBooks);
 
-      if (pulledHighlights.length > 0) {
-        for (const h of pulledHighlights) await dbSaveHighlight(h);
-        setAllHighlights(pulledHighlights);
+      const liveHighlights = pulledHighlights.filter(
+        h => !(h.id in mergedTombstones.deletedHighlightIds) && !(h.bookId in mergedTombstones.deletedBookIds)
+      );
+      await dbReplaceAllHighlights(liveHighlights);
+      setAllHighlights(liveHighlights);
+      if (selectedBookRef.current) {
+        setHighlights(liveHighlights.filter(h => h.bookId === selectedBookRef.current?.id));
       }
 
       const habitMap: Record<string, HabitDayLog> = {};
@@ -3716,12 +3847,11 @@ function ObsidianReaderWorkspace() {
                         setActiveView('highlights');
                       }}
                       onOpenBook={(book, quote) => {
-                        if (quote?.pageNumber && book.format === 'pdf') {
-                          const withPage = { ...book, currentPage: quote.pageNumber };
-                          handleSelectBook(withPage);
-                        } else {
-                          handleSelectBook(book);
-                        }
+                        handleOpenBookAtLocation(book, {
+                          page: quote?.pageNumber,
+                          chapterIndex: quote?.chapterIndex,
+                          highlightId: quote?.highlightId
+                        });
                       }}
                       onReflectInSolis={handleReflectInSolis}
                     />
@@ -4089,6 +4219,7 @@ function ObsidianReaderWorkspace() {
                       setIsMetadataModalOpen(true);
                     },
                     onAudioSleepTimerFinished: handleAudioSleepTimerFinished,
+                    jumpTarget: readerJumpTarget,
                   }
                 : null;
 
@@ -4389,11 +4520,11 @@ function ObsidianReaderWorkspace() {
                   setCards(prev => [card, ...prev]);
                 }}
                 onOpenBookAtHighlight={(book, hl) => {
-                  if (hl.pageNumber && book.format === 'pdf') {
-                    handleSelectBook({ ...book, currentPage: hl.pageNumber });
-                  } else {
-                    handleSelectBook(book);
-                  }
+                  handleOpenBookAtLocation(book, {
+                    page: hl.pageNumber,
+                    chapterIndex: hl.chapterIndex,
+                    highlightId: hl.id
+                  });
                 }}
                 onReflectInSolis={handleReflectInSolis}
               />

@@ -9,11 +9,36 @@ export interface ChangelogRelease {
   }>;
 }
 
-export const CURRENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || '0.4.0';
-export const CURRENT_SW_CACHE = process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v16';
+export const CURRENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || '0.4.1';
+export const CURRENT_SW_CACHE = process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v0.4.1';
 export const LAST_SEEN_VERSION_KEY = 'lunaris_last_seen_version_v1';
 
 export const APP_CHANGELOG: readonly ChangelogRelease[] = [
+  {
+    version: '0.4.1',
+    date: 'December 2026',
+    headline: 'Hardening Release: Strict Nonce CSP, Non-Destructive Jumps & Reliable Timers',
+    highlights: [
+      {
+        badge: 'Security',
+        title: 'Dynamic SSR Per-Request Nonce CSP, PBKDF2 v2 Chunks & OBSYNC1_ Retirement',
+        detail:
+          'Replaced unsafe-inline script-src with per-request cryptographic nonces via Next.js 16 proxy.ts + /boot-init.js, retired plaintext OBSYNC1_ handoffs, upgraded binary book chunks to PBKDF2 600k iterations (v2) with v1 decrypt compatibility, and made external cover/metadata lookups opt-in (with a manual "Get Cover Only" option).',
+      },
+      {
+        badge: 'Improved',
+        title: 'Wall-Clock Sprint & Sleep Timers, Non-Destructive Highlight Jumps & True Clean Slate',
+        detail:
+          'Fixed the Solis writing sprint timer freezing while typing and the audiobook sleep timer resetting on progress saves; jumping to a highlight from Commonplace now previews the page/chapter without overwriting saved progress; Clear All Data now wipes every book file, highlight, bookmark, transcript, and optionally saved credentials.',
+      },
+      {
+        badge: 'Improved',
+        title: 'Turso Deletion Tombstones, RFC 5545 .ics, LWW Wisdom Sync & SW v0.4.1',
+        detail:
+          'Deleted books and highlights now sync deletions to Turso without resurrecting on pull, .ics calendar exports fold lines cleanly with TZID and -PT0M alarms, Wisdom restores use LWW timestamps, and the Service Worker cache matches the app version (lunaris-solis-v0.4.1).',
+      },
+    ],
+  },
   {
     version: '0.4.0',
     date: 'December 2026',

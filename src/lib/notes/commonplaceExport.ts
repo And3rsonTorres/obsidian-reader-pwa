@@ -143,7 +143,9 @@ export function buildCommonplaceMarkdown(
   filterSummary?: string
 ): { filename: string; markdown: string } {
   const bookMap = new Map<string, Book>(books.map((b) => [b.id, b]));
-  const today = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const today = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
 
   const grouped = new Map<string, { title: string; author: string; items: BookHighlight[] }>();
   for (const h of highlights) {
@@ -184,14 +186,23 @@ export function buildCommonplaceMarkdown(
       const ordered = [...group.items].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       for (const h of ordered) {
         const loc = formatHighlightLocation(h);
-        lines.push(`> "${(h.text || '').trim()}"`);
+        const quoteLines = (h.text || '').trim().replace(/\r\n?/g, '\n').split('\n');
+        quoteLines.forEach((ql, idx) => {
+          const prefix = idx === 0 ? '"' : '';
+          const suffix = idx === quoteLines.length - 1 ? '"' : '';
+          lines.push(`> ${prefix}${ql}${suffix}`);
+        });
         const tagsPart =
           h.tags && h.tags.length > 0
             ? ` · ${h.tags.map((t) => `#${t.replace(/^#/, '')}`).join(' ')}`
             : '';
         lines.push(`— [[${group.title}]] (${loc}) · \`${h.color}\`${tagsPart}`);
         if (h.note?.trim()) {
-          lines.push(`- **Margin Note:** ${h.note.trim()}`);
+          const noteLines = h.note.trim().replace(/\r\n?/g, '\n').split('\n');
+          lines.push(`- **Margin Note:** ${noteLines[0]}`);
+          for (let ni = 1; ni < noteLines.length; ni++) {
+            lines.push(`  ${noteLines[ni]}`);
+          }
         }
         lines.push('');
       }

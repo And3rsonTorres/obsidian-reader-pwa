@@ -7,6 +7,7 @@ import { Flashcard, WisdomState } from '@/types/flashcard';
 import { WritingEntry, WritingProfile } from '@/types/writing';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 import { createEmptyWisdomState } from '@/lib/ai/wisdomService';
+import { clearDerivedKeyCache } from '@/lib/crypto/vaultCrypto';
 import {
   AppNotificationItem,
   DEFAULT_NOTIFICATION_PREFS,
@@ -29,6 +30,7 @@ const KEYS = {
   LAST_OPENED_BOOK: 'obsidian_last_opened_book',
   WISDOM_STATE: 'obsidian_wisdom_state',
   NOTIFICATIONS_INBOX: 'obsidian_notifications_inbox',
+  SYNC_TOMBSTONES: 'obsidian_sync_tombstones',
 };
 
 const LAST_OPENED_BOOK_LS_KEY = 'lunaris_last_opened_book_v1';
@@ -493,16 +495,112 @@ export async function saveNotificationsInbox(items: AppNotificationItem[]): Prom
   await set(KEYS.NOTIFICATIONS_INBOX, trimNotificationInbox(items));
 }
 
+// Sync Deletion Tombstones (prevents deleted books/highlights from resurrecting on Turso pull)
+export interface SyncTombstones {
+  deletedBookIds: Record<string, number>;
+  deletedHighlightIds: Record<string, number>;
+}
+
+export async function getSyncTombstones(): Promise<SyncTombstones> {
+  const stored = await get<SyncTombstones>(KEYS.SYNC_TOMBSTONES);
+  return {
+    deletedBookIds: stored?.deletedBookIds ? { ...stored.deletedBookIds } : {},
+    deletedHighlightIds: stored?.deletedHighlightIds ? { ...stored.deletedHighlightIds } : {},
+  };
+}
+
+export async function saveSyncTombstones(tombstones: SyncTombstones): Promise<void> {
+  await set(KEYS.SYNC_TOMBSTONES, tombstones);
+}
+
+export async function recordBookDeletionTombstone(bookId: string): Promise<void> {
+  const current = await getSyncTombstones();
+  current.deletedBookIds[bookId] = Date.now();
+  await saveSyncTombstones(current);
+}
+
+export async function recordHighlightDeletionTombstone(highlightId: string): Promise<void> {
+  const current = await getSyncTombstones();
+  current.deletedHighlightIds[highlightId] = Date.now();
+  await saveSyncTombstones(current);
+}
+
+export async function clearHighlightDeletionTombstone(highlightId: string): Promise<void> {
+  const current = await getSyncTombstones();
+  if (highlightId in current.deletedHighlightIds) {
+    delete current.deletedHighlightIds[highlightId];
+    await saveSyncTombstones(current);
+  }
+}
+
+export async function replaceAllHighlights(highlights: BookHighlight[]): Promise<void> {
+  const allKeys = await keys();
+  for (const k of allKeys) {
+    if (typeof k === 'string' && k.startsWith(KEYS.HIGHLIGHTS_PREFIX)) {
+      await del(k);
+    }
+  }
+  const byBook = new Map<string, BookHighlight[]>();
+  for (const h of highlights) {
+    const arr = byBook.get(h.bookId) || [];
+    arr.push(h);
+    byBook.set(h.bookId, arr);
+  }
+  for (const [bookId, list] of byBook.entries()) {
+    await set(`${KEYS.HIGHLIGHTS_PREFIX}${bookId}`, list);
+  }
+}
+
 // Clear all (Clean Slate)
-export async function clearAllData(): Promise<void> {
+export interface ClearAllDataOptions {
+  /** Also wipe stored settings, including the Gemini key and Turso credentials. */
+  includeCredentials?: boolean;
+}
+
+const APP_STORAGE_PREFIXES = ['obsidian_', 'lunaris_', 'solis_'];
+// localStorage keys kept even on a full wipe (non-personal UI bookkeeping only).
+const PRESERVED_LOCAL_KEYS = new Set(['lunaris_last_seen_version_v1']);
+
+function isAppStorageKey(key: unknown): key is string {
+  return typeof key === 'string' && APP_STORAGE_PREFIXES.some((p) => key.startsWith(p));
+}
+
+export async function clearAllData(options: ClearAllDataOptions = {}): Promise<void> {
+  const includeCredentials = options.includeCredentials ?? false;
+  const allKeys = await keys();
+  for (const k of allKeys) {
+    if (!isAppStorageKey(k)) continue;
+    if (k === KEYS.SETTINGS && !includeCredentials) continue;
+    await del(k);
+  }
+  // Re-seed empty collections so readers of these keys see a clean, valid shape.
   await set(KEYS.BOOKS_LIST, []);
   await set(KEYS.NOTES_LIST, []);
-  await set('obsidian_flashcards', []);
-  await set('obsidian_habit_logs', {});
-  await set(KEYS.WRITING_ENTRIES, []);
   await set(KEYS.WRITING_PROFILE, createEmptyWritingProfile());
-  await set(KEYS.WIP_DRAFTS, []);
   await set(KEYS.WISDOM_STATE, createEmptyWisdomState());
-  await set(KEYS.NOTIFICATIONS_INBOX, []);
   await clearLastOpenedBook();
+
+  if (typeof window !== 'undefined') {
+    try {
+      const lsKeys: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && isAppStorageKey(k) && !PRESERVED_LOCAL_KEYS.has(k)) lsKeys.push(k);
+      }
+      lsKeys.forEach((k) => window.localStorage.removeItem(k));
+    } catch {
+      // localStorage may be unavailable (private mode); IndexedDB wipe already succeeded.
+    }
+    try {
+      const ssKeys: string[] = [];
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const k = window.sessionStorage.key(i);
+        if (k && isAppStorageKey(k)) ssKeys.push(k);
+      }
+      ssKeys.forEach((k) => window.sessionStorage.removeItem(k));
+    } catch {
+      // ignore
+    }
+  }
+  clearDerivedKeyCache();
 }

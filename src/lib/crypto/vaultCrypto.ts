@@ -9,6 +9,7 @@ export interface EncryptedBinaryChunk {
   ciphertext: Uint8Array;
   iv: Uint8Array;
   salt: Uint8Array;
+  version: number;
 }
 
 const ALGORITHM = 'AES-GCM';
@@ -19,6 +20,11 @@ const CURRENT_PAYLOAD_VERSION = 2;
 
 // Session key cache keyed by SHA-256(iterations + passphrase + salt) — never stores raw passphrase strings as Map keys
 const derivedKeyCache = new Map<string, CryptoKey>();
+
+/** Drops every in-memory derived key (used by Clear All Data / sign-out). */
+export function clearDerivedKeyCache(): void {
+  derivedKeyCache.clear();
+}
 
 export function bufferToBase64(buffer: ArrayBuffer | Uint8Array): string {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
@@ -154,13 +160,15 @@ export async function encryptBinaryChunk(
   chunkBuffer: ArrayBuffer,
   passphrase: string,
   salt: Uint8Array,
-  aadString: string
+  aadString: string,
+  version: number = CURRENT_PAYLOAD_VERSION
 ): Promise<EncryptedBinaryChunk> {
   if (!passphrase) {
     throw new Error('Encryption passphrase is required');
   }
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS_V1);
+  const iterations = version >= 2 ? PBKDF2_ITERATIONS_V2 : PBKDF2_ITERATIONS_V1;
+  const key = await deriveAesKey(passphrase, salt, iterations);
   const additionalData = new TextEncoder().encode(aadString);
 
   const encrypted = await globalThis.crypto.subtle.encrypt(
@@ -176,12 +184,14 @@ export async function encryptBinaryChunk(
   return {
     ciphertext: new Uint8Array(encrypted),
     iv,
-    salt
+    salt,
+    version
   };
 }
 
 /**
  * Decrypts and authenticates a binary book chunk with AES-256-GCM + AAD verification.
+ * Defaults to v1 (100k) when version is omitted for legacy chunk rows; v2 uses 600k iterations.
  * Throws OperationError if tampered or wrong passphrase.
  */
 export async function decryptBinaryChunk(
@@ -189,12 +199,14 @@ export async function decryptBinaryChunk(
   iv: Uint8Array,
   salt: Uint8Array,
   passphrase: string,
-  aadString: string
+  aadString: string,
+  version: number = 1
 ): Promise<ArrayBuffer> {
   if (!passphrase) {
     throw new Error('Decryption passphrase is required');
   }
-  const key = await deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS_V1);
+  const iterations = version >= 2 ? PBKDF2_ITERATIONS_V2 : PBKDF2_ITERATIONS_V1;
+  const key = await deriveAesKey(passphrase, salt, iterations);
   const additionalData = new TextEncoder().encode(aadString);
 
   return await globalThis.crypto.subtle.decrypt(

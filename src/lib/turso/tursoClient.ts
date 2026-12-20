@@ -174,10 +174,17 @@ export async function initTursoSchema(client: VaultClient): Promise<void> {
       ciphertext BLOB NOT NULL,
       iv BLOB NOT NULL,
       salt BLOB NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (book_id, chunk_index)
     );
   `);
+  // Idempotent migration for pre-v0.4.1 Turso databases lacking the version column
+  try {
+    await client.execute('ALTER TABLE encrypted_book_chunks ADD COLUMN version INTEGER NOT NULL DEFAULT 1');
+  } catch {
+    // Column already exists
+  }
 }
 
 // Notes Sync
@@ -431,7 +438,7 @@ export async function uploadEncryptedBookToTurso(
     const chunkBuffer = await blob.slice(start, end).arrayBuffer();
     const aad = `${book.id}:${chunkIndex}:${totalChunks}`;
 
-    const encrypted = await workerEncryptChunk(chunkBuffer, passphrase, salt, aad);
+    const encrypted = await workerEncryptChunk(chunkBuffer, passphrase, salt, aad, 2);
 
     if (options.signal?.aborted) {
       return { totalChunks, skippedChunks, aborted: true };
@@ -448,7 +455,8 @@ export async function uploadEncryptedBookToTurso(
           totalSize,
           ciphertext: uint8ToBase64(encrypted.ciphertext),
           iv: uint8ToBase64(encrypted.iv),
-          salt: uint8ToBase64(encrypted.salt)
+          salt: uint8ToBase64(encrypted.salt),
+          version: encrypted.version || 2
         },
         options.signal
       );
@@ -456,8 +464,8 @@ export async function uploadEncryptedBookToTurso(
       await client.execute({
         sql: `
           INSERT INTO encrypted_book_chunks
-            (book_id, chunk_index, total_chunks, mime_type, total_size, ciphertext, iv, salt, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (book_id, chunk_index, total_chunks, mime_type, total_size, ciphertext, iv, salt, version, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(book_id, chunk_index) DO UPDATE SET
             total_chunks = excluded.total_chunks,
             mime_type = excluded.mime_type,
@@ -465,6 +473,7 @@ export async function uploadEncryptedBookToTurso(
             ciphertext = excluded.ciphertext,
             iv = excluded.iv,
             salt = excluded.salt,
+            version = excluded.version,
             updated_at = excluded.updated_at
         `,
         args: [
@@ -476,6 +485,7 @@ export async function uploadEncryptedBookToTurso(
           encrypted.ciphertext,
           encrypted.iv,
           encrypted.salt,
+          encrypted.version || 2,
           Date.now()
         ]
       });
@@ -546,9 +556,10 @@ export async function downloadEncryptedBookFromTurso(
     let ciphertext: Uint8Array;
     let iv: Uint8Array;
     let salt: Uint8Array;
+    let chunkVersion = 1;
 
     if (isManagedClient(client)) {
-      const cData = await callManagedVault<{ found: boolean; ciphertext: string; iv: string; salt: string }>(
+      const cData = await callManagedVault<{ found: boolean; ciphertext: string; iv: string; salt: string; version?: number }>(
         'get_book_chunk',
         { bookId, chunkIndex },
         signal
@@ -559,9 +570,10 @@ export async function downloadEncryptedBookFromTurso(
       ciphertext = toUint8Array(cData.ciphertext);
       iv = toUint8Array(cData.iv);
       salt = toUint8Array(cData.salt);
+      chunkVersion = Number(cData.version) || 1;
     } else {
       const chunkRes = await client.execute({
-        sql: 'SELECT ciphertext, iv, salt FROM encrypted_book_chunks WHERE book_id = ? AND chunk_index = ?',
+        sql: 'SELECT ciphertext, iv, salt, version FROM encrypted_book_chunks WHERE book_id = ? AND chunk_index = ?',
         args: [bookId, chunkIndex]
       });
       if (chunkRes.rows.length === 0) {
@@ -571,10 +583,11 @@ export async function downloadEncryptedBookFromTurso(
       ciphertext = toUint8Array(cRow.ciphertext);
       iv = toUint8Array(cRow.iv);
       salt = toUint8Array(cRow.salt);
+      chunkVersion = Number(cRow.version) || 1;
     }
 
     const aad = `${bookId}:${chunkIndex}:${totalChunks}`;
-    const plainBuffer = await workerDecryptChunk(ciphertext, iv, salt, passphrase, aad);
+    const plainBuffer = await workerDecryptChunk(ciphertext, iv, salt, passphrase, aad, chunkVersion);
     decryptedParts.push(plainBuffer);
 
     onProgress?.(Math.min(100, Math.round(((chunkIndex + 1) / totalChunks) * 100)), chunkIndex + 1, totalChunks);
@@ -784,12 +797,37 @@ export async function fetchHighlightsFromTurso(
   return decrypted;
 }
 
-// Writing Studio, Personal Wisdom & Notification Preferences Sync Bundle
+export async function deleteHighlightFromTurso(client: VaultClient, highlightId: string): Promise<void> {
+  if (isManagedClient(client)) return;
+  await client.execute({
+    sql: 'DELETE FROM encrypted_highlights WHERE id = ?',
+    args: [highlightId]
+  });
+}
+
+export async function deleteBookFromTurso(client: VaultClient, bookId: string): Promise<void> {
+  if (isManagedClient(client)) return;
+  await client.execute({
+    sql: 'DELETE FROM encrypted_books WHERE id = ?',
+    args: [bookId]
+  });
+  await client.execute({
+    sql: 'DELETE FROM encrypted_highlights WHERE book_id = ?',
+    args: [bookId]
+  });
+  await deleteBookChunksFromTurso(client, bookId);
+}
+
+// Writing Studio, Personal Wisdom, Notification Preferences & Sync Tombstones Bundle
 export interface EncryptedWritingStateBundle {
   entries: WritingEntry[];
   profile: WritingProfile;
   wisdom?: WisdomState;
   notifications?: NotificationPreferences;
+  tombstones?: {
+    deletedBookIds: Record<string, number>;
+    deletedHighlightIds: Record<string, number>;
+  };
 }
 
 export async function syncWritingStateToTurso(
@@ -1007,62 +1045,22 @@ export function extractSyncTokenFromInput(raw: string): string {
   return trimmed.replace(/^#?(?:sync|code)=/i, '').trim();
 }
 
-// Direct URL/QR Code Serialization (compact UTF-8 Base64URL, immune to serverless cold starts)
-export function encodeDirectSyncCode(payload: SyncCodePayload): string {
-  try {
-    const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
-    const base64 = uint8ToBase64(jsonBytes);
-    return `OBSYNC1_${base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
-  } catch (e) {
-    console.error('Failed to encode direct sync code', e);
-    return '';
-  }
+/**
+ * @deprecated Plaintext OBSYNC1_ tokens are retired as of v0.4.1.
+ * Use encodeEncryptedSyncCode (OBSYNC2_) instead.
+ */
+export function encodeDirectSyncCode(_payload: SyncCodePayload): string {
+  void _payload;
+  return '';
 }
 
-export function decodeDirectSyncCode(rawInput: string): SyncCodePayload | null {
-  try {
-    const extracted = extractSyncTokenFromInput(rawInput);
-    if (!extracted) return null;
-
-    const isV1Prefixed = extracted.startsWith('OBSYNC1_');
-    const token = isV1Prefixed ? extracted.slice('OBSYNC1_'.length) : extracted;
-    if (token.length < 16) return null;
-
-    let base64 = token.replace(/-/g, '+').replace(/_/g, '/');
-    while (base64.length % 4) {
-      base64 += '=';
-    }
-
-    let jsonStr = '';
-    if (isV1Prefixed) {
-      const binary = typeof atob === 'function' ? atob(base64) : Buffer.from(base64, 'base64').toString('binary');
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      jsonStr = new TextDecoder().decode(bytes);
-    } else {
-      const decoded = typeof atob === 'function' ? atob(base64) : Buffer.from(base64, 'base64').toString('utf-8');
-      jsonStr = decoded.startsWith('%7B') ? decodeURIComponent(decoded) : decoded;
-    }
-
-    const parsed = JSON.parse(jsonStr) as SyncCodePayload;
-    if (
-      parsed &&
-      parsed.version &&
-      (parsed.tursoUrl || parsed.tursoAuthToken || parsed.encryptionPassphrase)
-    ) {
-      // Strictly enforce expiration so leaked links/QR codes cannot be replayed indefinitely
-      if (typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) && Date.now() > parsed.expiresAt) {
-        return null;
-      }
-      if (parsed.tursoUrl?.trim() === MANAGED_TURSO_URL) {
-        return null;
-      }
-      return parsed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+/**
+ * Plaintext OBSYNC1_ tokens are retired as of v0.4.1 so unencrypted credentials
+ * are never accepted from URLs or QR codes. Always returns null.
+ */
+export function decodeDirectSyncCode(_rawInput: string): SyncCodePayload | null {
+  void _rawInput;
+  return null;
 }
 
 interface EncryptedSyncEnvelope {
@@ -1164,8 +1162,9 @@ export async function decodeEncryptedSyncCode(
   if (parsed.tursoUrl.trim() === MANAGED_TURSO_URL) {
     throw new Error('Legacy server-managed vaults are disabled in Pure BYOK mode.');
   }
-  if (typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt) && Date.now() > parsed.expiresAt) {
-    throw new Error('This encrypted pairing QR / link has expired. Generate a fresh one on your primary device.');
+  // Strictly require a valid, finite, future expiresAt so omitting the field cannot bypass expiry.
+  if (typeof parsed.expiresAt !== 'number' || !Number.isFinite(parsed.expiresAt) || Date.now() > parsed.expiresAt) {
+    throw new Error('This encrypted pairing QR / link has expired or lacks a valid expiry. Generate a fresh one on your primary device.');
   }
 
   return parsed;

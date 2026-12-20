@@ -62,4 +62,7 @@ export interface WorkspaceSettings {
   geminiApiKey?: string;
   // Local-first gentle reminders & notification preferences
   notifications?: NotificationPreferences;
+  // Privacy: when true, book titles/authors are sent to iTunes / Open Library to fetch covers & metadata.
+  // Default false (opt-in).
+  allowExternalMetadataLookup?: boolean;
 }

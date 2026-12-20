@@ -17,32 +17,13 @@ function resolveBuildSha(): string {
   }
 }
 
-const isDev = process.env.NODE_ENV === "development";
-
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' blob: data: https://covers.openlibrary.org https://*.mzstatic.com",
-  "font-src 'self' data:",
-  "media-src 'self' blob: data:",
-  "worker-src 'self' blob:",
-  "connect-src 'self' blob: https://*.turso.io wss://*.turso.io https://openlibrary.org https://covers.openlibrary.org https://itunes.apple.com https://generativelanguage.googleapis.com",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-].join("; ");
-
 const nextConfig: NextConfig = {
   compress: true,
   poweredByHeader: false,
-  cacheComponents: true,
-  partialPrefetching: true,
   env: {
     NEXT_PUBLIC_APP_VERSION: pkg.version,
     NEXT_PUBLIC_APP_BUILD: resolveBuildSha(),
-    NEXT_PUBLIC_SW_CACHE: "lunaris-solis-v16",
+    NEXT_PUBLIC_SW_CACHE: `lunaris-solis-v${pkg.version}`,
   },
   experimental: {
     optimizePackageImports: ["lucide-react"],
@@ -60,7 +41,6 @@ const nextConfig: NextConfig = {
       {
         source: "/(.*)",
         headers: [
-          { key: "Content-Security-Policy", value: contentSecurityPolicy },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

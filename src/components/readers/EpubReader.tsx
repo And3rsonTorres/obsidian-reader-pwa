@@ -33,6 +33,7 @@ import {
   useReadAloud
 } from '@/lib/audio/readAloudEngine';
 import { ReadAloudBar } from './ReadAloudBar';
+import { HighlightPreviewPill, ReaderJumpTarget, getJumpTargetForBook } from './HighlightPreviewPill';
 import {
   EPUB_READER_THEMES,
   HIGHLIGHT_COLORS,
@@ -78,6 +79,8 @@ interface EpubReaderProps {
   onReuploadEpub?: (file: File, buffer: ArrayBuffer) => void;
   onOpenAskAi?: (selectedText?: string) => void;
   onReflectInSolis?: (payload: SolisReflectionPayload) => void;
+  /** Non-destructive highlight preview: open at this chapter without saving progress */
+  jumpTarget?: ReaderJumpTarget | null;
 }
 
 interface EpubSearchHit {
@@ -122,7 +125,8 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   onBackToLibrary,
   onReuploadEpub,
   onOpenAskAi,
-  onReflectInSolis
+  onReflectInSolis,
+  jumpTarget
 }) => {
   // Fallback to Kafka demo chapters if demo-epub-1 without custom parsedEpub
   const effectiveEpub: ParsedEpub | null =
@@ -171,6 +175,12 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
   const pointerTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const touchSwipeRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
+  // Non-destructive highlight jump (captured once; reader is keyed by book id)
+  const initialJumpRef = useRef<ReaderJumpTarget | null>(getJumpTargetForBook(jumpTarget, book.id));
+  const pendingHighlightIdRef = useRef<string | null>(null);
+  const previewActiveRef = useRef(false);
+  const [previewReturn, setPreviewReturn] = useState<{ chapterIndex: number; scrollRatio: number } | null>(null);
+
   const onUpdateProgressRef = useRef(onUpdateProgress);
   onUpdateProgressRef.current = onUpdateProgress;
 
@@ -204,6 +214,19 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
       book.progress,
       chapters.length
     );
+    const jump = initialJumpRef.current;
+    initialJumpRef.current = null;
+    if (jump && typeof jump.chapterIndex === 'number') {
+      const jumpIdx = Math.min(Math.max(0, Math.floor(jump.chapterIndex)), chapters.length - 1);
+      // Non-destructive preview: show the highlight's chapter but keep the saved position.
+      previewActiveRef.current = true;
+      setPreviewReturn({ chapterIndex: restored.chapterIndex, scrollRatio: restored.scrollRatio });
+      setCurrentChapterIndex(jumpIdx);
+      setChapterScrollPct(0);
+      pendingScrollRatioRef.current = 0;
+      pendingHighlightIdRef.current = jump.highlightId || null;
+      return;
+    }
     setCurrentChapterIndex(restored.chapterIndex);
     setChapterScrollPct(Math.round(restored.scrollRatio * 100));
     pendingScrollRatioRef.current = restored.scrollRatio;
@@ -221,26 +244,42 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
     setActiveDrawer('none');
   }, [book.id]);
 
-  // Restore scroll offset after chapter HTML renders
+  // Restore scroll offset after chapter HTML renders (or scroll to a jumped-to highlight mark)
   useEffect(() => {
     const ratio = pendingScrollRatioRef.current;
     const scroller = contentRef.current;
     if (ratio === null || !scroller || !currentChapter) return;
     pendingScrollRatioRef.current = null;
+    const highlightId = pendingHighlightIdRef.current;
+    pendingHighlightIdRef.current = null;
 
+    let markTimer: ReturnType<typeof setTimeout> | null = null;
     const raf = requestAnimationFrame(() => {
       const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
       if (maxScroll > 0 && ratio > 0) {
         scroller.scrollTo({ top: Math.round(maxScroll * ratio), behavior: 'auto' });
       }
+      if (highlightId) {
+        // Highlights are painted into the chapter DOM by a separate effect; give it a beat.
+        markTimer = setTimeout(() => {
+          const mark = Array.from(
+            scroller.querySelectorAll<HTMLElement>('mark[data-highlight-id]')
+          ).find((m) => m.dataset.highlightId === highlightId);
+          mark?.scrollIntoView({ block: 'center', behavior: 'auto' });
+        }, 180);
+      }
     });
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      if (markTimer) clearTimeout(markTimer);
+    };
   }, [currentChapter, currentChapterIndex]);
 
   // Persist reading progress cleanly when chapter changes or scrolling rests (scrollend + fallback)
   const persistCurrentPosition = useCallback(
     (chapIdx: number, scrollRatio: number) => {
       if (chapters.length === 0) return;
+      if (previewActiveRef.current) return;
       const overallProgress = Math.min(
         1,
         Math.max(0, (chapIdx + Math.max(0.05, scrollRatio)) / chapters.length)
@@ -880,6 +919,26 @@ export const EpubReader: React.FC<EpubReaderProps> = ({
       className="flex flex-col h-full select-none relative overflow-hidden"
       style={{ backgroundColor: activeTheme.bg, color: activeTheme.text }}
     >
+      {previewReturn !== null && (
+        <HighlightPreviewPill
+          viewingLabel={`Viewing highlight · Chapter ${currentChapterIndex + 1}`}
+          returnLabel={`Return to Chapter ${previewReturn.chapterIndex + 1}`}
+          onReturn={() => {
+            const back = previewReturn;
+            previewActiveRef.current = false;
+            setPreviewReturn(null);
+            goToChapter(back.chapterIndex, back.scrollRatio);
+          }}
+          onStay={() => {
+            previewActiveRef.current = false;
+            setPreviewReturn(null);
+            const scroller = contentRef.current;
+            const maxScroll = scroller ? Math.max(0, scroller.scrollHeight - scroller.clientHeight) : 0;
+            const ratio = scroller && maxScroll > 0 ? Math.min(1, Math.max(0, scroller.scrollTop / maxScroll)) : 0;
+            persistCurrentPosition(currentChapterIndex, ratio);
+          }}
+        />
+      )}
       {/* Slim Normal Top Reader Toolbar (completely hidden in Focus Mode) */}
       {!isImmersiveMode && (
         <div className="px-2.5 sm:px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-normal)] flex items-center text-xs shrink-0 z-20">

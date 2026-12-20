@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import "./globals.css";
 
 const isWriterMode = process.env.NEXT_PUBLIC_APP_MODE === "writer";
@@ -36,54 +37,34 @@ export const viewport: Viewport = {
   colorScheme: isWriterMode ? "light dark" : "dark light"
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   const iconHref = isWriterMode ? "/icons/solis-icon.svg" : "/icons/lunaris-icon.svg";
   const defaultTheme = isWriterMode ? "solis-light" : "lunaris-dark";
   const defaultScheme = isWriterMode ? "light" : "dark";
+  const themeKey = isWriterMode ? "solis-theme" : "lunaris-theme";
 
   return (
-    <html lang="en" data-theme={defaultTheme} suppressHydrationWarning>
+    <html
+      lang="en"
+      data-theme={defaultTheme}
+      data-default-scheme={defaultScheme}
+      data-theme-key={themeKey}
+      suppressHydrationWarning
+    >
       <head>
         <meta name="color-scheme" content="light dark" />
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `
-              try {
-                var savedScheme = localStorage.getItem("color-scheme");
-                var meta = document.querySelector('meta[name="color-scheme"]');
-                if (meta) {
-                  meta.content = savedScheme || "${defaultScheme}";
-                }
-                var savedTheme = localStorage.getItem("${isWriterMode ? 'solis-theme' : 'lunaris-theme'}");
-                if (savedTheme) {
-                  document.documentElement.setAttribute("data-theme", savedTheme);
-                }
-              } catch (e) {}
-            `
-          }}
-        />
+        {/* eslint-disable-next-line @next/next/no-sync-scripts */}
+        <script src="/boot-init.js" nonce={nonce} />
         <link rel="icon" href={iconHref} type="image/svg+xml" />
         <link rel="apple-touch-icon" href={iconHref} />
       </head>
       <body className="antialiased bg-[var(--bg-primary)] text-[var(--text-normal)] h-[100dvh] w-[100dvw] overflow-hidden flex flex-col">
         {children}
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `
-              if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
-                window.addEventListener('load', () => {
-                  navigator.serviceWorker.register('/sw.js').catch(err => {
-                    console.log('SW registration skipped:', err);
-                  });
-                });
-              }
-            `
-          }}
-        />
       </body>
     </html>
   );

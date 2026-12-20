@@ -33,6 +33,7 @@ function getWorker(): Worker | null {
           ciphertextBuffer,
           ivBuffer,
           saltBuffer,
+          chunkVersion,
           plainBuffer
         } = e.data;
         const pending = pendingRequests.get(id);
@@ -48,7 +49,8 @@ function getWorker(): Worker | null {
           pending.resolve({
             ciphertext: new Uint8Array(ciphertextBuffer),
             iv: new Uint8Array(ivBuffer),
-            salt: new Uint8Array(saltBuffer)
+            salt: new Uint8Array(saltBuffer),
+            version: typeof chunkVersion === 'number' ? chunkVersion : 2
           } as EncryptedBinaryChunk);
         } else if (type === 'DECRYPT_CHUNK_SUCCESS') {
           pending.resolve(plainBuffer as ArrayBuffer);
@@ -115,11 +117,12 @@ export async function workerEncryptChunk(
   chunkBuffer: ArrayBuffer,
   passphrase: string,
   salt: Uint8Array,
-  aadString: string
+  aadString: string,
+  version: number = 2
 ): Promise<EncryptedBinaryChunk> {
   const worker = getWorker();
   if (!worker) {
-    return encryptBinaryChunk(chunkBuffer, passphrase, salt, aadString);
+    return encryptBinaryChunk(chunkBuffer, passphrase, salt, aadString, version);
   }
 
   // Copy salt bytes so caller can reuse the same salt Uint8Array across all chunks of a book
@@ -135,7 +138,8 @@ export async function workerEncryptChunk(
         chunkBuffer,
         passphrase,
         saltBytes: saltCopy,
-        aadString
+        aadString,
+        chunkVersion: version
       },
       [chunkBuffer, saltCopy]
     );
@@ -148,11 +152,12 @@ export async function workerDecryptChunk(
   iv: Uint8Array,
   salt: Uint8Array,
   passphrase: string,
-  aadString: string
+  aadString: string,
+  version: number = 1
 ): Promise<ArrayBuffer> {
   const worker = getWorker();
   if (!worker) {
-    return decryptBinaryChunk(ciphertext, iv, salt, passphrase, aadString);
+    return decryptBinaryChunk(ciphertext, iv, salt, passphrase, aadString, version);
   }
 
   const cipherBuf = new Uint8Array(ciphertext).buffer;
@@ -170,7 +175,8 @@ export async function workerDecryptChunk(
         ivBytes: ivBuf,
         saltBytes: saltBuf,
         passphrase,
-        aadString
+        aadString,
+        chunkVersion: version
       },
       [cipherBuf, ivBuf, saltBuf]
     );

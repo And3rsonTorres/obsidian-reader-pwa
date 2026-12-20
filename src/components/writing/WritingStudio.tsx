@@ -658,22 +658,33 @@ export const WritingStudio: React.FC<WritingStudioProps> = ({
     return () => clearTimeout(timer);
   }, [activeDraftId, draftTitle, draftText, wordGoal, activeQuest?.id]);
 
-  // Writing Sprint Timer countdown
+  // Writing Sprint Timer countdown.
+  // Uses a wall-clock deadline and refs so typing (which changes liveWordCount)
+  // never tears down / restarts the interval and freezes the countdown.
+  const sprintLiveRef = useRef({ liveWordCount, sprintPresetMin, sprintSecondsLeft, showToast, onSprintComplete });
+  useEffect(() => {
+    sprintLiveRef.current = { liveWordCount, sprintPresetMin, sprintSecondsLeft, showToast, onSprintComplete };
+  });
   useEffect(() => {
     if (!sprintRunning) return;
-    const interval = setInterval(() => {
-      setSprintSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setSprintRunning(false);
-          showToast(`☀️ Writing sprint complete! You showed up and wrote ${liveWordCount} real words — well done.`, { background: true });
-          onSprintComplete?.(liveWordCount, sprintPresetMin);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+    const endsAt = Date.now() + Math.max(0, sprintLiveRef.current.sprintSecondsLeft) * 1000;
+    let finished = false;
+    const tick = () => {
+      if (finished) return;
+      const remaining = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+      setSprintSecondsLeft(remaining);
+      if (remaining <= 0) {
+        finished = true;
+        clearInterval(interval);
+        setSprintRunning(false);
+        const { liveWordCount: words, sprintPresetMin: minutes, showToast: toast, onSprintComplete: onDone } = sprintLiveRef.current;
+        toast(`☀️ Writing sprint complete! You showed up and wrote ${words} real words — well done.`, { background: true });
+        onDone?.(words, minutes);
+      }
+    };
+    const interval = setInterval(tick, 250);
     return () => clearInterval(interval);
-  }, [sprintRunning, showToast, liveWordCount, sprintPresetMin, onSprintComplete]);
+  }, [sprintRunning]);
 
   // Escape key exits Focus Mode or Citation Drawer
   useEffect(() => {

@@ -792,13 +792,31 @@ export const StandaloneWriterApp: React.FC = () => {
     };
 
     const timer = window.setTimeout(runCheck, 1500);
+    const interval = window.setInterval(runCheck, 60_000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') runCheck();
     };
     document.addEventListener('visibilitychange', onVisible);
+
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type !== 'LUNARIS_NOTIFICATION_NAVIGATE' || typeof event.data.url !== 'string') return;
+      try {
+        const parsed = new URL(event.data.url, window.location.origin);
+        const tab = parsed.searchParams.get('tab');
+        if (tab === 'habits' || tab === 'studio') {
+          setActiveView(tab);
+        }
+      } catch {
+        // ignore invalid URL
+      }
+    };
+    navigator.serviceWorker?.addEventListener('message', onSwMessage);
+
     return () => {
       window.clearTimeout(timer);
+      window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
+      navigator.serviceWorker?.removeEventListener('message', onSwMessage);
     };
   }, [isLoaded, books, highlights, cards, habitLogs, habitStats, settings.notifications]);
 
@@ -1173,8 +1191,14 @@ export const StandaloneWriterApp: React.FC = () => {
             setIsTursoConnected(true);
           }
         }}
-        onClearAllData={async () => {
-          await dbClearAllData();
+        onClearAllData={async (options) => {
+          const includeCredentials = options?.includeCredentials ?? false;
+          await dbClearAllData({ includeCredentials });
+          if (includeCredentials) {
+            const fresh = await getSettings();
+            setSettings(fresh);
+            setIsTursoConnected(false);
+          }
           setBooks([]);
           setNotes([]);
           setHighlights([]);

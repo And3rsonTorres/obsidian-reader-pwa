@@ -73,9 +73,21 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const popoverRef = useRef<HTMLDivElement>(null);
   const [osPerm, setOsPerm] = useState<OsPermissionState>(() => getNotificationPermissionState());
   const [enablingOs, setEnablingOs] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  React.useEffect(() => {
+    const el = popoverRef.current;
+    if (!el) return;
+    const onToggle = () => {
+      setOsPerm(getNotificationPermissionState());
+      setNowTick(Date.now());
+    };
+    el.addEventListener('toggle', onToggle);
+    return () => el.removeEventListener('toggle', onToggle);
+  }, []);
 
   const normalizedPrefs = normalizeNotificationPrefs(prefs);
-  const quietNow = isWithinQuietHours(new Date(), normalizedPrefs);
+  const quietNow = isWithinQuietHours(new Date(nowTick), normalizedPrefs);
   const unreadCount = items.filter((item) => !item.read).length;
 
   const hidePopover = () => {

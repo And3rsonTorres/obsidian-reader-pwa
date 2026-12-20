@@ -62,7 +62,7 @@ interface SettingsModalProps {
   onClose: () => void;
   settings: WorkspaceSettings;
   onUpdateSettings: (newSettings: WorkspaceSettings) => void;
-  onClearAllData: () => void;
+  onClearAllData: (options?: { includeCredentials?: boolean }) => void;
   onExportVaultZip: () => void;
   onSyncTurso?: (url: string, token: string, passphrase: string) => Promise<{ success: boolean; message: string }>;
   onPullTurso?: (url: string, token: string, passphrase: string) => Promise<{ success: boolean; message: string }>;
@@ -95,6 +95,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isRefreshingApp, setIsRefreshingApp] = useState(false);
   const [osPerm, setOsPerm] = useState<OsPermissionState>(() => getNotificationPermissionState());
   const [notifFeedback, setNotifFeedback] = useState<string>('');
+  const [clearCredentialsToo, setClearCredentialsToo] = useState(true);
 
   const settingsSyncKey = `${settings.tursoUrl || ''}\0${settings.tursoAuthToken || ''}\0${settings.encryptionPassphrase || ''}\0${settings.geminiApiKey || ''}`;
   const [prevSettingsSyncKey, setPrevSettingsSyncKey] = useState(settingsSyncKey);
@@ -207,7 +208,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Palette className="w-4 h-4 text-purple-400 shrink-0" />
             <h2 className="text-base font-bold text-[var(--text-normal)] truncate">Preferences &amp; Database Settings</h2>
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-muted)] shrink-0">
-              v{process.env.NEXT_PUBLIC_APP_VERSION || '0.4.0'}
+              v{process.env.NEXT_PUBLIC_APP_VERSION || '0.4.1'}
             </span>
           </div>
           <button
@@ -716,21 +717,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span className="text-[11px] text-[var(--text-faint)]">Export .zip</span>
               </button>
 
-              <button
-                onClick={() => {
-                  if (confirm("Are you sure you want to clear all local library books and vault notes?")) {
-                    onClearAllData();
-                    onClose();
-                  }
-                }}
-                className="w-full py-2.5 px-4 rounded-xl bg-rose-950/20 hover:bg-rose-950/40 border border-rose-900/30 flex items-center justify-between text-rose-300 transition-colors"
-              >
-                <div className="flex items-center gap-2">
-                  <Trash2 className="w-4 h-4 text-rose-400" />
-                  <span>Clear All Local Library Data</span>
-                </div>
-                <span className="text-[11px] opacity-70">Reset Library</span>
-              </button>
+              {appMode === 'lunaris' && (
+                <label className="w-full py-2.5 px-4 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="font-medium text-[var(--text-normal)]">Online cover &amp; metadata lookup</div>
+                    <div className="text-[10px] text-[var(--text-faint)]">
+                      Off by default. When on, book titles/authors are sent to iTunes &amp; Open Library to fetch covers.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    {...({ switch: '' } as Record<string, string>)}
+                    checked={settings.allowExternalMetadataLookup === true}
+                    onChange={(e) => onUpdateSettings({ ...settings, allowExternalMetadataLookup: e.target.checked })}
+                    data-testid="external-metadata-toggle"
+                  />
+                </label>
+              )}
+
+              <div className="rounded-xl bg-rose-950/20 border border-rose-900/30 p-3 space-y-2.5">
+                <label className="flex items-center justify-between gap-3 cursor-pointer text-rose-200">
+                  <div>
+                    <div className="font-medium">Also clear Gemini key &amp; Turso credentials</div>
+                    <div className="text-[10px] opacity-70">Recommended on shared devices — resets all settings too</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    {...({ switch: '' } as Record<string, string>)}
+                    checked={clearCredentialsToo}
+                    onChange={(e) => setClearCredentialsToo(e.target.checked)}
+                    data-testid="clear-credentials-toggle"
+                  />
+                </label>
+                <button
+                  onClick={() => {
+                    const scope = clearCredentialsToo
+                      ? 'books (incl. stored files), highlights, bookmarks, transcripts, notes, writing, wisdom, notifications AND your saved Gemini key / Turso credentials'
+                      : 'books (incl. stored files), highlights, bookmarks, transcripts, notes, writing, wisdom and notifications (your saved keys stay)';
+                    if (confirm(`Permanently delete all local ${scope} on this device?`)) {
+                      onClearAllData({ includeCredentials: clearCredentialsToo });
+                      onClose();
+                    }
+                  }}
+                  data-testid="clear-all-data"
+                  className="w-full py-2.5 px-4 rounded-xl bg-rose-950/30 hover:bg-rose-950/50 border border-rose-900/30 flex items-center justify-between text-rose-300 transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <Trash2 className="w-4 h-4 text-rose-400" />
+                    <span>Clear All Local Data</span>
+                  </div>
+                  <span className="text-[11px] opacity-70">Clean Slate</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -742,13 +780,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="p-3 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="flex items-center gap-2 font-mono text-xs font-semibold text-[var(--text-normal)]">
-                  <span>v{process.env.NEXT_PUBLIC_APP_VERSION || '0.4.0'}</span>
+                  <span>v{process.env.NEXT_PUBLIC_APP_VERSION || '0.4.1'}</span>
                   <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-[var(--bg-tertiary)] text-[var(--text-muted)]">
                     build {process.env.NEXT_PUBLIC_APP_BUILD || 'local'}
                   </span>
                 </div>
                 <div className="text-[11px] font-mono text-[var(--text-faint)]">
-                  Cache {process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v16'}
+                  Cache {process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v0.4.1'}
                 </div>
               </div>
 

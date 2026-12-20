@@ -71,17 +71,14 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
       setSeasonNumber(book.seasonNumber || 1);
       setTags((book.tags || []).join(', '));
       setSearchQuery(book.title);
-
-      // Auto-trigger search if no permanent cover exists
-      if (!book.coverUrl || book.coverUrl.startsWith('blob:')) {
-        performSearch(book.title);
-      }
+      setCandidates([]);
+      setSelectedCandidate(null);
     }
   }, [book]);
 
   if (!isOpen || !book) return null;
 
-  const performSearch = async (queryText?: string) => {
+  const performSearch = async (queryText?: string, coverOnly = false) => {
     const q = (queryText || searchQuery).trim();
     if (!q) return;
 
@@ -89,16 +86,27 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
     try {
       const results = await searchMetadataAndCovers(q, book.format);
       setCandidates(results);
-      if (results.length > 0 && (!coverUrl || coverUrl.startsWith('blob:'))) {
+      if (results.length > 0) {
         const top = results.find(r => Boolean(r.coverUrl)) || results[0];
         if (top) {
-          applyCandidate(top);
+          if (coverOnly) {
+            applyCoverOnly(top);
+          } else if (!coverUrl || coverUrl.startsWith('blob:')) {
+            applyCandidate(top);
+          }
         }
       }
     } catch (err) {
       console.error('Failed to search covers and metadata', err);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const applyCoverOnly = (candidate: CandidateMetadata) => {
+    setSelectedCandidate(candidate);
+    if (candidate.coverUrl) {
+      setCoverUrl(candidate.coverUrl);
     }
   };
 
@@ -231,8 +239,8 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
                 <label className="text-[10px] font-semibold text-[var(--text-faint)] uppercase block">
                   Search Cover & Metadata Archives (Open Library / iTunes)
                 </label>
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
+                <div className="flex flex-wrap gap-2">
+                  <div className="relative flex-1 min-w-[160px]">
                     <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-[var(--text-faint)]" />
                     <input
                       type="text"
@@ -244,12 +252,24 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
                     />
                   </div>
                   <button
-                    onClick={() => performSearch()}
+                    type="button"
+                    onClick={() => performSearch(undefined, true)}
+                    disabled={isLoading}
+                    data-testid="fetch-cover-only-btn"
+                    title="Fetch only the book cover without changing title, author, or synopsis"
+                    className="px-3 py-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--border-subtle)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium text-xs flex items-center gap-1 shrink-0 transition-all disabled:opacity-50"
+                  >
+                    {isLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <ImageIcon className="w-3.5 h-3.5 text-purple-300" />}
+                    <span>Get Cover Only</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => performSearch(undefined, false)}
                     disabled={isLoading}
                     className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white font-medium text-xs flex items-center gap-1 shrink-0 transition-all disabled:opacity-50"
                   >
                     {isLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                    <span>Search</span>
+                    <span>Search All</span>
                   </button>
                 </div>
               </div>
@@ -257,7 +277,7 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
               {/* Candidates Carousel / Grid */}
               <div className="space-y-1.5">
                 <span className="text-[10px] text-[var(--text-muted)]">
-                  {candidates.length > 0 ? `Found ${candidates.length} matching covers (Click to apply):` : 'Search to discover high-resolution covers'}
+                  {candidates.length > 0 ? `Found ${candidates.length} matching covers (Click card to apply all, or tap "Cover Only"):` : 'Tap "Get Cover Only" or "Search All" to look up Open Library / iTunes on demand'}
                 </span>
                 
                 {isLoading ? (
@@ -266,7 +286,7 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
                     <span>Searching cover databases...</span>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-36 overflow-y-auto p-1">
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-40 overflow-y-auto p-1">
                     {candidates.map((cand, idx) => (
                       <div
                         key={idx}
@@ -291,6 +311,18 @@ export const MetadataEnrichModal: React.FC<MetadataEnrichModalProps> = ({
                         )}
                         <span className="text-[9px] font-medium text-[var(--text-normal)] line-clamp-1 w-full">{cand.title}</span>
                         <span className="text-[8px] text-[var(--text-faint)] line-clamp-1 w-full">{cand.author}</span>
+                        {cand.coverUrl && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              applyCoverOnly(cand);
+                            }}
+                            className="mt-0.5 px-1.5 py-0.5 rounded bg-[var(--bg-tertiary)] hover:bg-purple-600/40 text-[9px] font-medium text-purple-200 border border-[var(--border-subtle)] w-full transition-colors"
+                          >
+                            Cover Only
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>

@@ -4,7 +4,6 @@ import { Flashcard, HeadwayInspiration } from '@/types/flashcard';
 import { HabitDayLog, HabitStats } from '@/types/habit';
 import { SolisReflectionPayload, READER_APP_URL, WRITER_APP_URL } from '@/lib/appLinks';
 import { pickDailyResurfaceHighlights } from '@/lib/notes/commonplaceExport';
-import { getLocalTodayIso } from '@/lib/modernWeb';
 
 export type AppNotificationCategory =
   | 'daily-digest'
@@ -219,7 +218,8 @@ export function evaluateScheduledNotifications(input: EvaluateNotificationsInput
   const prefs = normalizeNotificationPrefs(input.prefs);
   if (!prefs.enabled) return { created: [], osPayloads: [] };
 
-  const todayIso = getLocalTodayIso();
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const todayIso = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
   const inQuiet = isWithinQuietHours(now, prefs);
   const created: AppNotificationItem[] = [];
   const osPayloads: Array<{ title: string; body: string; tag: string; url: string; icon: string }> = [];
@@ -377,6 +377,43 @@ export function evaluateScheduledNotifications(input: EvaluateNotificationsInput
 }
 
 /**
+ * Escapes RFC 5545 TEXT values (\, ;, , and newlines).
+ */
+function escapeIcsText(raw: string): string {
+  return raw
+    .replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,');
+}
+
+/**
+ * Folds an RFC 5545 content line so no single physical line exceeds 75 UTF-8 octets.
+ */
+function foldIcsLine(line: string): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(line).length <= 75) return line;
+  const out: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+  let limit = 75;
+  for (const ch of line) {
+    const chBytes = encoder.encode(ch).length;
+    if (currentBytes + chBytes > limit && current.length > 0) {
+      out.push(current);
+      current = ` ${ch}`;
+      currentBytes = 1 + chBytes;
+      limit = 75;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current) out.push(current);
+  return out.join('\r\n');
+}
+
+/**
  * Generates an RFC 5545 recurring daily `.ics` calendar reminder file so iOS, Android,
  * macOS, and Windows deliver guaranteed lock-screen reminders even when the PWA is closed.
  */
@@ -392,6 +429,15 @@ export function buildReminderCalendarIcs(
   const d = pad(now.getDate());
   const dtStamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
 
+  let tzId = '';
+  try {
+    tzId = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    tzId = '';
+  }
+  const dtStartProp = (hh: string, mm: string) =>
+    tzId ? `DTSTART;TZID=${tzId}:${y}${m}${d}T${hh}${mm}00` : `DTSTART:${y}${m}${d}T${hh}${mm}00`;
+
   const [remH, remM] = clean.reminderTime.split(':').map((n) => pad(Number(n) || 0));
   const [strH, strM] = clean.eveningStreakTime.split(':').map((n) => pad(Number(n) || 0));
   const targetUrl =
@@ -399,85 +445,81 @@ export function buildReminderCalendarIcs(
       ? WRITER_APP_URL
       : `${READER_APP_URL}/?view=highlights`;
 
-  const events: string[] = [];
+  const eventLines: string[] = [];
 
   if (clean.dailyDigest) {
-    events.push(
-      [
-        'BEGIN:VEVENT',
-        `UID:lunaris-solis-daily-digest-${appMode}@local`,
-        `DTSTAMP:${dtStamp}`,
-        `DTSTART:${y}${m}${d}T${remH}${remM}00`,
-        'DURATION:PT15M',
-        'RRULE:FREQ=DAILY',
-        `SUMMARY:${appMode === 'solis' ? 'Solis — Daily Reflection & Writing Spark' : 'Lunaris — Daily Highlights & Book Wisdom'}`,
-        `DESCRIPTION:Open your calm reading & writing studio: ${targetUrl}`,
-        `URL:${targetUrl}`,
-        'BEGIN:VALARM',
-        'TRIGGER:PT0M',
-        'ACTION:DISPLAY',
-        `DESCRIPTION:${appMode === 'solis' ? 'Time for a gentle reflection in Solis.' : 'Revisit today’s 3 book highlights & AI wisdom in Lunaris.'}`,
-        'END:VALARM',
-        'END:VEVENT',
-      ].join('\r\n')
+    eventLines.push(
+      'BEGIN:VEVENT',
+      `UID:lunaris-solis-daily-digest-${appMode}@local`,
+      `DTSTAMP:${dtStamp}`,
+      dtStartProp(remH, remM),
+      'DURATION:PT15M',
+      'RRULE:FREQ=DAILY',
+      `SUMMARY:${escapeIcsText(appMode === 'solis' ? 'Solis — Daily Reflection & Writing Spark' : 'Lunaris — Daily Highlights & Book Wisdom')}`,
+      `DESCRIPTION:${escapeIcsText(`Open your calm reading & writing studio: ${targetUrl}`)}`,
+      `URL:${targetUrl}`,
+      'BEGIN:VALARM',
+      'TRIGGER:-PT0M',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${escapeIcsText(appMode === 'solis' ? 'Time for a gentle reflection in Solis.' : 'Revisit today’s 3 book highlights & AI wisdom in Lunaris.')}`,
+      'END:VALARM',
+      'END:VEVENT'
     );
   }
 
   if (clean.streakNudge) {
     const streakUrl = appMode === 'solis' ? WRITER_APP_URL : `${READER_APP_URL}/?view=habits`;
-    events.push(
-      [
-        'BEGIN:VEVENT',
-        `UID:lunaris-solis-streak-${appMode}@local`,
-        `DTSTAMP:${dtStamp}`,
-        `DTSTART:${y}${m}${d}T${strH}${strM}00`,
-        'DURATION:PT15M',
-        'RRULE:FREQ=DAILY',
-        `SUMMARY:${appMode === 'solis' ? 'Solis — Gentle Evening Writing Check-in' : 'Lunaris — Calm Evening Reading Check-in'}`,
-        `DESCRIPTION:Log a few quiet minutes to keep your streak alive: ${streakUrl}`,
-        `URL:${streakUrl}`,
-        'BEGIN:VALARM',
-        'TRIGGER:PT0M',
-        'ACTION:DISPLAY',
-        'DESCRIPTION:Take 5 calm minutes for your reading & writing rhythm tonight.',
-        'END:VALARM',
-        'END:VEVENT',
-      ].join('\r\n')
+    eventLines.push(
+      'BEGIN:VEVENT',
+      `UID:lunaris-solis-streak-${appMode}@local`,
+      `DTSTAMP:${dtStamp}`,
+      dtStartProp(strH, strM),
+      'DURATION:PT15M',
+      'RRULE:FREQ=DAILY',
+      `SUMMARY:${escapeIcsText(appMode === 'solis' ? 'Solis — Gentle Evening Writing Check-in' : 'Lunaris — Calm Evening Reading Check-in')}`,
+      `DESCRIPTION:${escapeIcsText(`Log a few quiet minutes to keep your streak alive: ${streakUrl}`)}`,
+      `URL:${streakUrl}`,
+      'BEGIN:VALARM',
+      'TRIGGER:-PT0M',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${escapeIcsText('Take 5 calm minutes for your reading & writing rhythm tonight.')}`,
+      'END:VALARM',
+      'END:VEVENT'
     );
   }
 
-  if (events.length === 0) {
-    events.push(
-      [
-        'BEGIN:VEVENT',
-        `UID:lunaris-solis-reminder-${appMode}@local`,
-        `DTSTAMP:${dtStamp}`,
-        `DTSTART:${y}${m}${d}T${remH}${remM}00`,
-        'DURATION:PT15M',
-        'RRULE:FREQ=DAILY',
-        'SUMMARY:Lunaris & Solis — Calm Reading & Writing Time',
-        `DESCRIPTION:Open your local-first reader & studio: ${targetUrl}`,
-        `URL:${targetUrl}`,
-        'BEGIN:VALARM',
-        'TRIGGER:PT0M',
-        'ACTION:DISPLAY',
-        'DESCRIPTION:Your book and writing studio are ready whenever you are.',
-        'END:VALARM',
-        'END:VEVENT',
-      ].join('\r\n')
+  if (eventLines.length === 0) {
+    eventLines.push(
+      'BEGIN:VEVENT',
+      `UID:lunaris-solis-reminder-${appMode}@local`,
+      `DTSTAMP:${dtStamp}`,
+      dtStartProp(remH, remM),
+      'DURATION:PT15M',
+      'RRULE:FREQ=DAILY',
+      `SUMMARY:${escapeIcsText('Lunaris & Solis — Calm Reading & Writing Time')}`,
+      `DESCRIPTION:${escapeIcsText(`Open your local-first reader & studio: ${targetUrl}`)}`,
+      `URL:${targetUrl}`,
+      'BEGIN:VALARM',
+      'TRIGGER:-PT0M',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${escapeIcsText('Your book and writing studio are ready whenever you are.')}`,
+      'END:VALARM',
+      'END:VEVENT'
     );
   }
 
-  const content = [
+  const rawLines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//Lunaris & Solis//Local-First Reminders//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
-    ...events,
+    ...(tzId ? [`X-WR-TIMEZONE:${tzId}`] : []),
+    ...eventLines,
     'END:VCALENDAR',
-    '',
-  ].join('\r\n');
+  ];
+
+  const content = `${rawLines.map(foldIcsLine).join('\r\n')}\r\n`;
 
   return {
     filename: `${appMode}-daily-reminders.ics`,

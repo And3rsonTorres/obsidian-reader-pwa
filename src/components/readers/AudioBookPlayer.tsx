@@ -326,21 +326,39 @@ export const AudioBookPlayer: React.FC<AudioBookPlayerProps> = ({
     return () => clearTimeout(timer);
   }, [book.id, transcript, activeCueId, currentTime]);
 
-  // Sleep Timer countdown
+  // Sleep Timer countdown.
+  // Only the chosen duration restarts the timer; book/progress updates are read
+  // through refs so a progress save (new `book` object) never resets the countdown.
+  const sleepTimerLiveRef = useRef({ book, onSleepTimerFinished, reportProgressThrottled });
+  useEffect(() => {
+    sleepTimerLiveRef.current = { book, onSleepTimerFinished, reportProgressThrottled };
+  });
   useEffect(() => {
     if (sleepTimerMinutes !== null && sleepTimerMinutes > 0) {
       const minutes = sleepTimerMinutes;
-      sleepTimerRef.current = setTimeout(() => {
+      const endsAt = Date.now() + minutes * 60 * 1000;
+      const fire = () => {
         setIsPlaying(false);
         setSleepTimerMinutes(null);
-        reportProgressThrottled(latestTimeRef.current, latestDurationRef.current, true);
-        onSleepTimerFinished?.(book, minutes);
-      }, minutes * 60 * 1000);
+        const live = sleepTimerLiveRef.current;
+        live.reportProgressThrottled(latestTimeRef.current, latestDurationRef.current, true);
+        live.onSleepTimerFinished?.(live.book, minutes);
+      };
+      // Check against the wall clock so background-tab timer throttling cannot extend it.
+      const check = () => {
+        const remaining = endsAt - Date.now();
+        if (remaining <= 0) {
+          fire();
+          return;
+        }
+        sleepTimerRef.current = setTimeout(check, Math.min(remaining, 15000));
+      };
+      sleepTimerRef.current = setTimeout(check, Math.min(minutes * 60 * 1000, 15000));
     }
     return () => {
       if (sleepTimerRef.current) clearTimeout(sleepTimerRef.current);
     };
-  }, [sleepTimerMinutes, book, onSleepTimerFinished]);
+  }, [sleepTimerMinutes]);
 
   const handleSeekCue = (cue: TranscriptCue) => {
     handleSeek(cue.startTime);

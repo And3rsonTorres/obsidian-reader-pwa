@@ -38,6 +38,7 @@ import { extractMemorableQuotes } from '@/lib/readers/quoteExtractor';
 import { SolisReflectionPayload } from '@/lib/appLinks';
 import { SolisLogo } from '@/components/common/BrandMark';
 import { ReadAloudBar } from './ReadAloudBar';
+import { HighlightPreviewPill, ReaderJumpTarget, getJumpTargetForBook } from './HighlightPreviewPill';
 import {
   HIGHLIGHT_COLORS,
   HighlightColor,
@@ -68,6 +69,8 @@ interface PdfReaderProps {
   onReuploadPdf?: (file: File, buffer: ArrayBuffer) => void;
   onOpenAskAi?: (selectedText?: string) => void;
   onReflectInSolis?: (payload: SolisReflectionPayload) => void;
+  /** Non-destructive highlight preview: open at this page without saving progress */
+  jumpTarget?: ReaderJumpTarget | null;
 }
 
 interface PdfOutlineItem {
@@ -370,11 +373,22 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onBackToLibrary,
   onReuploadPdf,
   onOpenAskAi,
-  onReflectInSolis
+  onReflectInSolis,
+  jumpTarget
 }) => {
   const onCacheRecentQuotesRef = useRef(onCacheRecentQuotes);
   const [dismissedFinishReflect, setDismissedFinishReflect] = useState(false);
-  const [currentPage, setCurrentPage] = useState(Math.max(1, book.currentPage || 1));
+  const savedPage = Math.max(1, book.currentPage || 1);
+  // Captured once on mount (reader is keyed by book id): a highlight jump previews a page
+  // without overwriting the saved reading position.
+  const [initialJumpPage] = useState<number | null>(() => {
+    const t = getJumpTargetForBook(jumpTarget, book.id);
+    return t?.page && t.page > 0 ? Math.floor(t.page) : null;
+  });
+  const [previewReturnPage, setPreviewReturnPage] = useState<number | null>(() =>
+    initialJumpPage !== null && initialJumpPage !== savedPage ? savedPage : null
+  );
+  const [currentPage, setCurrentPage] = useState(initialJumpPage ?? savedPage);
   const [totalPages, setTotalPages] = useState(
     Math.max(1, book.totalPages || (book.id === 'demo-pdf-1' ? 48 : 1))
   );
@@ -714,8 +728,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, [pdfBlobUrl, retryNonce]);
 
-  // Persist reading progress + true totalPages only once the PDF document has resolved its real page count
+  // Persist reading progress + true totalPages only once the PDF document has resolved its real page count.
+  // Skipped while previewing a highlight jump so the saved position is never clobbered.
   useEffect(() => {
+    if (previewReturnPage !== null) return;
     const canPersist =
       book.id === 'demo-pdf-1' ? totalPages > 0 : docReadyVersion > 0 && totalPages > 0;
     if (canPersist) {
@@ -725,7 +741,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         totalPages
       );
     }
-  }, [currentPage, totalPages, docReadyVersion, book.id]);
+  }, [currentPage, totalPages, docReadyVersion, book.id, previewReturnPage]);
 
   // Capture up to 3 spoiler-free quotes from the last 2–3 pages read (<= currentPage)
   useEffect(() => {
@@ -1745,6 +1761,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   return (
     <div className="flex flex-col h-full bg-[var(--surface-pane)] text-[var(--text-normal)] relative overflow-hidden">
+      {previewReturnPage !== null && (
+        <HighlightPreviewPill
+          viewingLabel={`Viewing highlight · Page ${currentPage}`}
+          returnLabel={`Return to Page ${previewReturnPage}`}
+          onReturn={() => {
+            const back = previewReturnPage;
+            setPreviewReturnPage(null);
+            goToPage(back);
+          }}
+          onStay={() => setPreviewReturnPage(null)}
+        />
+      )}
       {/* Compact Normal PDF Toolbar (completely hidden in Focus Mode) */}
       {!isImmersiveMode && (
         <div className="px-2 sm:px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center text-xs shrink-0 z-20">

@@ -173,9 +173,20 @@ Return STRICT JSON array of ${targetCount} objects:
     source: 'ai-gemini' | 'ai-local'
   ): HeadwayInspiration[] | null => {
     try {
-      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-      const parsed = JSON.parse(cleaned);
-      const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : null;
+      const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch {
+        const match = cleaned.match(/\[[\s\S]*\]|\{[\s\S]*\}/);
+        if (!match) return null;
+        parsed = JSON.parse(match[0]);
+      }
+      const arr = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { items?: unknown }).items)
+          ? (parsed as { items: unknown[] }).items
+          : null;
       if (!arr || arr.length === 0) return null;
       const now = Date.now();
       const cards: HeadwayInspiration[] = [];
@@ -374,12 +385,48 @@ function buildHeuristicWisdomCards(
 }
 
 /**
- * Merges local and remote Turso WisdomState while respecting deletion tombstones.
+ * Merges local and remote Turso WisdomState using last-write-wins (LWW) timestamps
+ * so deletions stay deleted AND explicit restores/re-generations survive pulls.
  */
 export function mergeWisdomStates(local: WisdomState, remote: WisdomState | null): WisdomState {
   if (!remote) return local;
-  const deletedSet = new Set<string>([...local.deletedIds, ...remote.deletedIds]);
-  const suppressedSet = new Set<string>([...local.suppressedBookIds, ...remote.suppressedBookIds]);
+
+  const mergeMaxMap = (
+    a?: Record<string, number>,
+    b?: Record<string, number>
+  ): Record<string, number> => {
+    const out: Record<string, number> = { ...(a || {}) };
+    for (const [k, v] of Object.entries(b || {})) {
+      if (typeof v === 'number' && v > (out[k] ?? 0)) out[k] = v;
+    }
+    return out;
+  };
+
+  const deletedAt = mergeMaxMap(local.deletedAt, remote.deletedAt);
+  const restoredAt = mergeMaxMap(local.restoredAt, remote.restoredAt);
+  const suppressedBookAt = mergeMaxMap(local.suppressedBookAt, remote.suppressedBookAt);
+  const unsuppressedBookAt = mergeMaxMap(local.unsuppressedBookAt, remote.unsuppressedBookAt);
+
+  // Backfill legacy array-only states with timestamp 1 so newer explicit restores (> 1) win.
+  for (const id of [...local.deletedIds, ...remote.deletedIds]) {
+    if (!deletedAt[id]) deletedAt[id] = 1;
+  }
+  for (const bid of [...local.suppressedBookIds, ...remote.suppressedBookIds]) {
+    if (!suppressedBookAt[bid]) suppressedBookAt[bid] = 1;
+  }
+
+  const deletedSet = new Set<string>();
+  for (const [id, delTs] of Object.entries(deletedAt)) {
+    const resTs = restoredAt[id] ?? 0;
+    if (delTs > resTs) deletedSet.add(id);
+  }
+
+  const suppressedSet = new Set<string>();
+  for (const [bid, supTs] of Object.entries(suppressedBookAt)) {
+    const unsupTs = unsuppressedBookAt[bid] ?? 0;
+    if (supTs > unsupTs) suppressedSet.add(bid);
+  }
+
   const generatedSet = new Set<string>([...local.generatedBookIds, ...remote.generatedBookIds]);
 
   const itemMap = new Map<string, HeadwayInspiration>();
@@ -397,5 +444,9 @@ export function mergeWisdomStates(local: WisdomState, remote: WisdomState | null
     suppressedBookIds: Array.from(suppressedSet),
     generatedBookIds: Array.from(generatedSet),
     showStarters: local.showStarters ?? remote.showStarters ?? false,
+    deletedAt,
+    restoredAt,
+    suppressedBookAt,
+    unsuppressedBookAt,
   };
 }

@@ -1,5 +1,4 @@
 import { WorkspaceSettings } from '@/types/workspace';
-import { encodeDirectSyncCode } from '@/lib/turso/tursoClient';
 
 export const IS_WRITER_APP = process.env.NEXT_PUBLIC_APP_MODE === 'writer';
 
@@ -137,33 +136,9 @@ export function buildCrossAppUrl(
 
   const hashParams = new URLSearchParams();
 
-  const tursoUrl = settings.tursoUrl?.trim() || '';
-  const tursoToken = settings.tursoAuthToken?.trim() || '';
-  const passphrase = settings.encryptionPassphrase?.trim() || '';
-
-  if (
-    tursoUrl &&
-    tursoUrl !== 'managed://obsidian-cloud' &&
-    tursoToken &&
-    passphrase
-  ) {
-    const token = encodeDirectSyncCode({
-      version: 1,
-      tursoUrl,
-      tursoAuthToken: tursoToken,
-      encryptionPassphrase: passphrase,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 2 * 60 * 1000, // Tight 2-minute TTL for cross-app swaps
-      librarySummary: {
-        booksCount: options.booksCount || 0,
-        notesCount: options.notesCount || 0,
-        flashcardsCount: 0,
-      },
-    });
-    if (token) {
-      hashParams.set('handoff', token);
-    }
-  }
+  // Credentials are never placed in cross-app URL hashes (OBSYNC1_ retired).
+  // Pair Lunaris & Solis once via encrypted OBSYNC2_ Device Sync.
+  void settings;
 
   if (options.reflection) {
     const encodedReflect = encodeReflectionPayload(options.reflection);

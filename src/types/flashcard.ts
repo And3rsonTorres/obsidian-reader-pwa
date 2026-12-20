@@ -50,4 +50,12 @@ export interface WisdomState {
   suppressedBookIds: string[];
   generatedBookIds: string[];
   showStarters?: boolean;
+  /** Per-id deletion timestamps (LWW) */
+  deletedAt?: Record<string, number>;
+  /** Per-id restoration timestamps (LWW — beats older deletedAt on merge) */
+  restoredAt?: Record<string, number>;
+  /** Per-bookId suppression timestamps (LWW) */
+  suppressedBookAt?: Record<string, number>;
+  /** Per-bookId unsuppression timestamps (LWW — set when user explicitly generates for a book) */
+  unsuppressedBookAt?: Record<string, number>;
 }

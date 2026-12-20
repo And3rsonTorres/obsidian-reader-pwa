@@ -119,19 +119,28 @@ export async function POST(request: NextRequest) {
 
     let lastStatus = 502;
     let skipAiStudio = false;
+    let skipVertexExpress = false;
 
     for (const candidate of candidates) {
       if (skipAiStudio && candidate.gateway === 'ai-studio') continue;
+      if (skipVertexExpress && candidate.gateway === 'vertex-express') continue;
 
       const url = buildEndpointUrl(candidate.gateway, candidate.model);
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': activeKey,
-        },
-        body: JSON.stringify(payload),
-      });
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': activeKey,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch {
+        lastStatus = 504;
+        continue;
+      }
 
       if (res.ok) {
         const data = await res.json();
@@ -157,8 +166,9 @@ export async function POST(request: NextRequest) {
       }
 
       lastStatus = res.status;
-      if (candidate.gateway === 'ai-studio' && (res.status === 401 || res.status === 403)) {
-        skipAiStudio = true;
+      if (res.status === 401 || res.status === 403) {
+        if (candidate.gateway === 'ai-studio') skipAiStudio = true;
+        else skipVertexExpress = true;
       }
       if (res.status === 429) {
         break;

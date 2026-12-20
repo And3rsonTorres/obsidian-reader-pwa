@@ -27,8 +27,8 @@ interface DailyInspirationsProps {
   books: Book[];
   wisdomState: WisdomState;
   isGenerating?: boolean;
-  onGenerateForBook: (book: Book) => Promise<void>;
-  onGenerateAutoBatch: () => Promise<void>;
+  onGenerateForBook: (book: Book) => Promise<string | void>;
+  onGenerateAutoBatch: () => Promise<string | void>;
   onDeleteWisdom: (item: HeadwayInspiration) => void;
   onUndoDeleteWisdom: (item: HeadwayInspiration, prevState: WisdomState) => void;
   onRestoreStarters: () => void;
@@ -65,6 +65,7 @@ export const DailyInspirations: React.FC<DailyInspirationsProps> = ({
   const [selectedBookId, setSelectedBookId] = useState<string>('');
   const [addedDeckId, setAddedDeckId] = useState<string | null>(null);
   const [savedNoteId, setSavedNoteId] = useState<string | null>(null);
+  const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [undoEntry, setUndoEntry] = useState<{
     item: HeadwayInspiration;
     prevState: WisdomState;
@@ -196,7 +197,12 @@ export const DailyInspirations: React.FC<DailyInspirationsProps> = ({
               <button
                 type="button"
                 disabled={isGenerating || !activeBookChoice}
-                onClick={() => activeBookChoice && void onGenerateForBook(activeBookChoice)}
+                onClick={async () => {
+                  if (!activeBookChoice) return;
+                  setStatusFeedback(null);
+                  const msg = await onGenerateForBook(activeBookChoice);
+                  if (typeof msg === 'string' && msg) setStatusFeedback(msg);
+                }}
                 className="touch-target sm:min-h-0 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:opacity-90 text-white font-semibold flex items-center gap-1.5 transition-opacity disabled:opacity-50"
               >
                 {isGenerating ? (
@@ -213,7 +219,11 @@ export const DailyInspirations: React.FC<DailyInspirationsProps> = ({
             <button
               type="button"
               disabled={isGenerating}
-              onClick={() => void onGenerateAutoBatch()}
+              onClick={async () => {
+                setStatusFeedback(null);
+                const msg = await onGenerateAutoBatch();
+                if (typeof msg === 'string' && msg) setStatusFeedback(msg);
+              }}
               className="touch-target sm:min-h-0 px-2.5 py-1.5 rounded-lg bg-[var(--bg-primary)] hover:bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-normal)] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
               title="Automatically synthesize wisdom from recently read or highlighted books"
             >
@@ -246,6 +256,24 @@ export const DailyInspirations: React.FC<DailyInspirationsProps> = ({
           )}
         </div>
       </div>
+
+      {/* Generation Status Feedback */}
+      {statusFeedback && (
+        <div
+          role="status"
+          data-testid="wisdom-status-banner"
+          className="px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs text-[var(--text-muted)]"
+        >
+          <span>{statusFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setStatusFeedback(null)}
+            className="text-[11px] text-[var(--text-faint)] hover:text-[var(--text-normal)] shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Undo Delete Banner */}
       {undoEntry && (
