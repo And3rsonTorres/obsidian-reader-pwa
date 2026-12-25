@@ -5,25 +5,29 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Weekly Sunday 14:00 UTC live production health check (alerts if CSP, SW, or APIs silently regress)
+    - cron: '0 14 * * 0'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-deploy-${{ github.ref }}
+  group: ci-deploy-${{ github.ref }}-${{ github.event_name == 'schedule' && 'weekly' || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
-    name: Typecheck & Build
+    name: Typecheck, Unit Tests & Build
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -34,20 +38,23 @@ jobs:
       - name: TypeScript check
         run: npx tsc --noEmit
 
+      - name: Unit & parity test suite
+        run: npm test
+
       - name: Production build check
         run: npm run build
 
   deploy-lunaris:
     name: Deploy Lunaris (Production)
     needs: verify
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -61,14 +68,14 @@ jobs:
   deploy-solis:
     name: Deploy Solis (Production)
     needs: deploy-lunaris
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -78,3 +85,24 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID_SOLIS }}
         run: npx vercel@latest deploy --prod --yes
+
+  smoke-live:
+    name: Live Production Smoke Test
+    needs: [deploy-solis]
+    if: |
+      always() && (
+        github.event_name == 'schedule' ||
+        (github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.deploy-solis.result == 'success')
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Verify live Lunaris & Solis production endpoints
+        run: npm run smoke:live

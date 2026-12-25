@@ -272,6 +272,24 @@ Open `http://localhost:3000` for **Lunaris** and `http://localhost:3000/writer` 
 
 ---
 
+## 🎯 Non-Goals
+
+To keep Lunaris &amp; Solis fast, private, and maintainable for years, the following are **deliberately left out**:
+
+- **No Hosted User Accounts or Cloud Database:** Your books, notes, and drafts never sit on a central multi-tenant server; sync is strictly optional Pure BYOK (your own encrypted Turso DB).
+- **No Rigid Folder-Tree / Graph PKM Complexity:** The Messy Vault stays intentionally flat and search-first (`#tags` + `[[links]]`) rather than maintaining a heavy 2D/3D graph or nested folder taxonomy.
+- **No Centralized Web Push Server:** Zero background tracking or push relays; reminders run locally with in-app toast banners, OS alerts, and `.ics` calendar exports.
+
+---
+
+## ⚙️ Autonomy & Hands-Off Operations
+
+- **Automated CI/CD ([`.github/workflows/ci-deploy.yml`](.github/workflows/ci-deploy.yml)):** Every push to `main` automatically runs `tsc --noEmit`, `npm test` (including `package.json` ↔ `sw.js` cache parity, SSRF guard, RSS/VTT/OPML, Gemini helpers, and theme migration checks), and `npm run build`, then sequentially deploys **Lunaris** and **Solis** to Vercel production and runs a post-deploy live smoke test (`npm run smoke:live`).
+- **Weekly Sunday Health Check:** A scheduled GitHub Actions cron (`0 14 * * 0` UTC) runs `npm run smoke:live` against both production URLs every Sunday and flags any silent CSP, Service Worker, or API regressions automatically.
+- **One-Command Local Verification:** Run `npm run check` to execute typecheck, unit tests, and production build in a single command.
+
+---
+
 ## ⚠️ Known Limitations
 
 Because Lunaris &amp; Solis are **local-first, zero-server PWAs** (no hosted user database or push server):
