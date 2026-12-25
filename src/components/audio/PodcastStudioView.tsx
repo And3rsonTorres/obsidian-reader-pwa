@@ -20,6 +20,7 @@ import {
   Feather,
   X,
   Users,
+  Rss,
 } from 'lucide-react';
 import { Book, BookHighlight } from '@/types/book';
 import {
@@ -45,6 +46,7 @@ import {
 } from '@/lib/audio/podcastAudio';
 import { getPodcastAudioBlob, savePodcastAudioBlob } from '@/lib/storage/idb';
 import { SolisReflectionPayload } from '@/lib/appLinks';
+import { RssFeedsPanel } from './RssFeedsPanel';
 
 export interface PodcastSeedRequest {
   nonce: number;
@@ -72,6 +74,8 @@ interface PodcastStudioViewProps {
   onStartFollowUpDraft?: (title: string, promptText: string) => void;
   /** Lunaris: open a reflection in Solis from a briefing */
   onReflectInSolis?: (payload: SolisReflectionPayload) => void;
+  /** Optional: save an RSS episode / briefing as an Obsidian Vault note */
+  onSaveToVault?: (title: string, markdown: string) => Promise<void> | void;
   /** Lunaris: notify parent when an episode is playing so persistent mini-player can stay synced */
   onActivePlaybackChange?: (payload: {
     episode: PodcastEpisode;
@@ -106,9 +110,12 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
   seedRequest,
   onStartFollowUpDraft,
   onReflectInSolis,
+  onSaveToVault,
   onActivePlaybackChange,
 }) => {
   const isSolis = appOrigin === 'solis';
+  const [studioTab, setStudioTab] = useState<'studio' | 'feeds'>('studio');
+  const [rssUnreadCount, setRssUnreadCount] = useState<number>(0);
   const availableFormats: PodcastFormat[] = isSolis
     ? ['deep-dive', 'solo-essay', 'socratic']
     : ['previously-on', 'book-club'];
@@ -420,10 +427,10 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
 
     try {
       const chosenDrafts: Array<{ id: string; title: string; content: string }> = [];
+      if (activeSeedDraft && includeSeedDraft) {
+        chosenDrafts.push(activeSeedDraft);
+      }
       if (isSolis) {
-        if (activeSeedDraft && includeSeedDraft) {
-          chosenDrafts.push(activeSeedDraft);
-        }
         for (const id of selectedEntryIds) {
           const entry = writingEntries.find((e) => e.id === id);
           if (entry && !chosenDrafts.some((d) => d.id === entry.id)) {
@@ -443,7 +450,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
       const chosenBooks = !isSolis
         ? books.filter((b) => selectedBookIds.includes(b.id)).slice(0, format === 'previously-on' ? 1 : 3)
         : [];
-      if (!isSolis && chosenBooks.length === 0 && books[0]) {
+      if (!isSolis && chosenBooks.length === 0 && chosenDrafts.length === 0 && books[0]) {
         chosenBooks.push(books[0]);
       }
 
@@ -588,29 +595,98 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
           </div>
         </div>
 
-        {/* All / Lunaris / Solis Filter Pill */}
-        <div
-          role="group"
-          aria-label="Filter episodes by app origin"
-          className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)]"
-        >
-          {(['all', 'lunaris', 'solis'] as const).map((f) => (
+        <div className="flex flex-wrap items-center gap-2">
+          {/* AI Studio / RSS Feeds Switcher */}
+          <div
+            role="tablist"
+            aria-label="Podcast workspace mode"
+            className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)]"
+          >
             <button
-              key={f}
               type="button"
-              onClick={() => setOriginFilter(f)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium capitalize transition-colors ${
-                originFilter === f
+              role="tab"
+              aria-selected={studioTab === 'studio'}
+              data-testid="podcast-tab-studio"
+              onClick={() => setStudioTab('studio')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                studioTab === 'studio'
                   ? 'bg-[var(--accent)] text-white'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
               }`}
             >
-              {f === 'all' ? 'All' : f === 'lunaris' ? '☾ Lunaris' : '☀ Solis'}
+              <Sparkles className="w-3 h-3" aria-hidden="true" />
+              <span>AI Studio</span>
             </button>
-          ))}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioTab === 'feeds'}
+              data-testid="podcast-tab-feeds"
+              onClick={() => setStudioTab('feeds')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                studioTab === 'feeds'
+                  ? 'bg-[var(--accent)] text-white'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+              }`}
+            >
+              <Rss className="w-3 h-3" aria-hidden="true" />
+              <span>Feeds</span>
+              {rssUnreadCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+                  {rssUnreadCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {/* All / Lunaris / Solis Filter Pill (shown on AI Studio tab) */}
+          {studioTab === 'studio' && (
+            <div
+              role="group"
+              aria-label="Filter episodes by app origin"
+              className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)]"
+            >
+              {(['all', 'lunaris', 'solis'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setOriginFilter(f)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium capitalize transition-colors ${
+                    originFilter === f
+                      ? 'bg-[var(--accent)] text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
+                  }`}
+                >
+                  {f === 'all' ? 'All' : f === 'lunaris' ? '☾ Lunaris' : '☀ Solis'}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
+      {/* External RSS Podcast & Website Feeds Panel (kept mounted so audio persists in Mini-Player) */}
+      <div className={studioTab === 'feeds' ? 'flex-1 min-h-[600px]' : 'hidden'}>
+        <RssFeedsPanel
+          appOrigin={appOrigin}
+          geminiApiKey={geminiApiKey}
+          onUnreadCountChange={setRssUnreadCount}
+          onConvertToAiPodcast={(title, text) => {
+            setActiveSeedDraft({ id: `rss_${Date.now()}`, title, content: text });
+            setIncludeSeedDraft(true);
+            setStudioTab('studio');
+            setStatusMessage(
+              `Loaded RSS post "${title}" into AI Studio — tap Generate Script & Insights to synthesize an episode.`
+            );
+          }}
+          onStartFollowUpDraft={onStartFollowUpDraft}
+          onReflectInSolis={onReflectInSolis}
+          onSaveToVault={onSaveToVault}
+          onActivePlaybackChange={onActivePlaybackChange}
+        />
+      </div>
+
+      <div className={studioTab === 'studio' ? 'space-y-5' : 'hidden'}>
       {/* Composer Card */}
       <section className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -782,6 +858,18 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
                 )}
               </div>
               <div className="flex flex-wrap gap-1.5">
+                {activeSeedDraft && (
+                  <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--accent)]/15 border border-[var(--accent)]/40 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={includeSeedDraft}
+                      onChange={(e) => setIncludeSeedDraft(e.target.checked)}
+                    />
+                    <span className="font-medium truncate max-w-[200px]">
+                      RSS / Article: {activeSeedDraft.title || 'Untitled'}
+                    </span>
+                  </label>
+                )}
                 {books.slice(0, 8).map((b) => {
                   const checked = selectedBookIds.includes(b.id);
                   return (
@@ -1375,6 +1463,7 @@ export const PodcastStudioView: React.FC<PodcastStudioViewProps> = ({
             </div>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

@@ -4,6 +4,7 @@ import { Book, BookHighlight } from '@/types/book';
 import { HabitDayLog } from '@/types/habit';
 import { SyncCodePayload } from '@/types/sync';
 import { WritingEntry, WritingProfile, PodcastEpisode } from '@/types/writing';
+import { RssSyncState } from '@/types/rss';
 import { WisdomState } from '@/types/flashcard';
 import { NotificationPreferences } from '@/types/workspace';
 import { EncryptedPayload } from '@/lib/crypto/vaultCrypto';
@@ -818,17 +819,19 @@ export async function deleteBookFromTurso(client: VaultClient, bookId: string): 
   await deleteBookChunksFromTurso(client, bookId);
 }
 
-// Writing Studio, Personal Wisdom, Notification Preferences & Sync Tombstones Bundle
+// Writing Studio, Personal Wisdom, Notification Preferences, RSS Subscriptions & Sync Tombstones Bundle
 export interface EncryptedWritingStateBundle {
   entries: WritingEntry[];
   profile: WritingProfile;
   wisdom?: WisdomState;
   notifications?: NotificationPreferences;
   podcasts?: PodcastEpisode[];
+  rss?: RssSyncState;
   tombstones?: {
     deletedBookIds: Record<string, number>;
     deletedHighlightIds: Record<string, number>;
     deletedPodcastIds?: Record<string, number>;
+    deletedFeedIds?: Record<string, number>;
   };
 }
 

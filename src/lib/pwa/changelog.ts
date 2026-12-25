@@ -9,11 +9,36 @@ export interface ChangelogRelease {
   }>;
 }
 
-export const CURRENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || '0.6.0';
-export const CURRENT_SW_CACHE = process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v0.6.0';
+export const CURRENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || '0.7.0';
+export const CURRENT_SW_CACHE = process.env.NEXT_PUBLIC_SW_CACHE || 'lunaris-solis-v0.7.0';
 export const LAST_SEEN_VERSION_KEY = 'lunaris_last_seen_version_v1';
 
 export const APP_CHANGELOG: readonly ChangelogRelease[] = [
+  {
+    version: '0.7.0',
+    date: 'December 2026',
+    headline: 'RSS Podcasts, Website Feed Auto-Retrieve & Offline Listening',
+    highlights: [
+      {
+        badge: 'New',
+        title: 'Follow Any Podcast RSS or Website Feed (Auto-Discover + OPML)',
+        detail:
+          'New "Feeds" tab inside Lunaris Briefings and Solis Podcasts lets you follow native podcast RSS feeds (Omny Studio, Apple, Substack, Libsyn) or paste any website URL for automatic RSS/Atom discovery, with OPML 2.0 import/export and stale-feed auto-retrieve.',
+      },
+      {
+        badge: 'New',
+        title: 'Dual-Mode Playback, Synced Transcripts & Text-to-AI-Podcast',
+        detail:
+          'Stream MP3 enclosures directly or download episodes into IndexedDB for full offline listening (speed, ±15s skip, resume timestamp, sleep timer, MediaSession), read clickable <podcast:transcript> VTT/SRT cues, generate BYOK Gemini 4 Hydrogen takeaways or Transcribe 1 transcripts, Reflect in Solis, Save to Vault, or turn text-only RSS articles into AI podcasts in 1 tap.',
+      },
+      {
+        badge: 'Security',
+        title: 'SSRF-Hardened /api/rss Proxy + Encrypted Turso Feed Sync',
+        detail:
+          'Server-side /api/rss enforces HTTPS-only, Fetch Metadata isolation, private/loopback/link-local/metadata IP blocking across redirects, and payload ceilings, while encrypted Turso sync keeps subscriptions, bookmarks, playback timestamps, and deletion tombstones aligned across devices.',
+      },
+    ],
+  },
   {
     version: '0.6.0',
     date: 'December 2026',

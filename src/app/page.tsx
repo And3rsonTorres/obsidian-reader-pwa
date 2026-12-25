@@ -132,9 +132,12 @@ import {
   savePodcastEpisode as dbSavePodcastEpisode,
   savePodcastEpisodes as dbSavePodcastEpisodes,
   deletePodcastEpisode as dbDeletePodcastEpisode,
+  buildRssSyncState,
+  applyMergedRssSyncState,
   defaultSettings
 } from '@/lib/storage/idb';
 import { mergePodcastLists } from '@/lib/audio/podcastScriptService';
+import { mergeRssSyncState } from '@/lib/rss/rssParser';
 import type { PodcastSeedRequest } from '@/components/audio/PodcastStudioView';
 import { PodcastMiniPlayer, ActiveMiniPodcastState } from '@/components/audio/PodcastMiniPlayer';
 import { deleteNoteEverywhere, deleteWritingEntryEverywhere } from '@/lib/vault/noteMutations';
@@ -2468,6 +2471,7 @@ function ObsidianReaderWorkspace() {
       const bookCount = await syncBooksToTurso(client, books, passphrase);
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogs), passphrase);
       await syncHighlightsToTurso(client, allHighlights, passphrase);
+      const localRssState = await buildRssSyncState();
       await syncWritingStateToTurso(
         client,
         {
@@ -2476,6 +2480,7 @@ function ObsidianReaderWorkspace() {
           wisdom: wisdomStateRef.current,
           notifications: settingsRef.current.notifications,
           podcasts: podcastEpisodesRef.current.map(({ hasLocalAudio: _h, ...rest }) => rest),
+          rss: localRssState,
           tombstones: localTombstones,
         },
         passphrase
@@ -2540,6 +2545,7 @@ function ObsidianReaderWorkspace() {
         deletedBookIds: { ...localTombstones.deletedBookIds, ...(pulledWriting?.tombstones?.deletedBookIds || {}) },
         deletedHighlightIds: { ...localTombstones.deletedHighlightIds, ...(pulledWriting?.tombstones?.deletedHighlightIds || {}) },
         deletedPodcastIds: { ...(localTombstones.deletedPodcastIds || {}), ...(pulledWriting?.tombstones?.deletedPodcastIds || {}) },
+        deletedFeedIds: { ...(localTombstones.deletedFeedIds || {}), ...(pulledWriting?.tombstones?.deletedFeedIds || {}) },
       };
       await saveSyncTombstones(mergedTombstones);
 
@@ -2586,6 +2592,14 @@ function ObsidianReaderWorkspace() {
           await dbSavePodcastEpisodes(mergedPods);
           podcastEpisodesRef.current = mergedPods;
           setPodcastEpisodes(mergedPods);
+        }
+        if (pulledWriting.rss || pulledWriting.tombstones?.deletedFeedIds) {
+          const localRss = await buildRssSyncState();
+          const mergedRss = mergeRssSyncState(
+            { ...localRss, deletedFeedIds: mergedTombstones.deletedFeedIds },
+            pulledWriting.rss
+          );
+          await applyMergedRssSyncState(mergedRss);
         }
         if (pulledWriting.wisdom) {
           const mergedWisdom = mergeWisdomStates(wisdomStateRef.current, pulledWriting.wisdom);
@@ -4647,6 +4661,23 @@ function ObsidianReaderWorkspace() {
                   geminiApiKey={settings.geminiApiKey}
                   seedRequest={podcastSeed}
                   onReflectInSolis={handleReflectInSolis}
+                  onSaveToVault={async (title, markdown) => {
+                    const safeName = title.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80) || 'RSS Episode';
+                    const id = `${safeName}.md`;
+                    const now = Date.now();
+                    const note: VaultNote = {
+                      id,
+                      title: safeName,
+                      path: id,
+                      content: markdown,
+                      tags: ['rss', 'podcast'],
+                      links: [],
+                      backlinks: [],
+                      createdAt: now,
+                      updatedAt: now,
+                    };
+                    await handleSaveNote(note);
+                  }}
                   onActivePlaybackChange={setMiniPodcast}
                 />
               </div>

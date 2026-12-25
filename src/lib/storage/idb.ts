@@ -5,6 +5,14 @@ import { AudiobookTranscript } from '@/types/transcript';
 import { WorkspaceSettings } from '@/types/workspace';
 import { Flashcard, WisdomState } from '@/types/flashcard';
 import { WritingEntry, WritingProfile, PodcastEpisode } from '@/types/writing';
+import {
+  DEFAULT_RSS_PREFERENCES,
+  RssEpisodeItem,
+  RssEpisodeProgressRecord,
+  RssFeedSubscription,
+  RssPreferences,
+  RssSyncState,
+} from '@/types/rss';
 import { createEmptyWritingProfile } from '@/lib/writing/gamification';
 import { createEmptyWisdomState } from '@/lib/ai/wisdomService';
 import { clearDerivedKeyCache } from '@/lib/crypto/vaultCrypto';
@@ -33,6 +41,10 @@ const KEYS = {
   SYNC_TOMBSTONES: 'obsidian_sync_tombstones',
   PODCAST_EPISODES: 'obsidian_solis_podcasts',
   PODCAST_AUDIO_PREFIX: 'obsidian_podcast_audio_',
+  RSS_FEEDS: 'obsidian_rss_feeds',
+  RSS_EPISODES_PREFIX: 'obsidian_rss_episodes_',
+  RSS_AUDIO_PREFIX: 'obsidian_rss_audio_',
+  RSS_PREFS: 'obsidian_rss_prefs',
 };
 
 const LAST_OPENED_BOOK_LS_KEY = 'lunaris_last_opened_book_v1';
@@ -497,11 +509,12 @@ export async function saveNotificationsInbox(items: AppNotificationItem[]): Prom
   await set(KEYS.NOTIFICATIONS_INBOX, trimNotificationInbox(items));
 }
 
-// Sync Deletion Tombstones (prevents deleted books/highlights/podcasts from resurrecting on Turso pull)
+// Sync Deletion Tombstones (prevents deleted books/highlights/podcasts/rss feeds from resurrecting on Turso pull)
 export interface SyncTombstones {
   deletedBookIds: Record<string, number>;
   deletedHighlightIds: Record<string, number>;
   deletedPodcastIds?: Record<string, number>;
+  deletedFeedIds?: Record<string, number>;
 }
 
 export async function getSyncTombstones(): Promise<SyncTombstones> {
@@ -510,6 +523,7 @@ export async function getSyncTombstones(): Promise<SyncTombstones> {
     deletedBookIds: stored?.deletedBookIds ? { ...stored.deletedBookIds } : {},
     deletedHighlightIds: stored?.deletedHighlightIds ? { ...stored.deletedHighlightIds } : {},
     deletedPodcastIds: stored?.deletedPodcastIds ? { ...stored.deletedPodcastIds } : {},
+    deletedFeedIds: stored?.deletedFeedIds ? { ...stored.deletedFeedIds } : {},
   };
 }
 
@@ -533,6 +547,20 @@ export async function recordPodcastDeletionTombstone(episodeId: string): Promise
   const current = await getSyncTombstones();
   current.deletedPodcastIds = { ...(current.deletedPodcastIds || {}), [episodeId]: Date.now() };
   await saveSyncTombstones(current);
+}
+
+export async function recordFeedDeletionTombstone(feedId: string): Promise<void> {
+  const current = await getSyncTombstones();
+  current.deletedFeedIds = { ...(current.deletedFeedIds || {}), [feedId]: Date.now() };
+  await saveSyncTombstones(current);
+}
+
+export async function clearFeedDeletionTombstone(feedId: string): Promise<void> {
+  const current = await getSyncTombstones();
+  if (current.deletedFeedIds && feedId in current.deletedFeedIds) {
+    delete current.deletedFeedIds[feedId];
+    await saveSyncTombstones(current);
+  }
 }
 
 export async function clearHighlightDeletionTombstone(highlightId: string): Promise<void> {
@@ -600,6 +628,224 @@ export async function getPodcastAudioBlob(episodeId: string): Promise<Blob | und
 export async function hasPodcastAudioBlob(episodeId: string): Promise<boolean> {
   const allKeys = await keys();
   return allKeys.includes(`${KEYS.PODCAST_AUDIO_PREFIX}${episodeId}`);
+}
+
+// RSS Podcast & Website Feeds + Offline Cached Episodes & Audio Blobs (v0.7.0)
+export async function getRssFeeds(): Promise<RssFeedSubscription[]> {
+  const stored = await get<RssFeedSubscription[]>(KEYS.RSS_FEEDS);
+  if (!Array.isArray(stored)) return [];
+  return [...stored].sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+}
+
+export async function saveRssFeeds(feeds: RssFeedSubscription[]): Promise<void> {
+  await set(KEYS.RSS_FEEDS, feeds);
+}
+
+export async function upsertRssFeed(feed: RssFeedSubscription): Promise<RssFeedSubscription[]> {
+  await clearFeedDeletionTombstone(feed.id);
+  const existing = await getRssFeeds();
+  const prev = existing.find((f) => f.id === feed.id);
+  const merged: RssFeedSubscription = prev
+    ? {
+        ...prev,
+        ...feed,
+        createdAt: prev.createdAt || feed.createdAt,
+        lastSeenEpisodeAt: feed.lastSeenEpisodeAt ?? prev.lastSeenEpisodeAt,
+      }
+    : feed;
+  const next = [merged, ...existing.filter((f) => f.id !== feed.id)].sort(
+    (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+  );
+  await saveRssFeeds(next);
+  return next;
+}
+
+export async function deleteRssFeed(feedId: string): Promise<RssFeedSubscription[]> {
+  const existing = await getRssFeeds();
+  const next = existing.filter((f) => f.id !== feedId);
+  await saveRssFeeds(next);
+
+  const episodes = await getRssEpisodesForFeed(feedId);
+  for (const ep of episodes) {
+    await del(`${KEYS.RSS_AUDIO_PREFIX}${ep.id}`);
+  }
+  await del(`${KEYS.RSS_EPISODES_PREFIX}${feedId}`);
+  await recordFeedDeletionTombstone(feedId);
+  return next;
+}
+
+export async function getRssEpisodesForFeed(feedId: string): Promise<RssEpisodeItem[]> {
+  const stored = await get<RssEpisodeItem[]>(`${KEYS.RSS_EPISODES_PREFIX}${feedId}`);
+  if (!Array.isArray(stored)) return [];
+  const allKeys = new Set((await keys()).map((k) => String(k)));
+  return stored
+    .map((ep) => ({
+      ...ep,
+      hasOfflineAudio: allKeys.has(`${KEYS.RSS_AUDIO_PREFIX}${ep.id}`),
+    }))
+    .sort((a, b) => (b.pubDateMs || 0) - (a.pubDateMs || 0));
+}
+
+export async function getAllRssEpisodes(): Promise<RssEpisodeItem[]> {
+  const feeds = await getRssFeeds();
+  const allKeys = new Set((await keys()).map((k) => String(k)));
+  const all: RssEpisodeItem[] = [];
+  for (const feed of feeds) {
+    const list = await get<RssEpisodeItem[]>(`${KEYS.RSS_EPISODES_PREFIX}${feed.id}`);
+    if (Array.isArray(list)) {
+      for (const ep of list) {
+        all.push({
+          ...ep,
+          hasOfflineAudio: allKeys.has(`${KEYS.RSS_AUDIO_PREFIX}${ep.id}`),
+        });
+      }
+    }
+  }
+  return all.sort((a, b) => (b.pubDateMs || 0) - (a.pubDateMs || 0));
+}
+
+export async function saveRssEpisodesForFeed(feedId: string, episodes: RssEpisodeItem[]): Promise<void> {
+  const stripped = episodes.map(({ hasOfflineAudio: _h, ...rest }) => rest);
+  await set(`${KEYS.RSS_EPISODES_PREFIX}${feedId}`, stripped);
+}
+
+export async function updateRssEpisode(
+  feedId: string,
+  episodeId: string,
+  patch: Partial<RssEpisodeItem>
+): Promise<RssEpisodeItem | undefined> {
+  const list = await getRssEpisodesForFeed(feedId);
+  let updated: RssEpisodeItem | undefined;
+  const next = list.map((ep) => {
+    if (ep.id !== episodeId) return ep;
+    updated = { ...ep, ...patch, updatedAt: Date.now() };
+    return updated;
+  });
+  if (updated) {
+    await saveRssEpisodesForFeed(feedId, next);
+  }
+  return updated;
+}
+
+export async function saveRssOfflineAudio(episodeId: string, blob: Blob): Promise<void> {
+  try {
+    await set(`${KEYS.RSS_AUDIO_PREFIX}${episodeId}`, blob);
+  } catch {
+    const buf = await blob.arrayBuffer();
+    await set(`${KEYS.RSS_AUDIO_PREFIX}${episodeId}`, { buf, type: blob.type || 'audio/mpeg' });
+  }
+}
+
+export async function getRssOfflineAudio(episodeId: string): Promise<Blob | undefined> {
+  const stored = await get<Blob | ArrayBuffer | { buf: ArrayBuffer; type?: string }>(
+    `${KEYS.RSS_AUDIO_PREFIX}${episodeId}`
+  );
+  if (!stored) return undefined;
+  if (stored instanceof Blob) {
+    return stored.type ? stored : stored.slice(0, stored.size, 'audio/mpeg');
+  }
+  if (stored instanceof ArrayBuffer) {
+    return new Blob([stored], { type: 'audio/mpeg' });
+  }
+  if (stored && typeof stored === 'object' && stored.buf instanceof ArrayBuffer) {
+    return new Blob([stored.buf], { type: stored.type || 'audio/mpeg' });
+  }
+  return undefined;
+}
+
+export async function deleteRssOfflineAudio(feedId: string, episodeId: string): Promise<void> {
+  await del(`${KEYS.RSS_AUDIO_PREFIX}${episodeId}`);
+  await updateRssEpisode(feedId, episodeId, { hasOfflineAudio: false });
+}
+
+export async function getRssPreferences(): Promise<RssPreferences> {
+  const stored = await get<Partial<RssPreferences>>(KEYS.RSS_PREFS);
+  return {
+    autoRefreshOnOpen: stored?.autoRefreshOnOpen ?? DEFAULT_RSS_PREFERENCES.autoRefreshOnOpen,
+    staleMinutes:
+      typeof stored?.staleMinutes === 'number' && stored.staleMinutes >= 5
+        ? stored.staleMinutes
+        : DEFAULT_RSS_PREFERENCES.staleMinutes,
+  };
+}
+
+export async function saveRssPreferences(prefs: RssPreferences): Promise<void> {
+  await set(KEYS.RSS_PREFS, prefs);
+}
+
+/**
+ * Builds the compact RSS state payload (subscriptions + progress/bookmarks + deletion tombstones)
+ * for encrypted Turso sync. Offline audio blobs remain local in IndexedDB.
+ */
+export async function buildRssSyncState(): Promise<RssSyncState> {
+  const [feeds, episodes, tombstones] = await Promise.all([
+    getRssFeeds(),
+    getAllRssEpisodes(),
+    getSyncTombstones(),
+  ]);
+  const progress: Record<string, RssEpisodeProgressRecord> = {};
+  for (const ep of episodes) {
+    if (ep.played || ep.bookmarked || (ep.playbackPositionSec && ep.playbackPositionSec > 0)) {
+      progress[ep.id] = {
+        positionSec: Math.floor(ep.playbackPositionSec || 0),
+        played: ep.played,
+        bookmarked: ep.bookmarked,
+        updatedAt: ep.updatedAt || Date.now(),
+      };
+    }
+  }
+  return {
+    feeds,
+    progress,
+    deletedFeedIds: tombstones.deletedFeedIds || {},
+  };
+}
+
+/**
+ * Applies a merged RssSyncState back into IndexedDB (updating subscriptions, episode progress,
+ * and removing tombstoned feeds).
+ */
+export async function applyMergedRssSyncState(merged: RssSyncState): Promise<void> {
+  const localFeeds = await getRssFeeds();
+  const keptFeedIds = new Set(merged.feeds.map((f) => f.id));
+  for (const lf of localFeeds) {
+    if (!keptFeedIds.has(lf.id)) {
+      const eps = await getRssEpisodesForFeed(lf.id);
+      for (const ep of eps) {
+        await del(`${KEYS.RSS_AUDIO_PREFIX}${ep.id}`);
+      }
+      await del(`${KEYS.RSS_EPISODES_PREFIX}${lf.id}`);
+    }
+  }
+  await saveRssFeeds(merged.feeds);
+
+  for (const feed of merged.feeds) {
+    const eps = await getRssEpisodesForFeed(feed.id);
+    if (eps.length === 0) continue;
+    let changed = false;
+    const nextEps = eps.map((ep) => {
+      const prog = merged.progress[ep.id];
+      if (!prog) return ep;
+      if (
+        prog.positionSec !== (ep.playbackPositionSec || 0) ||
+        Boolean(prog.played) !== Boolean(ep.played) ||
+        Boolean(prog.bookmarked) !== Boolean(ep.bookmarked)
+      ) {
+        changed = true;
+        return {
+          ...ep,
+          playbackPositionSec: prog.positionSec,
+          played: prog.played,
+          bookmarked: prog.bookmarked,
+          updatedAt: Math.max(ep.updatedAt || 0, prog.updatedAt || 0),
+        };
+      }
+      return ep;
+    });
+    if (changed) {
+      await saveRssEpisodesForFeed(feed.id, nextEps);
+    }
+  }
 }
 
 export async function replaceAllHighlights(highlights: BookHighlight[]): Promise<void> {

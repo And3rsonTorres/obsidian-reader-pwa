@@ -50,9 +50,12 @@ import {
   deletePodcastEpisode as dbDeletePodcastEpisode,
   getSyncTombstones,
   saveSyncTombstones,
+  buildRssSyncState,
+  applyMergedRssSyncState,
   defaultSettings
 } from '@/lib/storage/idb';
 import { mergePodcastLists } from '@/lib/audio/podcastScriptService';
+import { mergeRssSyncState } from '@/lib/rss/rssParser';
 import { PodcastStudioView, PodcastSeedRequest } from '@/components/audio/PodcastStudioView';
 import {
   getHabitLogs,
@@ -210,6 +213,7 @@ export const StandaloneWriterApp: React.FC = () => {
       const habitCount = await syncHabitsToTurso(client, Object.values(habitLogsRef.current), passphrase);
       await syncHighlightsToTurso(client, highlightsRef.current, passphrase);
       const localTombstones = await getSyncTombstones();
+      const localRssState = await buildRssSyncState();
       await syncWritingStateToTurso(
         client,
         {
@@ -218,6 +222,7 @@ export const StandaloneWriterApp: React.FC = () => {
           wisdom: wisdomStateRef.current,
           notifications: settingsRef.current.notifications,
           podcasts: podcastEpisodesRef.current.map(({ hasLocalAudio: _h, ...rest }) => rest),
+          rss: localRssState,
           tombstones: localTombstones,
         },
         passphrase
@@ -322,6 +327,20 @@ export const StandaloneWriterApp: React.FC = () => {
           await dbSavePodcastEpisodes(mergedPods);
           podcastEpisodesRef.current = mergedPods;
           setPodcastEpisodes(mergedPods);
+        }
+        if (pulledWriting.rss || pulledWriting.tombstones?.deletedFeedIds) {
+          const localTomb = await getSyncTombstones();
+          const mergedDeletedFeeds = {
+            ...(localTomb.deletedFeedIds || {}),
+            ...(pulledWriting.tombstones?.deletedFeedIds || {}),
+          };
+          await saveSyncTombstones({ ...localTomb, deletedFeedIds: mergedDeletedFeeds });
+          const localRss = await buildRssSyncState();
+          const mergedRss = mergeRssSyncState(
+            { ...localRss, deletedFeedIds: mergedDeletedFeeds },
+            pulledWriting.rss
+          );
+          await applyMergedRssSyncState(mergedRss);
         }
 
         if (
@@ -1155,6 +1174,24 @@ export const StandaloneWriterApp: React.FC = () => {
                 source: 'wisdom',
               });
               setActiveView('studio');
+            }}
+            onSaveToVault={async (title, markdown) => {
+              const safeName = title.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 80) || 'RSS Episode';
+              const id = `${safeName}.md`;
+              const now = Date.now();
+              const note: VaultNote = {
+                id,
+                title: safeName,
+                path: id,
+                content: markdown,
+                tags: ['rss', 'podcast'],
+                links: [],
+                backlinks: [],
+                createdAt: now,
+                updatedAt: now,
+              };
+              await dbSaveNote(note);
+              setNotes((prev) => [note, ...prev.filter((n) => n.id !== note.id)]);
             }}
           />
         )}
