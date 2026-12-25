@@ -2615,7 +2615,7 @@ Include 2 high-impact rewrites.`;
                 <Feather className="w-10 h-10 text-amber-400/70 mx-auto" />
                 <h2 className="text-base font-bold text-[var(--text-normal)]">Clean Slate Archive</h2>
                 <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
-                  Every draft you rate in Solis automatically saves as an Obsidian Markdown note with YAML frontmatter and stays linked to your books via [[wikilinks]].
+                  Every draft you rate in Solis automatically saves as an open Markdown note with YAML frontmatter in your Messy Vault and stays linked to your books via [[wikilinks]].
                 </p>
                 <button
                   type="button"
@@ -2688,7 +2688,7 @@ Include 2 high-impact rewrites.`;
                       onClick={() => onOpenVaultNote(entry.noteId)}
                       className="px-3 py-1.5 rounded-lg bg-purple-950/50 border border-purple-700/40 hover:bg-purple-900/50 text-xs text-purple-200"
                     >
-                      View in Obsidian Vault
+                      View in Messy Vault
                     </button>
                     {onDeleteEntry && (
                       <ConfirmDeleteButton
@@ -2729,7 +2729,7 @@ Include 2 high-impact rewrites.`;
                   Writing Oracle: What Should I Write?
                 </h2>
                 <p className="text-xs text-[var(--text-muted)]">
-                  Pick a mood &amp; format — tailored to your Obsidian books, notes &amp; {temporalCtx.phase} energy.
+                  Pick a mood &amp; format — tailored to your Lunaris books, Messy Vault notes &amp; {temporalCtx.phase} energy.
                 </p>
               </div>
             </div>

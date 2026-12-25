@@ -128,7 +128,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         </div>
 
         {/* Vault Connection */}
-        <div className="flex items-center gap-1" title={hasFsaConnected ? "Obsidian Vault synced with local disk" : "IndexedDB browser storage active"}>
+        <div className="flex items-center gap-1" title={hasFsaConnected ? "Messy Vault synced with local Markdown folder" : "IndexedDB browser storage active"}>
           <HardDrive className={`w-3 h-3 ${hasFsaConnected ? 'text-emerald-400' : 'text-[var(--text-faint)]'}`} />
           <span className="hidden xl:inline">{hasFsaConnected ? "Disk Vault" : "Local Vault"}</span>
         </div>

@@ -2,7 +2,7 @@ import { get, set, del, keys } from 'idb-keyval';
 import { Book, BookHighlight, BookBookmark } from '@/types/book';
 import { VaultNote } from '@/types/vault';
 import { AudiobookTranscript } from '@/types/transcript';
-import { WorkspaceSettings } from '@/types/workspace';
+import { WorkspaceSettings, normalizeWorkspaceTheme } from '@/types/workspace';
 import { Flashcard, WisdomState } from '@/types/flashcard';
 import { WritingEntry, WritingProfile, PodcastEpisode } from '@/types/writing';
 import {
@@ -311,6 +311,7 @@ export async function deleteNote(noteId: string): Promise<void> {
 export async function getSettings(): Promise<WorkspaceSettings> {
   const settings = await get<WorkspaceSettings>(KEYS.SETTINGS);
   const merged = { ...defaultSettings, ...(settings || {}) };
+  merged.theme = normalizeWorkspaceTheme(merged.theme, defaultSettings.theme);
   if (!merged.tursoUrl?.trim() && defaultSettings.tursoUrl) {
     merged.tursoUrl = defaultSettings.tursoUrl;
   }
@@ -321,7 +322,10 @@ export async function getSettings(): Promise<WorkspaceSettings> {
 }
 
 export async function saveSettings(settings: WorkspaceSettings): Promise<void> {
-  await set(KEYS.SETTINGS, settings);
+  await set(KEYS.SETTINGS, {
+    ...settings,
+    theme: normalizeWorkspaceTheme(settings.theme, defaultSettings.theme),
+  });
 }
 
 // Flashcards

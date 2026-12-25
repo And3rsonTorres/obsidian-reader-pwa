@@ -134,8 +134,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const themes: { id: WorkspaceSettings['theme']; label: string; bg: string; accent: string; scheme: 'light' | 'dark' }[] = [
     { id: 'lunaris-dark', label: 'Lunaris Dark Moon', bg: '#111119', accent: '#8b5cf6', scheme: 'dark' },
     { id: 'solis-light', label: 'Solis Sunlit Ivory', bg: '#fcfaf4', accent: '#c26a0a', scheme: 'light' },
-    { id: 'obsidian-dark', label: 'Obsidian Classic', bg: '#16161a', accent: '#7c3aed', scheme: 'dark' },
-    { id: 'obsidian-oled', label: 'Obsidian OLED', bg: '#000000', accent: '#9333ea', scheme: 'dark' },
+    { id: 'midnight-slate', label: 'Midnight Slate', bg: '#16161a', accent: '#7c3aed', scheme: 'dark' },
+    { id: 'eclipse-oled', label: 'Eclipse OLED', bg: '#000000', accent: '#9333ea', scheme: 'dark' },
     { id: 'nord', label: 'Nord Polar', bg: '#2e3440', accent: '#88c0d0', scheme: 'dark' },
     { id: 'dracula', label: 'Dracula', bg: '#282a36', accent: '#ff79c6', scheme: 'dark' },
     { id: 'paper', label: 'Warm Sepia', bg: '#f6efe0', accent: '#b45309', scheme: 'light' },

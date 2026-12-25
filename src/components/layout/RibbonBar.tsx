@@ -127,7 +127,7 @@ export const RibbonBar: React.FC<RibbonBarProps> = ({
     <aside 
       id="obsidian-ribbon"
       className="hidden md:flex w-12 bg-[var(--bg-primary)] border-r border-[var(--border-subtle)] flex-col items-center py-3 select-none z-30 shrink-0 justify-between"
-      aria-label="Obsidian Ribbon Navigation"
+      aria-label="Lunaris Ribbon Navigation"
     >
       {/* Accessible install status announcement */}
       <span className="sr-only" role="status">{installStatus}</span>

@@ -215,6 +215,7 @@ import { LibrarySortControl } from '@/components/readers/LibrarySortControl';
 import { WarmNoticeStrip } from '@/components/common/WarmNoticeStrip';
 import { PwaUpdateManager } from '@/components/pwa/PwaUpdateManager';
 import { NotificationBell } from '@/components/notifications/NotificationBell';
+import { NotificationToast } from '@/components/notifications/NotificationToast';
 
 // Code-Split Heavy Views & On-Demand Modals (modern-web-guidance: dynamic imports for faster LCP/TTI)
 const ViewLoader = () => (
@@ -275,6 +276,7 @@ function ObsidianReaderWorkspace() {
   const [wisdomState, setWisdomState] = useState<WisdomState>(() => createEmptyWisdomState());
   const [isGeneratingWisdom, setIsGeneratingWisdom] = useState(false);
   const [notificationsInbox, setNotificationsInbox] = useState<AppNotificationItem[]>([]);
+  const [activeToast, setActiveToast] = useState<AppNotificationItem | null>(null);
   const wisdomStateRef = useRef<WisdomState>(wisdomState);
   const notificationsInboxRef = useRef<AppNotificationItem[]>([]);
   const autoWisdomRanRef = useRef<Set<string>>(new Set());
@@ -1188,6 +1190,7 @@ function ObsidianReaderWorkspace() {
         const merged = trimNotificationInbox([...created, ...notificationsInboxRef.current]);
         notificationsInboxRef.current = merged;
         setNotificationsInbox(merged);
+        setActiveToast(created[0]);
         void dbSaveNotificationsInbox(merged);
         if (prefs.osNotificationsEnabled) {
           for (const p of osPayloads) {
@@ -1202,7 +1205,10 @@ function ObsidianReaderWorkspace() {
     const onVisible = () => {
       if (document.visibilityState === 'visible') runCheck();
     };
+    const onFocusOrOnline = () => runCheck();
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onFocusOrOnline);
 
     const onSwMessage = (event: MessageEvent) => {
       if (event.data?.type !== 'LUNARIS_NOTIFICATION_NAVIGATE' || typeof event.data.url !== 'string') return;
@@ -1236,6 +1242,8 @@ function ObsidianReaderWorkspace() {
       window.clearTimeout(timer);
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onFocusOrOnline);
       navigator.serviceWorker?.removeEventListener('message', onSwMessage);
     };
   }, [isLoaded, books, allHighlights, cards, habitLogs, habitStats, settings.notifications]);
@@ -1357,7 +1365,7 @@ function ObsidianReaderWorkspace() {
         id: 'card-init-2',
         bookTitle: 'Building a Second Brain',
         sourceQuote: 'Your mind is for having ideas, not holding them.',
-        front: 'What is the primary purpose of externalizing personal knowledge in PKM (Obsidian)?',
+        front: 'What is the primary purpose of capturing highlights and rough notes in a flat Messy Vault?',
         back: 'Externalizing ideas frees cognitive working memory for creative synthesis and associative thinking rather than anxious retention.',
         citation: 'Introduction: The Second Brain Method',
         interval: 1,
@@ -1538,7 +1546,7 @@ function ObsidianReaderWorkspace() {
     document.title =
       reading && selectedBook?.title
         ? `${selectedBook.title} | Lunaris`
-        : 'Lunaris — Dark Moon Reader & Obsidian Vault';
+        : 'Lunaris ☾ — Quiet Night Reader & Messy Vault';
   }, [activeView, selectedBook?.title]);
 
   // Auto-hide the gentle welcome-back pill after auto-reopening the last book
@@ -2048,6 +2056,7 @@ function ObsidianReaderWorkspace() {
       const merged = trimNotificationInbox([item, ...notificationsInboxRef.current]);
       notificationsInboxRef.current = merged;
       setNotificationsInbox(merged);
+      setActiveToast(item);
       await dbSaveNotificationsInbox(merged);
       const prefs = normalizeNotificationPrefs(settingsRef.current.notifications);
       if (prefs.enabled && prefs.osNotificationsEnabled) {
@@ -2137,6 +2146,7 @@ function ObsidianReaderWorkspace() {
     const merged = trimNotificationInbox([item, ...notificationsInboxRef.current]);
     notificationsInboxRef.current = merged;
     setNotificationsInbox(merged);
+    setActiveToast(item);
     await dbSaveNotificationsInbox(merged);
     await deliverOsNotification(item.title, item.body, {
       tag: item.id,
@@ -2430,7 +2440,7 @@ function ObsidianReaderWorkspace() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Obsidian-Vault-Backup-${getLocalTodayIso()}.zip`;
+    a.download = `Lunaris-Vault-Backup-${getLocalTodayIso()}.zip`;
     a.click();
     URL.revokeObjectURL(url);
   }, [notes]);
@@ -3301,7 +3311,7 @@ function ObsidianReaderWorkspace() {
       <div className="h-[100dvh] w-[100dvw] flex items-center justify-center bg-[#111119] text-purple-300 font-mono text-sm">
         <div className="flex flex-col items-center gap-3.5">
           <LunarisLogo className="w-12 h-12 animate-pulse" />
-          <span className="tracking-wide">Opening Lunaris — Dark Moon Vault...</span>
+          <span className="tracking-wide">Opening Lunaris ☾ — Night Reading &amp; Messy Vault...</span>
         </div>
       </div>
     );
@@ -5281,6 +5291,36 @@ function ObsidianReaderWorkspace() {
         isChangelogOpen={isWhatsNewOpen}
         onOpenChangelog={() => setIsWhatsNewOpen(true)}
         onCloseChangelog={() => setIsWhatsNewOpen(false)}
+      />
+
+      <NotificationToast
+        item={activeToast}
+        onSelect={(item) => {
+          const next = notificationsInboxRef.current.map((n) =>
+            n.id === item.id ? { ...n, read: true } : n
+          );
+          notificationsInboxRef.current = next;
+          setNotificationsInbox(next);
+          void dbSaveNotificationsInbox(next);
+          const action = item.action;
+          if (!action) return;
+          if (action.kind === 'highlights') {
+            setPrimaryHub('vault');
+            setActiveView('highlights');
+          } else if (action.kind === 'wisdom') {
+            setPrimaryHub('growth');
+            setActiveView('inspirations');
+          } else if (action.kind === 'flashcards') {
+            setPrimaryHub('growth');
+            setActiveView('flashcards');
+          } else if (action.kind === 'habits') {
+            setPrimaryHub('growth');
+            setActiveView('habits');
+          } else if (action.kind === 'solis-reflect') {
+            handleReflectInSolis(action.reflection);
+          }
+        }}
+        onDismiss={() => setActiveToast(null)}
       />
     </div>
   );

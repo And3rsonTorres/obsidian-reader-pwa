@@ -73,7 +73,7 @@ export const AskBookDrawer: React.FC<AskBookDrawerProps> = ({
         {
           id: 'welcome',
           role: 'assistant',
-          content: `Hello! I'm your reading companion for **${book.title}** by ${book.author}.\n\nHighlight text in the reader or ask me any question below to unpack ideas, analyze themes, or generate connected Obsidian notes.`,
+          content: `Hello! I'm your reading companion for **${book.title}** by ${book.author}.\n\nHighlight text in the reader or ask me any question below to unpack ideas, analyze themes, or capture connected Markdown notes in your Messy Vault.`,
           timestamp: Date.now(),
           engineUsed: 'heuristic'
         }
@@ -393,7 +393,7 @@ ${msg.content}
                     <button
                       onClick={() => handleCreateNoteFromMessage(msg)}
                       className="px-2 py-1 rounded bg-[var(--bg-tertiary)] hover:bg-[var(--accent)] hover:text-white border border-[var(--border-subtle)] text-[10px] font-medium flex items-center gap-1 transition-colors"
-                      title="Create literature note in Obsidian Vault"
+                      title="Create note in your Messy Vault"
                     >
                       <FilePlus className="w-3 h-3" />
                       <span>New Note</span>

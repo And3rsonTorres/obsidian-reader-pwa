@@ -18,12 +18,47 @@ export type SidebarTab = 'books' | 'explorer' | 'search' | 'bookmarks' | 'tags' 
 export type WorkspaceTheme =
   | 'lunaris-dark'
   | 'solis-light'
-  | 'obsidian-dark'
-  | 'obsidian-oled'
+  | 'midnight-slate'
+  | 'eclipse-oled'
   | 'nord'
   | 'dracula'
   | 'paper'
   | 'light';
+
+export const LEGACY_THEME_MAP: Readonly<Record<string, WorkspaceTheme>> = {
+  'obsidian-dark': 'midnight-slate',
+  'obsidian-oled': 'eclipse-oled',
+};
+
+const VALID_WORKSPACE_THEMES: ReadonlySet<string> = new Set<WorkspaceTheme>([
+  'lunaris-dark',
+  'solis-light',
+  'midnight-slate',
+  'eclipse-oled',
+  'nord',
+  'dracula',
+  'paper',
+  'light',
+]);
+
+/**
+ * Normalizes persisted theme IDs from localStorage or IndexedDB, seamlessly
+ * migrating legacy `obsidian-*` IDs to the celestial palette without resetting users.
+ */
+export function normalizeWorkspaceTheme(
+  raw: unknown,
+  fallback: WorkspaceTheme = 'lunaris-dark'
+): WorkspaceTheme {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (trimmed in LEGACY_THEME_MAP) {
+    return LEGACY_THEME_MAP[trimmed];
+  }
+  if (VALID_WORKSPACE_THEMES.has(trimmed)) {
+    return trimmed as WorkspaceTheme;
+  }
+  return fallback;
+}
 
 export interface NotificationPreferences {
   enabled: boolean;

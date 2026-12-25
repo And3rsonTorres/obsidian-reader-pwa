@@ -16,6 +16,7 @@ import {
 import { NotificationPreferences } from '@/types/workspace';
 import {
   AppNotificationItem,
+  getNotificationDiagnostics,
   getNotificationPermissionState,
   isWithinQuietHours,
   normalizeNotificationPrefs,
@@ -194,8 +195,31 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
           </div>
         </div>
 
-        {/* Opt-in Browser Notification Banner (only when browser permission is still 'default') */}
-        {osPerm === 'default' && normalizedPrefs.enabled && (
+        {/* Live Notification Health Status */}
+        {(() => {
+          const diag = getNotificationDiagnostics(normalizedPrefs, new Date(nowTick));
+          return (
+            <div
+              data-testid="notification-health-strip"
+              className="px-3.5 py-2 bg-[var(--bg-primary)]/70 border-b border-[var(--border-subtle)] text-[10.5px] leading-snug text-[var(--text-muted)] flex items-center gap-2 shrink-0"
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  diag.osAlertsActive
+                    ? 'bg-emerald-400'
+                    : diag.inQuietHours
+                      ? 'bg-indigo-400'
+                      : 'bg-amber-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span>{diag.summary}</span>
+            </div>
+          );
+        })()}
+
+        {/* Opt-in Browser Notification Banner (when permission is 'default' or OS toggle is off) */}
+        {normalizedPrefs.enabled && (osPerm === 'default' || (osPerm === 'granted' && !normalizedPrefs.osNotificationsEnabled)) && (
           <div className="px-3.5 py-2.5 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
             <span className="text-[11px] text-[var(--text-muted)] leading-snug">
               Want OS/PWA alerts for daily quotes &amp; timers?

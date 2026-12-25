@@ -32,18 +32,18 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
 
   const steps = [
     {
-      title: "Welcome to Obsidian Reader",
-      badge: "Overview",
+      title: "Welcome to Lunaris & Solis",
+      badge: "Day / Night Loop",
       icon: <Sparkles className="w-5 h-5 text-purple-400" />,
       content: (
         <div className="space-y-2">
           <p>
-            An ultra-fast, local-first PWA reader designed with the signature Obsidian aesthetic and knowledge management principles.
+            A calm, bidirectional reading-and-writing rhythm: <strong>read at night in Lunaris ☾, write in the morning in Solis ☀</strong> — or in whichever order you work.
           </p>
           <ul className="list-disc list-inside text-[var(--text-muted)] space-y-1">
-            <li><strong>Multi-Format:</strong> EPUB, PDF, Audiobooks, Comics (CBZ/CBR), and Markdown.</li>
-            <li><strong>Local-First:</strong> Works 100% offline via Service Worker, with direct File System Access to your local computer folder or browser storage.</li>
-            <li><strong>Obsidian Integration:</strong> Markdown notes, bi-directional <code className="text-purple-300">[[wikilinks]]</code>, and seamless Solis reflections.</li>
+            <li><strong>Multi-Format Reader:</strong> EPUB, PDF, Audiobooks, Comics (CBZ), RSS Podcasts, and plain Markdown.</li>
+            <li><strong>Local-First &amp; Offline:</strong> Works 100% offline via Service Worker &amp; IndexedDB, with optional encrypted Turso sync.</li>
+            <li><strong>Messy Vault:</strong> Open Markdown notes, <code className="text-purple-300">[[wikilinks]]</code>, and <code className="text-purple-300">#tags</code> in a flat, search-first stream — zero folder anxiety.</li>
           </ul>
         </div>
       )
@@ -85,31 +85,31 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
       content: (
         <div className="space-y-2">
           <p>
-            Audiobooks come alive with interactive, word-synced transcripts:
+            Audiobooks and RSS podcasts come alive with interactive, synced transcripts:
           </p>
           <ul className="list-disc list-inside text-[var(--text-muted)] space-y-1">
-            <li><strong>Interactive Transcripts:</strong> Click any word or sentence in the transcript to jump audio playback instantly to that timestamp.</li>
-            <li><strong>1-Click Quote Extraction:</strong> Highlight a spoken quote and export it directly into an Obsidian markdown note with a <code className="text-purple-300">[[BookTitle#t=mm:ss]]</code> backlink!</li>
+            <li><strong>Interactive Transcripts:</strong> Click any word or cue in the transcript to jump audio playback instantly to that timestamp.</li>
+            <li><strong>1-Click Quote Extraction:</strong> Highlight a spoken quote and capture it into your Messy Vault with a <code className="text-purple-300">[[BookTitle#t=mm:ss]]</code> backlink!</li>
             <li><strong>Built-in Text-to-Speech:</strong> Listen to any EPUB or PDF book using browser speech synthesis with word follow-along.</li>
-            <li><strong>Media Controls:</strong> Pitch-preserved speeds (0.5x - 2.0x), sleep timers, and MediaSession lockscreen integration.</li>
+            <li><strong>Media Controls:</strong> Pitch-preserved speeds (0.5x - 2.5x), sleep timers, and MediaSession lockscreen integration.</li>
           </ul>
         </div>
       )
     },
     {
-      title: "Split Workspace & Markdown Notes",
-      badge: "PKM Notes",
+      title: "Split Capture & Messy Vault",
+      badge: "Messy Vault",
       icon: <FileText className="w-5 h-5 text-sky-400" />,
       content: (
         <div className="space-y-2">
           <p>
-            Take notes while you read without switching windows:
+            Capture rough thoughts while you read—no folder trees or rigid taxonomy required:
           </p>
           <ul className="list-disc list-inside text-[var(--text-muted)] space-y-1">
-            <li><strong>Split View Mode:</strong> Read on the left pane while crafting literature notes in the right markdown editor.</li>
-            <li><strong>Bi-Directional Linking:</strong> Type <code className="text-purple-300">[[Note Title]]</code> to interlink thoughts across books and concepts.</li>
-            <li><strong>Obsidian Callouts:</strong> Support for <code className="text-purple-300">&gt; [!NOTE]</code>, <code className="text-purple-300">&gt; [!QUOTE]</code>, and tags <code className="text-purple-300">#tags</code>.</li>
-            <li><strong>Disk Vault Sync:</strong> Connect a real directory on your computer to save notes as standard <code className="text-purple-300">.md</code> files.</li>
+            <li><strong>Split View Mode:</strong> Read on the left pane while jotting quick reflections in the right Markdown editor.</li>
+            <li><strong>Open Markdown Links:</strong> Type <code className="text-purple-300">[[Note Title]]</code> to connect ideas across books and rough drafts.</li>
+            <li><strong>Callouts &amp; Tags:</strong> Standard <code className="text-purple-300">&gt; [!NOTE]</code>, <code className="text-purple-300">&gt; [!QUOTE]</code>, and <code className="text-purple-300">#tags</code> keep your stream searchable.</li>
+            <li><strong>Plain-Text Portability:</strong> Connect a local folder or export anytime as standard <code className="text-purple-300">.md</code> files.</li>
           </ul>
         </div>
       )

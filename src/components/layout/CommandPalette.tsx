@@ -167,7 +167,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     },
     {
       id: 'cmd-fsa',
-      title: 'Link Local Folder / Obsidian Vault on Disk',
+      title: 'Link Local Markdown Folder on Disk',
       category: 'Commands',
       icon: <HardDrive className="w-4 h-4 text-emerald-400" />,
       action: () => { onClose(); onConnectLocalFolder(); }
@@ -276,7 +276,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       <div 
         role="dialog"
         aria-modal="true"
-        aria-label="Obsidian Command Palette"
+        aria-label="Lunaris Command Palette"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl bg-[var(--surface-pane)] border border-[var(--border-subtle)] rounded-xl shadow-2xl shadow-black/80 flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150"
       >

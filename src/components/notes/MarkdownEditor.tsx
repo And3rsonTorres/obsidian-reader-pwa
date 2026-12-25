@@ -245,7 +245,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           <button
             onClick={() => insertSyntax('[[', ']]')}
             className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] text-purple-400"
-            title="Obsidian Wikilink ([[Page]])"
+            title="Markdown Wikilink ([[Page]])"
           >
             <Link className="w-3.5 h-3.5" />
           </button>
@@ -259,7 +259,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           <button
             onClick={() => insertSyntax('> [!NOTE]\n> ')}
             className="px-2 py-1 rounded hover:bg-[var(--bg-tertiary)] hover:text-purple-300 font-mono text-[11px]"
-            title="Obsidian Callout"
+            title="Markdown Callout"
           >
             [!NOTE]
           </button>

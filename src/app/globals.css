@@ -76,7 +76,32 @@
   --scrollbar-track: #f6f0e4;
 }
 
+[data-theme="midnight-slate"],
+[data-theme="obsidian-dark"] {
+  color-scheme: dark;
+  --bg-primary: #16161a;
+  --bg-secondary: #1e1e24;
+  --bg-tertiary: #282832;
+  --surface-pane: #1a1a20;
+  --border-subtle: #2e2e3a;
+  --border-focus: #5b4b8a;
+  --text-normal: #e4e4e7;
+  --text-muted: #9898a6;
+  --text-faint: #626274;
+  --accent: #7c3aed;
+  --accent-hover: #8b5cf6;
+  --accent-faint: rgba(124, 58, 237, 0.18);
+  --accent-text: #ffffff;
+  --tag-bg: rgba(124, 58, 237, 0.18);
+  --tag-border: rgba(139, 92, 246, 0.42);
+  --tag-text: #ddd6fe;
+  --scrollbar-thumb: #3b3b4a;
+  --scrollbar-track: #16161a;
+}
+
+[data-theme="eclipse-oled"],
 [data-theme="obsidian-oled"] {
+  color-scheme: dark;
   --bg-primary: #000000;
   --bg-secondary: #0a0a0d;
   --bg-tertiary: #14141a;

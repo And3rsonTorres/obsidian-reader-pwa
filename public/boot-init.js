@@ -9,8 +9,20 @@
     if (meta) {
       meta.setAttribute('content', savedScheme || defaultScheme);
     }
+    var legacyThemes = {
+      'obsidian-dark': 'midnight-slate',
+      'obsidian-oled': 'eclipse-oled'
+    };
     var savedTheme = localStorage.getItem(themeKey);
     if (savedTheme) {
+      if (legacyThemes[savedTheme]) {
+        savedTheme = legacyThemes[savedTheme];
+        try {
+          localStorage.setItem(themeKey, savedTheme);
+        } catch (e2) {
+          // Ignore write restrictions
+        }
+      }
       html.setAttribute('data-theme', savedTheme);
     }
   } catch (e) {

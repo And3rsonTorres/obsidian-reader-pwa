@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Lunaris — Dark Moon Reader & Obsidian Vault",
+  "name": "Lunaris — Quiet Night Reader & Messy Vault",
   "short_name": "Lunaris",
-  "description": "Local-first Dark Moon multi-format reader (EPUB, PDF, Audiobooks, CBZ) and PKM Knowledge Vault, encrypted and linked with Solis Writer.",
+  "description": "Local-first multi-format reader (EPUB, PDF, Audiobooks, Comics, RSS Podcasts) and flat, search-first Messy Vault paired with Solis Writer.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#111119",

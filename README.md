@@ -12,8 +12,8 @@
   <h1>Lunaris &amp; Solis</h1>
 
   <p>
-    <strong>Twin local-first, Pure BYOK Progressive Web Apps for a calm reading-to-writing loop.</strong><br />
-    Read EPUBs, PDFs, synced audiobooks, comics, and Markdown in <em>Lunaris</em> — highlight a passage and cross straight into <em>Solis</em> to reflect, connected by optional client-side AES-256-GCM encrypted Turso sync and serverless QR pairing.
+    <strong>A calm, bidirectional Day/Night reading-and-writing loop — read at night, write in the morning (or write in the morning, read at night).</strong><br />
+    Read EPUBs, PDFs, synced audiobooks, comics, and RSS podcasts in <em>Lunaris ☾</em>, capture highlights and rough thoughts in a flat, search-first <strong>Messy Vault</strong> (open Markdown, <code>[[links]]</code>, <code>#tags</code> — zero folder anxiety), and cross straight into <em>Solis ☀</em> to write and reflect. Local-first, Pure BYOK, with optional client-side AES-256-GCM encrypted Turso sync.
   </p>
 
   <p>
@@ -272,14 +272,25 @@ Open `http://localhost:3000` for **Lunaris** and `http://localhost:3000/writer` 
 
 ---
 
+## ⚠️ Known Limitations
+
+Because Lunaris &amp; Solis are **local-first, zero-server PWAs** (no hosted user database or push server):
+
+- **Browser IndexedDB Storage Quotas:** Large libraries (heavy PDFs, audiobooks, or many offline RSS MP3s) share your browser's origin storage quota. Export a `.zip` backup or connect your own encrypted Turso database if your library grows large.
+- **Safari / iOS Storage Eviction:** Safari can evict script-writable IndexedDB data after ~7 days of inactivity in a regular browser tab. **Installing Lunaris or Solis to your Home Screen** (standalone PWA) and enabling encrypted Turso sync protects against browser eviction.
+- **Offline / Closed-App Notifications:** Without a centralized Web Push server, local PWA reminders fire while the app is open or on your next visit (backed by live in-app toast banners + OS notifications when granted). For guaranteed alarms while the browser is completely closed, use the built-in **`.ics` Calendar Reminder** export.
+- **Offline Podcast Download Proxy Cap:** When a podcast host blocks direct browser CORS fetches, `/api/rss` proxies offline MP3 downloads up to **20 MB** (streaming via `<audio>` has no size cap).
+
+---
+
 ## 💜 Creator, Acknowledgments & License
 
 Created and maintained by **[Anderson Torres (`@And3rsonTorres`)](https://github.com/And3rsonTorres)** — also credited inside **Settings → Creator & Acknowledgments** in both Lunaris and Solis.
 
 ### Acknowledgments
-- Inspired by **[Obsidian](https://obsidian.md)** and the broader local-first, plain-text `[[wikilink]]` knowledge community.
-- Built on top of outstanding open-source projects: **[Next.js](https://nextjs.org)**, **[React](https://react.dev)**, **[Tailwind CSS](https://tailwindcss.com)**, **[Mozilla PDF.js](https://mozilla.github.io/pdf.js/)**, **[Turso / libSQL](https://turso.tech)**, **[JSZip](https://stuk.github.io/jszip/)**, **[DOMPurify](https://github.com/cure53/DOMPurify)**, **[idb-keyval](https://github.com/jakearchibald/idb-keyval)**, **[node-qrcode](https://github.com/soldair/node-qrcode)**, **[jsQR](https://github.com/cozmo/jsQR)**, **[Lucide](https://lucide.dev)**, **[OddBird Popover Polyfill](https://github.com/oddbird/popover-polyfill)**, **[Invokers Polyfill](https://github.com/keithamus/invokers-polyfill)**, **[input-switch-polyfill](https://github.com/nicolo-ribaudo/input-switch-polyfill)**, and **[temporal-polyfill](https://github.com/fullcalendar/temporal-polyfill)**.
-- Optional book cover & synopsis enrichment via Open Library and the iTunes Search API.
+- Built on the open, plain-text Markdown ecosystem (`[[wikilinks]]`, `#tags`, `.md` files) for long-term portability with zero vendor lock-in.
+- Powered by outstanding open-source projects: **[Next.js](https://nextjs.org)**, **[React](https://react.dev)**, **[Tailwind CSS](https://tailwindcss.com)**, **[Mozilla PDF.js](https://mozilla.github.io/pdf.js/)**, **[Turso / libSQL](https://turso.tech)**, **[JSZip](https://stuk.github.io/jszip/)**, **[DOMPurify](https://github.com/cure53/DOMPurify)**, **[idb-keyval](https://github.com/jakearchibald/idb-keyval)**, **[node-qrcode](https://github.com/soldair/node-qrcode)**, **[jsQR](https://github.com/cozmo/jsQR)**, **[Lucide](https://lucide.dev)**, **[OddBird Popover Polyfill](https://github.com/oddbird/popover-polyfill)**, **[Invokers Polyfill](https://github.com/keithamus/invokers-polyfill)**, **[input-switch-polyfill](https://github.com/nicolo-ribaudo/input-switch-polyfill)**, and **[temporal-polyfill](https://github.com/fullcalendar/temporal-polyfill)**.
+- Optional book cover &amp; synopsis enrichment via Open Library and the iTunes Search API.
 
 ### License
 Released under the **[MIT License](LICENSE)** © 2026 Anderson Torres.

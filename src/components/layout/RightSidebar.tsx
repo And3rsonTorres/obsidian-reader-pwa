@@ -183,7 +183,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
             {highlights.length === 0 ? (
               <div className="text-[11px] text-[var(--text-faint)] italic px-1">
-                Select text in the reader to create highlights and Obsidian quotes.
+                Select text in the reader to capture highlights and Markdown quotes.
               </div>
             ) : (
               highlights.map(h => (
@@ -201,7 +201,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                         type="button"
                         onClick={() => handleCopyHighlight(h)}
                         className="flex items-center gap-1 text-purple-400 hover:text-purple-300"
-                        title="Copy as Obsidian Quote block"
+                        title="Copy as Markdown Quote block"
                       >
                         {copiedHighlightId === h.id ? (
                           <>
@@ -211,7 +211,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                         ) : (
                           <>
                             <Copy className="w-3 h-3" />
-                            <span>Obsidian Link</span>
+                            <span>Markdown Link</span>
                           </>
                         )}
                       </button>

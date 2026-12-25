@@ -56,7 +56,7 @@ export const StreakInfographicCard: React.FC<StreakInfographicCardProps> = ({
         <rect width="600" height="400" rx="28" fill="url(#cardBg)" stroke="#3b3b4f" stroke-width="2"/>
         
         <!-- Header -->
-        <text x="40" y="55" fill="#a855f7" font-family="sans-serif" font-size="12" font-weight="bold" letter-spacing="2">◈ OBSIDIAN READER • READING STREAK</text>
+        <text x="40" y="55" fill="#a855f7" font-family="sans-serif" font-size="12" font-weight="bold" letter-spacing="2">☾ LUNARIS &amp; SOLIS • READING STREAK</text>
         <text x="40" y="115" fill="#ffffff" font-family="sans-serif" font-size="48" font-weight="900">${stats.currentStreak} DAYS</text>
         <text x="260" y="110" fill="#f59e0b" font-family="sans-serif" font-size="28">🔥 STREAK</text>
         
@@ -76,7 +76,7 @@ export const StreakInfographicCard: React.FC<StreakInfographicCardProps> = ({
         <text x="65" y="315" fill="#a855f7" font-family="sans-serif" font-size="11">— [[${topBookTitle}]]</text>
 
         <!-- Footer -->
-        <text x="40" y="370" fill="#626274" font-family="monospace" font-size="10">Verified Obsidian PKM Knowledge Vault • Zero-Knowledge Encrypted</text>
+        <text x="40" y="370" fill="#626274" font-family="monospace" font-size="10">Lunaris &amp; Solis Day/Night Loop • Zero-Knowledge Encrypted</text>
       </svg>
     `;
 
@@ -84,13 +84,13 @@ export const StreakInfographicCard: React.FC<StreakInfographicCardProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Obsidian-Reading-Streak-${stats.currentStreak}Days.svg`;
+    a.download = `Lunaris-Reading-Streak-${stats.currentStreak}Days.svg`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   const handleCopyText = () => {
-    const text = `🔥 Obsidian Reader Streak: ${stats.currentStreak} Days in a row!\n⏱ ${(stats.totalMinutesAllTime / 60).toFixed(1)} reading hours logged in knowledge vault.\n📖 Top quote: "${topQuote}" — [[${topBookTitle}]]`;
+    const text = `☾ Lunaris & Solis Streak: ${stats.currentStreak} Days in a row!\n⏱ ${(stats.totalMinutesAllTime / 60).toFixed(1)} reading hours logged.\n📖 Top quote: "${topQuote}" — [[${topBookTitle}]]`;
     navigator.clipboard.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
@@ -129,13 +129,13 @@ export const StreakInfographicCard: React.FC<StreakInfographicCardProps> = ({
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className="text-purple-400 font-bold">◈</span>
+                <span className="text-purple-400 font-bold">☾</span>
                 <span className="font-mono text-[10px] tracking-widest text-purple-300 font-bold uppercase">
-                  Obsidian Reader • Streak
+                  Lunaris &amp; Solis • Streak
                 </span>
               </div>
               <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800/40">
-                Verified Vault
+                Day / Night Loop
               </span>
             </div>
 

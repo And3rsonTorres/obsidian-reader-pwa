@@ -121,7 +121,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <button
             onClick={() => setActiveTab('explorer')}
             className={`p-1.5 rounded transition-colors ${activeTab === 'explorer' ? 'text-[var(--text-normal)] bg-[var(--bg-tertiary)]' : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'}`}
-            title="Markdown Notes Explorer"
+            title="Vault — Messy Vault Stream"
           >
             <FileText className="w-3.5 h-3.5" />
           </button>
@@ -156,7 +156,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           {activeTab === 'explorer' && (
             <button
               onClick={onCreateNote}
-              title="New Note (Ctrl+N)"
+              title="Quick Capture Note (Ctrl+N)"
               className="p-1.5 rounded hover:bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:text-[var(--text-normal)]"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -164,7 +164,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           )}
           <button
             onClick={onConnectLocalFolder}
-            title={hasFsaConnected ? "Vault folder linked to disk" : "Link Local Vault Folder (File System Access)"}
+            title={hasFsaConnected ? "Plain .md folder synced to disk" : "Link Local Markdown Folder on Disk"}
             className={`p-1.5 rounded transition-colors ${hasFsaConnected ? 'text-emerald-400 bg-emerald-950/40' : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'}`}
           >
             <HardDrive className="w-3.5 h-3.5" />
@@ -180,7 +180,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={activeTab === 'books' ? "Filter books & audio..." : "Search vault notes..."}
+            placeholder={activeTab === 'books' ? "Filter books & audio..." : "Search Messy Vault (#tags, [[links]])..."}
             className="w-full bg-[var(--bg-tertiary)] text-[var(--text-normal)] placeholder-[var(--text-faint)] text-xs pl-7 pr-2 py-1.5 rounded border border-[var(--border-subtle)] focus:outline-none focus:border-[var(--accent)] transition-colors"
           />
         </div>
@@ -288,21 +288,58 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </div>
         )}
 
-        {/* EXPLORER (NOTES) TAB */}
+        {/* VAULT (FLAT MESSY VAULT STREAM) TAB */}
         {activeTab === 'explorer' && (
-          <div className="space-y-0.5">
-            <div className="flex items-center justify-between px-2 py-1 text-[var(--text-faint)] text-[11px] font-semibold uppercase tracking-wider">
-              <span>Vault Notes ({filteredNotes.length})</span>
+          <div className="space-y-1">
+            <div className="px-2 py-1 space-y-0.5">
+              <div className="flex items-center justify-between text-[var(--text-faint)] text-[11px] font-semibold uppercase tracking-wider">
+                <span>Vault ({filteredNotes.length})</span>
+                {selectedTag && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTag(null)}
+                    className="text-[10px] text-[var(--accent)] hover:underline normal-case"
+                  >
+                    #{selectedTag} ×
+                  </button>
+                )}
+              </div>
+              <p className="text-[10px] text-[var(--text-faint)] leading-snug">
+                Messy Vault · Flat, search-first stream for highlights, rough reflections &amp; [[links]].
+              </p>
             </div>
 
+            {allTags.length > 0 && (
+              <div className="flex items-center gap-1 overflow-x-auto px-2 pb-1">
+                {allTags.slice(0, 8).map((tag) => {
+                  const active = selectedTag === tag;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setSelectedTag(active ? null : tag)}
+                      className={`shrink-0 px-1.5 py-0.5 rounded-full text-[10px] border transition-colors ${
+                        active
+                          ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                          : 'bg-[var(--bg-primary)] text-[var(--text-faint)] border-[var(--border-subtle)] hover:text-[var(--text-normal)]'
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {filteredNotes.length === 0 ? (
-              <div className="p-4 text-center text-[var(--text-muted)]">
-                <p>No notes found.</p>
+              <div className="p-4 text-center text-[var(--text-muted)] space-y-1">
+                <p className="text-xs font-medium text-[var(--text-normal)]">Your Messy Vault is empty</p>
+                <p className="text-[11px] text-[var(--text-faint)]">Drop rough thoughts, quotes, or [[Book]] links — no folders required.</p>
                 <button
                   onClick={onCreateNote}
                   className="mt-2 text-xs text-[var(--accent)] hover:underline"
                 >
-                  + Create your first note
+                  + Capture a quick note
                 </button>
               </div>
             ) : (

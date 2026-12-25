@@ -114,8 +114,91 @@ export async function requestOsNotificationPermission(): Promise<OsPermissionSta
   }
 }
 
+export interface NotificationDiagnostics {
+  permission: OsPermissionState;
+  inQuietHours: boolean;
+  osAlertsActive: boolean;
+  summary: string;
+}
+
 /**
- * Delivers an OS-level notification via the active Service Worker (for reliable click deep-linking)
+ * Computes a human-readable health summary so users immediately know why OS alerts
+ * may be quiet (e.g., Quiet Hours, blocked browser permission, or OS toggle off).
+ */
+export function getNotificationDiagnostics(
+  rawPrefs?: Partial<NotificationPreferences>,
+  now: Date = new Date()
+): NotificationDiagnostics {
+  const prefs = normalizeNotificationPrefs(rawPrefs);
+  const permission = getNotificationPermissionState();
+  const inQuietHours = isWithinQuietHours(now, prefs);
+
+  if (!prefs.enabled) {
+    return {
+      permission,
+      inQuietHours,
+      osAlertsActive: false,
+      summary: 'Reminders are paused in Settings.',
+    };
+  }
+  if (inQuietHours) {
+    return {
+      permission,
+      inQuietHours,
+      osAlertsActive: false,
+      summary: `Quiet Hours active (${prefs.quietStart}–${prefs.quietEnd}) — scheduled alerts wait until morning.`,
+    };
+  }
+  if (permission === 'unsupported') {
+    return {
+      permission,
+      inQuietHours,
+      osAlertsActive: false,
+      summary: 'Browser OS notifications unsupported — in-app toast banners are active.',
+    };
+  }
+  if (permission === 'denied') {
+    return {
+      permission,
+      inQuietHours,
+      osAlertsActive: false,
+      summary: 'Browser notifications blocked — in-app toast banners remain active.',
+    };
+  }
+  if (permission === 'granted' && prefs.osNotificationsEnabled) {
+    return {
+      permission,
+      inQuietHours,
+      osAlertsActive: true,
+      summary: 'OS alerts + in-app banners active. Local PWA alerts fire while open or on next visit (use .ics export for closed-app alarms).',
+    };
+  }
+  return {
+    permission,
+    inQuietHours,
+    osAlertsActive: false,
+    summary: 'In-app toast banners active. Enable OS alerts below for desktop/mobile banners.',
+  };
+}
+
+async function getReadyServiceWorker(timeoutMs = 2000): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    const existing = await navigator.serviceWorker.getRegistration();
+    if (existing?.active) return existing;
+    const ready = await Promise.race<ServiceWorkerRegistration | null>([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+    return ready || existing || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Delivers an OS-level notification via the active Service Worker (awaiting SW readiness
+ * with a bounded timeout and renotify: true so updated tags are never silently swallowed),
  * with graceful fallback to the Window Notification constructor.
  */
 export async function deliverOsNotification(
@@ -128,27 +211,33 @@ export async function deliverOsNotification(
 
   const icon = options.icon || '/icons/lunaris-icon.svg';
   const url = options.url || '/';
+  const tag = options.tag || `lunaris-solis-${Date.now()}`;
 
   try {
-    if ('serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
-      if (reg && typeof reg.showNotification === 'function') {
-        await reg.showNotification(title, {
-          body,
-          icon,
-          badge: icon,
-          tag: options.tag,
-          data: { url },
-        });
-        return true;
-      }
+    const reg = await getReadyServiceWorker(2000);
+    if (reg && typeof reg.showNotification === 'function') {
+      await reg.showNotification(title, {
+        body,
+        icon,
+        badge: icon,
+        tag,
+        renotify: true,
+        silent: false,
+        data: { url },
+      } as NotificationOptions);
+      return true;
     }
   } catch {
     // Fall back to Window Notification below
   }
 
   try {
-    const notif = new Notification(title, { body, icon, tag: options.tag });
+    const notif = new Notification(title, {
+      body,
+      icon,
+      tag,
+      silent: false,
+    });
     notif.onclick = () => {
       window.focus();
       if (url && url.startsWith('/')) {

@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Solis — Sunlit Atelier Writer Studio",
+  "name": "Solis — Sunlit Writing Studio",
   "short_name": "Solis",
-  "description": "Sunlit local-first writing studio with focus sprints, vault-linked citations from Lunaris, daily quests, Writing Oracle, 3-pillar stylometric rater, and encrypted Turso sync.",
+  "description": "Calm, sunlit local-first writing studio paired with Lunaris—focus sprints, Messy Vault citations, RSS & Audio Reflections, daily quests, and encrypted Turso sync.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#fcfaf4",

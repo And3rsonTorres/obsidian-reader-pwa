@@ -22,7 +22,7 @@ import { VaultNote } from '@/types/vault';
 import { HabitDayLog, HabitGoal, HabitStats } from '@/types/habit';
 import { Flashcard, WisdomState } from '@/types/flashcard';
 import { WritingEntry, WritingProfile, PodcastEpisode } from '@/types/writing';
-import { WorkspaceSettings, WorkspaceTheme } from '@/types/workspace';
+import { WorkspaceSettings, WorkspaceTheme, normalizeWorkspaceTheme } from '@/types/workspace';
 import {
   getBooks,
   saveBooksList,
@@ -109,6 +109,7 @@ import { deleteWritingEntryEverywhere } from '@/lib/vault/noteMutations';
 import { SolisLogo, LunarisLogo } from '@/components/common/BrandMark';
 import { OverflowMenu, OverflowMenuItem } from '@/components/common/OverflowMenu';
 import { NotificationBell } from '@/components/notifications/NotificationBell';
+import { NotificationToast } from '@/components/notifications/NotificationToast';
 import { WritingStudio } from '@/components/writing/WritingStudio';
 import { HabitMeter } from '@/components/habits/HabitMeter';
 import { StreakInfographicCard } from '@/components/habits/StreakInfographicCard';
@@ -161,6 +162,7 @@ export const StandaloneWriterApp: React.FC = () => {
   const [isStreakModalOpen, setIsStreakModalOpen] = useState(false);
   const [isWhatsNewOpen, setIsWhatsNewOpen] = useState(false);
   const [notificationsInbox, setNotificationsInbox] = useState<AppNotificationItem[]>([]);
+  const [activeToast, setActiveToast] = useState<AppNotificationItem | null>(null);
   const [wisdomState, setWisdomState] = useState<WisdomState>(() => createEmptyWisdomState());
 
   const settingsRef = useRef<WorkspaceSettings>({ ...defaultSettings, theme: 'solis-light' });
@@ -389,16 +391,19 @@ export const StandaloneWriterApp: React.FC = () => {
 
       let storedSettings = await getSettings();
       // Ensure Solis defaults to Sunlit Ivory on fresh installs unless explicitly overridden
-      let preferredTheme: WorkspaceTheme = storedSettings.theme || 'solis-light';
+      let preferredTheme: WorkspaceTheme = normalizeWorkspaceTheme(storedSettings.theme, 'solis-light');
       try {
-        const explicitSolisTheme = localStorage.getItem('solis-theme') as WorkspaceTheme | null;
-        if (explicitSolisTheme) {
-          preferredTheme = explicitSolisTheme;
-        } else if (preferredTheme === 'obsidian-dark' || preferredTheme === 'lunaris-dark') {
+        const rawSolisTheme = localStorage.getItem('solis-theme');
+        if (rawSolisTheme) {
+          preferredTheme = normalizeWorkspaceTheme(rawSolisTheme, 'solis-light');
+          if (preferredTheme !== rawSolisTheme) {
+            localStorage.setItem('solis-theme', preferredTheme);
+          }
+        } else if (preferredTheme === 'midnight-slate' || preferredTheme === 'lunaris-dark') {
           preferredTheme = 'solis-light';
         }
       } catch {
-        if (preferredTheme === 'obsidian-dark') preferredTheme = 'solis-light';
+        if (preferredTheme === 'midnight-slate') preferredTheme = 'solis-light';
       }
       storedSettings = { ...storedSettings, theme: preferredTheme };
 
@@ -836,6 +841,7 @@ export const StandaloneWriterApp: React.FC = () => {
         const merged = trimNotificationInbox([...created, ...notificationsInboxRef.current]);
         notificationsInboxRef.current = merged;
         setNotificationsInbox(merged);
+        setActiveToast(created[0]);
         void dbSaveNotificationsInbox(merged);
         if (prefs.osNotificationsEnabled) {
           for (const p of osPayloads) {
@@ -850,7 +856,10 @@ export const StandaloneWriterApp: React.FC = () => {
     const onVisible = () => {
       if (document.visibilityState === 'visible') runCheck();
     };
+    const onFocusOrOnline = () => runCheck();
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onFocusOrOnline);
 
     const onSwMessage = (event: MessageEvent) => {
       if (event.data?.type !== 'LUNARIS_NOTIFICATION_NAVIGATE' || typeof event.data.url !== 'string') return;
@@ -870,6 +879,8 @@ export const StandaloneWriterApp: React.FC = () => {
       window.clearTimeout(timer);
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onFocusOrOnline);
       navigator.serviceWorker?.removeEventListener('message', onSwMessage);
     };
   }, [isLoaded, books, highlights, cards, habitLogs, habitStats, settings.notifications]);
@@ -891,6 +902,7 @@ export const StandaloneWriterApp: React.FC = () => {
     const merged = trimNotificationInbox([item, ...notificationsInboxRef.current]);
     notificationsInboxRef.current = merged;
     setNotificationsInbox(merged);
+    setActiveToast(item);
     void dbSaveNotificationsInbox(merged);
     if (prefs.osNotificationsEnabled) {
       void deliverOsNotification(item.title, item.body, {
@@ -933,6 +945,7 @@ export const StandaloneWriterApp: React.FC = () => {
     const merged = trimNotificationInbox([item, ...notificationsInboxRef.current]);
     notificationsInboxRef.current = merged;
     setNotificationsInbox(merged);
+    setActiveToast(item);
     await dbSaveNotificationsInbox(merged);
     await deliverOsNotification(item.title, item.body, {
       tag: item.id,
@@ -1364,6 +1377,12 @@ export const StandaloneWriterApp: React.FC = () => {
         isChangelogOpen={isWhatsNewOpen}
         onOpenChangelog={() => setIsWhatsNewOpen(true)}
         onCloseChangelog={() => setIsWhatsNewOpen(false)}
+      />
+
+      <NotificationToast
+        item={activeToast}
+        onSelect={handleSelectNotification}
+        onDismiss={() => setActiveToast(null)}
       />
     </div>
   );
